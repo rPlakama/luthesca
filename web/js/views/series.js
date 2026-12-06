@@ -220,6 +220,8 @@ function buildHero(work, ctx) {
     if (value === undefined || value === null || value === "") return;
     details.append(h("div", {}, h("dt", { text: label }), h("dd", { text: String(value) })));
   };
+  const seriesRow = buildSeriesRow(work);
+  if (seriesRow) details.append(seriesRow);
   addInfo("Format", formatLabel(work.format));
   addInfo("Pipeline", work.renderPipeline === "pages" ? "Fixed pages" : "Reflowable text");
   addInfo("Added", formatTime(work.addedAt, { relative: false }));
@@ -235,6 +237,37 @@ function buildHero(work, ctx) {
     hero.append(progressLinear(pct(progress), "Overall reading progress"));
   }
   return hero;
+}
+
+/**
+ * F3 — "Series" metadata row: `series_title` + a nicely formatted `#order`,
+ * linked to the existing server-supported series sort. The visible "Series"
+ * label, the `#` marker and the underlined link are all non-colour cues.
+ */
+function buildSeriesRow(work) {
+  const title = String(work.seriesTitle ?? "").trim();
+  if (!title) return null;
+  const order = formatSeriesOrder(work.seriesOrder);
+  const link = h("a", {
+    class: "series-link",
+    attrs: {
+      href: "/library?sort=series",
+      "aria-label": `Browse series: ${title}${order ? ` (#${order})` : ""} — all works sorted by series`,
+    },
+  });
+  link.append(svg("toc", "md-icon series-link__icon"));
+  link.append(h("span", { class: "series-link__title", text: title }));
+  if (order) {
+    link.append(h("span", { class: "series-link__order", attrs: { "aria-hidden": "true" }, text: `#${order}` }));
+  }
+  return h("div", { class: "info-grid__row--wide" }, h("dt", { text: "Series" }), h("dd", {}, link));
+}
+
+/** 2 → "2", 13.5 → "13.5"; f64 noise and the 1e18 sort sentinel are dropped. */
+function formatSeriesOrder(value) {
+  const order = Number(value);
+  if (!Number.isFinite(order) || Math.abs(order) >= 1e6) return null;
+  return String(Number(order.toFixed(2)));
 }
 
 function buildSeriesActionsMenu(work, ctx, startChapter) {

@@ -29,14 +29,36 @@ import { VirtualGrid } from "./virtual-grid.js";
 import { defaultGridConfig } from "./wasm-client.js";
 
 const PAGE_SIZE = 60;
+const SORT_KEYS = ["updated", "title", "added", "series"];
+
+/** `/library?sort=series` (linked from the work-detail Series row) wins over the default. */
+function initialSort(ctx) {
+  const raw = typeof ctx.query?.sort === "string" ? ctx.query.sort.trim() : "";
+  return SORT_KEYS.includes(raw) ? raw : "updated";
+}
+
+/** Compact card label for API-filled series metadata: `<series> #<order>`. */
+function seriesCardLabel(work) {
+  const title = String(work.seriesTitle ?? "").trim();
+  if (!title) return null;
+  return { title, order: formatSeriesOrder(work.seriesOrder) };
+}
+
+/** 2 → "2", 13.5 → "13.5"; f64 noise and the 1e18 sort sentinel are dropped. */
+function formatSeriesOrder(value) {
+  const order = Number(value);
+  if (!Number.isFinite(order) || Math.abs(order) >= 1e6) return null;
+  return String(Number(order.toFixed(2)));
+}
 
 /** Build one M3 work card (cover 2:3 + title + author + reading progress). */
 export function workCard(work, options = {}) {
+  const series = seriesCardLabel(work);
   const card = h("a", {
     class: "work-card",
     attrs: {
       href: `/works/${encodeURIComponent(work.id)}`,
-      "aria-label": `${work.title}${work.author ? ` by ${work.author}` : ""}`,
+      "aria-label": `${work.title}${work.author ? ` by ${work.author}` : ""}${series ? ` — series ${series.title}${series.order ? ` #${series.order}` : ""}` : ""}`,
     },
   });
   const cover = h("div", { class: "work-card__cover" });
@@ -54,6 +76,20 @@ export function workCard(work, options = {}) {
     cover.append(image);
   }
   cover.append(h("span", { class: "work-card__badge", text: mediaTypeLabel(work.mediaType) }));
+  // F3: the caption block below the 2:3 cover is already line-exact at the
+  // grid's minimum card width, so the series label rides the cover as a
+  // compact caption instead of adding a third caption line (density holds).
+  if (series) {
+    const label = h("span", {
+      class: "work-card__series",
+      attrs: { title: `Series: ${series.title}${series.order ? ` #${series.order}` : ""}` },
+    });
+    label.append(h("span", { class: "work-card__series-title", text: series.title }));
+    if (series.order) {
+      label.append(h("span", { class: "work-card__series-order", attrs: { "aria-hidden": "true" }, text: `#${series.order}` }));
+    }
+    cover.append(label);
+  }
   const reading = work.progress ? pct(work.progress) : 0;
   if (options.showProgress !== false && reading > 0) {
     cover.append(h("div", { class: "work-card__progress" }, progressLinear(reading, `${work.title} reading progress`)));
@@ -173,7 +209,7 @@ export async function renderLibrary(ctx) {
   clear(ctx.root);
   const state = {
     mediaType: "",
-    sort: "updated",
+    sort: initialSort(ctx),
     libraryId: ctx.query.library ?? "",
     works: [],
     nextCursor: null,

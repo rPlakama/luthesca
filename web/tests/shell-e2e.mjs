@@ -57,6 +57,7 @@ import {
 } from "./audit-support.mjs";
 import { startFixtureServer } from "./e2e-fixture.mjs";
 import { captureEvidence, probeRegistrationContract } from "./e2e-fixture-support.mjs";
+import { runSeriesMetadataPhase } from "./e2e-series-phase.mjs";
 import { DESKTOP, MOBILE, isExpectedHttp, runShellPhases } from "./e2e-phases.mjs";
 
 const PROFILE_DIR = path.join(STATE_ROOT, "chrome-profile-t43-e2e");
@@ -721,6 +722,7 @@ async function main() {
   // REG-FE: config-gated self-service registration (fixture-only — an external
   // server's registration config is operator-owned and not asserted here).
   if (fixture) {
+    await runSeriesMetadataPhase(page, check);
     await runRegistrationPhase(page);
     await probeRegistrationContract({
       origin: targetBase,

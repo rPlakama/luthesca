@@ -517,3 +517,103 @@
   color: var(--md-sys-color-on-surface-variant);
   font: var(--md-sys-typescale-body-small);
 }
+
+/* --------------------------------------------------------------------------
+   F3 — file-metadata surface: series row (work detail) + compact card label
+   -------------------------------------------------------------------------- */
+/* Series label rides the 2:3 cover as a compact caption: the caption block
+   below the cover is line-exact at the grid's minimum card width, so a third
+   caption line would break the audited density. The title ellipsizes; the
+   f64 order marker never truncates. */
+.work-card__series {
+  position: absolute;
+  inset-inline: 0;
+  inset-block-end: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-inline-size: 0;
+  padding: 4px 8px;
+  background: color-mix(
+    in srgb,
+    var(--md-sys-color-surface-container-highest) 92%,
+    transparent
+  );
+  color: var(--md-sys-color-on-surface);
+  font: var(--md-sys-typescale-label-small);
+  letter-spacing: var(--md-sys-typescale-label-small-tracking);
+}
+
+.work-card__series-title {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.work-card__series-order {
+  flex: none;
+  font-weight: var(--md-sys-typescale-label-small-weight);
+}
+
+/* The Series row spans the full info-grid so the chip never has to wrap the
+   title against the next column at 1440 or at 200 % zoom. */
+.info-grid > .info-grid__row--wide {
+  grid-column: 1 / -1;
+}
+
+/* M3 assist-chip link carrying the series title + f64 order. 48dp min target,
+   underlined text + leading list icon are non-colour cues; wraps at 200 %
+   zoom and never widens the 160px info-grid column. */
+.info-grid .series-link {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  max-inline-size: 100%;
+  min-block-size: 48px;
+  margin-block-start: 4px;
+  padding: 8px 16px;
+  border: 1px solid var(--md-sys-color-outline);
+  border-radius: var(--md-sys-shape-full);
+  background: var(--md-sys-color-surface-container);
+  color: var(--md-sys-color-on-surface);
+  font: var(--md-sys-typescale-label-large);
+  letter-spacing: var(--md-sys-typescale-label-large-tracking);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.18em;
+  overflow-wrap: anywhere;
+}
+
+.info-grid .series-link:hover {
+  background: color-mix(
+    in srgb,
+    var(--md-sys-color-on-surface) var(--md-sys-state-hover-opacity),
+    var(--md-sys-color-surface-container)
+  );
+}
+
+.info-grid .series-link:active {
+  background: color-mix(
+    in srgb,
+    var(--md-sys-color-on-surface) var(--md-sys-state-pressed-opacity),
+    var(--md-sys-color-surface-container)
+  );
+}
+
+.info-grid .series-link__icon {
+  inline-size: 18px;
+  block-size: 18px;
+}
+
+.info-grid .series-link__order {
+  color: var(--md-sys-color-on-surface-variant);
+  font: var(--md-sys-typescale-label-medium);
+}
+
+@media (max-width: 599.98px) {
+  .info-grid .series-link {
+    inline-size: 100%;
+  }
+}

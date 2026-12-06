@@ -58,6 +58,9 @@ export function makeWorks() {
     const taken = index % 4 !== 0;
     const progressPct = taken ? Math.round(((index % 9) / 10) * 100) / 100 : 0;
     const chapterCount = isManga ? 1 + (index % 6) : 2 + (index % 10);
+    // F3: every 10th fixture work belongs to one shared series, with a mix of
+    // integer (w0001 → #2) and half (w0011 → #2.5) f64 orders.
+    const seriesIndex = index % 10 === 0 ? index / 10 : -1;
     const chapters = Array.from({ length: chapterCount }, (_, chapterIndex) => ({
       idx: chapterIndex + 1,
       title: isManga ? `Volume ${chapterIndex + 1}` : `Chapter ${chapterIndex + 1}: ${["Dawn", "Rain", "The Letter", "Crossing", "Harbor Lights"][(index + chapterIndex) % 5]}`,
@@ -68,7 +71,9 @@ export function makeWorks() {
     works.push({
       id: `w${String(index + 1).padStart(4, "0")}`,
       library_id: libraryIndex === 0 ? "lib-manga" : "lib-novels",
-      series_id: index % 10 === 0 ? `series-${index}` : null,
+      series_id: seriesIndex >= 0 ? "series-lantern" : null,
+      series_title: seriesIndex >= 0 ? "The Lantern Sea Cycle" : null,
+      series_order: seriesIndex >= 0 ? 2 + seriesIndex * 0.5 : null,
       media_type: isManga ? "manga" : index % 2 === 0 ? "novel" : "book",
       format: isManga ? FORMATS_PAGES[index % FORMATS_PAGES.length] : FORMATS_TEXT[index % FORMATS_TEXT.length],
       render_pipeline: isManga ? "pages" : "text",
@@ -341,9 +346,9 @@ export function workListItem(work, account) {
   return {
     id: work.id,
     library_id: work.library_id,
-    series_id: work.series_id,
-    series_title: work.series_id ? work.title : null,
-    series_order: null,
+    series_id: work.series_id ?? null,
+    series_title: work.series_title ?? null,
+    series_order: work.series_order ?? null,
     media_type: work.media_type,
     format: work.format,
     render_pipeline: work.render_pipeline,
