@@ -7,7 +7,7 @@
 #   * dedicated `luthesca` user/group, `UMask=0077`;
 #   * `ProtectSystem=strict` + `ProtectHome=true` + `PrivateTmp=true` +
 #     `NoNewPrivileges=true`;
-#   * `ReadWritePaths=[dataDir cacheDir]`, `ReadOnlyPaths=libraryRoots`;
+#   * `ReadWritePaths=[dataDir cacheDir]`, `ReadOnlyPaths=all declared roots`;
 #   * `TimeoutStopSec=30`, which gives the ordered shutdown (§A.1.4) ample time
 #     for the final `PRAGMA wal_checkpoint(TRUNCATE)` on `library.db` and
 #     `media.db` after `systemctl stop` or a host poweroff.
@@ -50,17 +50,171 @@ let
   # declares that library roots are created/edited at runtime from the web UI
   # (Admin -> Libraries & Scanner) and stored in library.db. The
   # `settings.imperative = true` spelling is accepted as an alias so operators
-  # can keep the whole module config under `settings`; it is stripped before
-  # the typed env.yaml is generated (the server schema has no such key).
+  # can keep the whole module config under `settings`; both `imperative` and the
+  # declarative `library` convenience are stripped before the typed env.yaml is
+  # generated (the server schema has no such keys).
   settingsImperativeRaw = lib.attrByPath [ "imperative" ] null cfg.settings;
   settingsImperative = settingsImperativeRaw == true;
   imperative = cfg.imperative || settingsImperative;
-  userSettings = removeAttrs cfg.settings [ "imperative" ];
+  reservedSettings = [
+    "imperative"
+    "library"
+  ];
+  userSettings = removeAttrs cfg.settings reservedSettings;
   declarativeLibraries =
     let
       scanner = userSettings.scanner or null;
     in
     lib.isAttrs scanner && scanner ? libraries;
+
+  # ---------------------------------------------------------------------------
+  # Declarative libraries: `services.luthesca.settings.library` attribute set
+  # ---------------------------------------------------------------------------
+  # Module convenience (not an env.yaml key): one attribute per library whose
+  # value declares the path(s) and, optionally, the media type/id/display name:
+  #
+  #   settings.library = {
+  #     Mangas = "/media/literature/mangas";                       # string -> one path
+  #     Novels = { type = "novel"; path = "/media/literature/novels"; };
+  #     Books  = { type = "book"; paths = [ "/a" "/b" ]; };
+  #     Comics = { id = "comics"; name = "Comics"; type = "manga"; paths = [ "/c" ]; };
+  #   };
+  #
+  # The attribute name is the display name by default and its slug becomes the
+  # library id; `type`/`media_type`/`mediaType` accepts manga/novel/book and
+  # defaults to `libraryMediaType`. Invalid values are reported through eval
+  # assertions instead of throwing halfway through the module evaluation.
+  librarySlug =
+    raw:
+    let
+      chars = lib.stringToCharacters (lib.toLower (toString raw));
+      mapped = map (
+        ch:
+        if builtins.match "[a-z0-9]" ch != null || ch == "-" then
+          ch
+        else
+          "-"
+      ) chars;
+      parts = lib.filter (part: part != "") (lib.splitString "-" (lib.concatStrings mapped));
+      slug = lib.concatStringsSep "-" parts;
+      bounded = if slug == "" then "library" else lib.substring 0 64 slug;
+    in
+    if builtins.match "[a-z0-9].*" bounded == null then "library-${bounded}" else bounded;
+
+  libraryEntry =
+    key: value:
+    let
+      isAttrs = builtins.isAttrs value;
+      isList = builtins.isList value;
+      textOrNull =
+        candidate:
+        if builtins.isString candidate then
+          candidate
+        else if builtins.isPath candidate then
+          toString candidate
+        else
+          null;
+      rawPathsCandidate =
+        if builtins.isString value then
+          [ value ]
+        else if isList then
+          value
+        else if isAttrs then
+          if value ? paths then
+            value.paths
+          else if value ? path then
+            [ value.path ]
+          else
+            [ ]
+        else
+          [ ];
+      pathsAreList = builtins.isList rawPathsCandidate;
+      rawPaths = if pathsAreList then rawPathsCandidate else [ ];
+      paths = builtins.filter builtins.isString rawPaths;
+      rawType =
+        if isAttrs && value ? type then
+          value.type
+        else if isAttrs && value ? media_type then
+          value.media_type
+        else if isAttrs && value ? mediaType then
+          value.mediaType
+        else
+          cfg.libraryMediaType;
+      typeText = textOrNull rawType;
+      typeLower = if typeText == null then "" else lib.toLower typeText;
+      mediaType =
+        if builtins.elem typeLower [ "manga" "mangas" ] then
+          "manga"
+        else if builtins.elem typeLower [ "novel" "novels" ] then
+          "novel"
+        else if builtins.elem typeLower [ "book" "books" ] then
+          "book"
+        else
+          null;
+      idCandidate = if isAttrs && value ? id then textOrNull value.id else null;
+      idText = if isAttrs && value ? id then idCandidate else librarySlug key;
+      id = if idText == null then librarySlug key else idText;
+      nameCandidate = if isAttrs && value ? name then textOrNull value.name else null;
+      nameText = if isAttrs && value ? name then nameCandidate else key;
+      name = if nameText == null then "" else nameText;
+      pathProblems = map (
+        path:
+        if !(builtins.isString path) then
+          "a path must be a string"
+        else if !(lib.hasPrefix "/" path) then
+          "path ${path} is not absolute"
+        else if path == "/" then
+          "path / is not allowed"
+        else if path == "/home" || lib.hasPrefix "/home/" path then
+          "path ${path} is under /home (the unit sets ProtectHome=true)"
+        else if lib.hasPrefix "${cfg.dataDir}/" (path + "/") then
+          "path ${path} is inside dataDir"
+        else
+          null
+      ) rawPaths;
+      validPaths = paths != [ ] && builtins.length paths == builtins.length rawPaths;
+      problems =
+        (if typeText == null then
+          [ "type must be a string (manga/novel/book)" ]
+        else if mediaType == null then
+          [ "type must be manga, novel or book (got ${typeText})" ]
+        else
+          [ ])
+        ++ (if pathsAreList then [ ] else [ "paths/path must be a list of path strings" ])
+        ++ (if validPaths then [ ] else [ "paths must contain at least one absolute path string" ])
+        ++ (lib.filter (problem: problem != null) pathProblems)
+        ++ (if isAttrs && value ? id && idCandidate == null then
+          [ "id must be a string" ]
+        else
+          [ ])
+        ++ (if builtins.match "[a-z0-9][a-z0-9_-]{0,63}" id == null then
+          [ "id ${id} is not a valid library id ([a-z0-9][a-z0-9_-]{0,63})" ]
+        else
+          [ ])
+        ++ (if isAttrs && value ? name && nameCandidate == null then
+          [ "name must be a string" ]
+        else
+          [ ])
+        ++ (if name == "" then [ "display name must not be empty" ] else [ ]);
+    in
+    {
+      inherit key name id mediaType paths problems;
+      valid = problems == [ ];
+    };
+
+  rawLibraryAttr = cfg.settings.library or { };
+  libraryAttrIsAttrs = builtins.isAttrs rawLibraryAttr;
+  libraryEntries =
+    if libraryAttrIsAttrs then lib.mapAttrsToList libraryEntry rawLibraryAttr else [ ];
+  validLibraryEntries = lib.filter (entry: entry.valid) libraryEntries;
+  libraryErrors =
+    (if libraryAttrIsAttrs then
+      [ ]
+    else
+      [ "services.luthesca.settings.library must be an attribute set: { \"Name\" = path | paths | { path/paths; type; id; name; }; }." ])
+    ++ map (entry: "services.luthesca.settings.library.${entry.key}: ${lib.concatStringsSep "; " entry.problems}") (
+      lib.filter (entry: !entry.valid) libraryEntries
+    );
 
   # ---------------------------------------------------------------------------
   # Generated `env.yaml`
@@ -69,7 +223,7 @@ let
   # `crates/luthesca-server/src/config/schema.rs`. Scalar options below are
   # conveniences that feed these defaults; the freeform `settings` option is
   # merged last and can override any key.
-  defaultLibraries = lib.imap1 (index: root: {
+  rootLibraries = lib.imap1 (index: root: {
     id = "library-${toString index}";
     name =
       let
@@ -79,6 +233,17 @@ let
     media_type = cfg.libraryMediaType;
     paths = [ root ];
   }) cfg.libraryRoots;
+
+  declaredLibraryEntries = map (entry: {
+    id = entry.id;
+    name = entry.name;
+    media_type = entry.mediaType;
+    paths = entry.paths;
+  }) validLibraryEntries;
+
+  defaultLibraries = rootLibraries ++ declaredLibraryEntries;
+  allLibraryPaths = lib.concatMap (library: library.paths) defaultLibraries;
+  allLibraryIds = map (library: library.id) defaultLibraries;
 
   defaultSettings = {
     server = {
@@ -139,7 +304,7 @@ let
         echo "services.luthesca: library root ${lib.escapeShellArg root} does not exist or is not a directory" >&2
         exit 1
       fi
-    '') cfg.libraryRoots
+    '') allLibraryPaths
   );
 
   preStart = ''
@@ -239,6 +404,25 @@ let
     {
       assertion = !imperative || cfg.configFile == null;
       message = "services.luthesca.imperative = true requires configFile = null: a hand-written env.yaml could declare library roots outside the web UI. Either keep the generated config or set imperative = false.";
+    }
+    # ---------------------------------------------------------------------
+    # Declarative `settings.library` attribute set.
+    # ---------------------------------------------------------------------
+    {
+      assertion = libraryErrors == [ ];
+      message = lib.concatStringsSep " | " libraryErrors;
+    }
+    {
+      assertion = builtins.length allLibraryIds == builtins.length (lib.unique allLibraryIds);
+      message = "services.luthesca library ids must be unique after slugging: rename the colliding settings.library keys or set an explicit id. Ids: ${lib.concatStringsSep ", " allLibraryIds}";
+    }
+    {
+      assertion = !imperative || !(cfg.settings ? library);
+      message = "services.luthesca.imperative = true forbids declarative library config: remove settings.library and add roots from Admin -> Libraries & Scanner instead.";
+    }
+    {
+      assertion = !(cfg.settings ? library) || !declarativeLibraries;
+      message = "services.luthesca: settings.library and settings.scanner.libraries cannot be combined — the raw env.yaml override replaces the generated library list. Use settings.library (named libraries) or settings.scanner.libraries (raw override), not both.";
     }
   ];
 
@@ -356,10 +540,12 @@ in
       ];
       description = ''
         Absolute paths of the library roots to expose (read-only in the
-        sandbox). Each root becomes one generated `scanner.libraries` entry; set
-        `settings.scanner.libraries` for finer control (ids, names, per-root
-        media types). The paths are checked for existence at service start,
-        because pure flake evaluation cannot stat host paths.
+        sandbox). Each root becomes one generated `scanner.libraries` entry with
+        `libraryMediaType`. For named/per-content-type libraries use the
+        attribute set `settings.library` instead (see its description and the
+        NixOS section of the operator guide); both may be combined. The paths
+        are checked for existence at service start, because pure flake
+        evaluation cannot stat host paths.
       '';
     };
 
@@ -403,6 +589,19 @@ in
         value is serialized to YAML as-is, so it must match the typed schema in
         `crates/luthesca-server/src/config/schema.rs`. Ignored when `configFile`
         is set.
+
+        Two reserved keys are module conveniences, **not** env.yaml keys and not
+        serialized: `settings.imperative = true` (alias for the imperative
+        mode) and `settings.library` (declarative named libraries, see
+        `settings.library` in the documentation). Example:
+
+        ```nix
+        settings.library = {
+          Mangas = "/media/literature/mangas";
+          Novels = { type = "novel"; path = "/media/literature/novels"; };
+          Books = { type = "book"; paths = [ "/mnt/books/a" "/mnt/books/b" ]; };
+        };
+        ```
       '';
     };
 
@@ -536,7 +735,8 @@ in
           cfg.cacheDir
         ];
         # Library roots are data, never written by the server (§A.1.1).
-        ReadOnlyPaths = cfg.libraryRoots;
+        # Covers both `libraryRoots` and the `settings.library` attribute set.
+        ReadOnlyPaths = allLibraryPaths;
       };
     };
   };

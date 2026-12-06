@@ -636,13 +636,66 @@ drop-ins or a hand-edited `env.yaml` can still inject declarative roots into
 the server. Keep those out of imperative deployments and use the web UI for
 library management.
 
+### Declarative libraries by content type (attribute set)
+
+As an alternative to the flat `libraryRoots` list (or in addition to it), the
+module accepts named libraries as an attribute set under `settings.library`.
+`settings.library` and `libraryRoots` may be combined; `settings.scanner.libraries`
+(the raw env.yaml override) must not be combined with either, because it
+replaces the generated library list (the module rejects that combination).
+Each attribute is one library: the attribute name is its display name, and the
+value declares one or more paths plus optionally the media type/id:
+
+```nix
+services.luthesca.settings.library = {
+  # name + path; media type falls back to `libraryMediaType` (default "book")
+  Mangas = "/media/literature/mangas";
+
+  # explicit media type for a mixed collection
+  Novels = { type = "novel"; path = "/media/literature/novels"; };
+  Books = { type = "book"; paths = [ "/mnt/books/a" "/mnt/books/b" ]; };
+
+  # optional id override and pretty display name
+  Comics = {
+    id = "comics";
+    name = "Comics (Ongoing)";
+    type = "manga";
+    paths = [ "/media/literature/comics" ];
+  };
+};
+```
+
+- `type` (aliases: `media_type`, `mediaType`) is `manga`, `novel` or `book`
+  (plural spellings accepted) and defaults to `libraryMediaType`.
+- `path` (string) or `paths` (list of strings) declares the directory roots;
+  a bare string/list value is shorthand for `{ path = …; }` / `{ paths = …; }`.
+  When both are present, `paths` wins.
+- `id` is optional; otherwise it is slugged from the attribute name (ASCII
+  alphanumerics are kept, other characters become `-`; a name without ASCII
+  alphanumerics slugs to `library`, so set `id` explicitly for such names).
+  `name` overrides the display name (attribute key) inside the UI.
+- Paths are declared as strings (absolute host paths), are validated at eval
+  time (absolute, not `/`, not under `/home`, not inside `dataDir`) and checked
+  for existence in `preStart`, exactly like `libraryRoots`. The generated
+  `scanner.libraries` entries and the systemd `ReadOnlyPaths` cover
+  `libraryRoots` plus `settings.library` (the raw `settings.scanner.libraries`
+  override is intentionally excluded — see above).
+- `settings.library` is a module convenience, **not** an `env.yaml` key, and is
+  not serialized. `imperative = true` forbids it (libraries are then added in
+  the web UI), and invalid values/colliding slugs fail the module assertions
+  with a message naming the offending attribute (malformed nested values are
+  reported as assertions, never as Nix evaluation errors).
+- `nix flake check` includes a `module-libraries` contract check for all value
+  forms, the type aliases, generated YAML entries/ReadOnlyPaths and the
+  rejection cases.
+
 What the module does (matching the hardening profile):
 
 - runs a dedicated `luthesca` system user/group with `UMask=0077`;
 - `ProtectSystem=strict`, `ProtectHome=true`, `PrivateTmp=true`,
   `NoNewPrivileges=true`;
-- `ReadWritePaths=[dataDir cacheDir]` and `ReadOnlyPaths=[libraryRoots]`, so a
-  compromised server cannot modify your library;
+- `ReadWritePaths=[dataDir cacheDir]` and `ReadOnlyPaths=[all declared library roots]`,
+  so a compromised server cannot modify your library;
 - `TimeoutStopSec=30`, which is what guarantees the final WAL
   `checkpoint(TRUNCATE)` on `systemctl stop` / host poweroff;
 - configuration via the module’s environment/options (or point it at

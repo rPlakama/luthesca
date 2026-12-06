@@ -3,6 +3,24 @@
 All notable changes to Luthesca are documented here. The project follows
 semantic versioning once it leaves 0.x.
 
+## Unreleased
+
+### NixOS module: declarative libraries by content type
+
+- `services.luthesca.settings.library` accepts a named attribute set of
+  libraries instead of the flat `libraryRoots` list, mirroring content-type
+  libraries such as Kavita's Novels/Books/Manga shelves:
+  `{ Mangas = "/media/literature/mangas"; Novels = { type = "novel"; path = "…"; }; Books = { type = "book"; paths = [ … ]; }; }`.
+  The attribute name is the display name, the id is slugged (overridable),
+  media type is declarable per library (plural aliases accepted, defaults to
+  `libraryMediaType`), and all value forms are validated at eval time —
+  malformed values produce actionable assertions rather than Nix evaluation
+  errors — with `ReadOnlyPaths`/`preStart` covering `libraryRoots` plus
+  `settings.library`. It may be combined with `libraryRoots`, not with the raw
+  `settings.scanner.libraries` override (rejected); imperative mode forbids it.
+  It is a module convenience, not an `env.yaml` key. Covered by a new
+  `module-libraries` flake check.
+
 ## 0.0.2 — "Polish"
 
 ### Scanner progress

@@ -462,6 +462,117 @@
         BAD_ALIAS_TYPE_REJECTED=${lib.boolToString imperativeBadAliasTypeFails}
       '';
 
+      # Declarative `settings.library` attribute set: string / { path } /
+      # { paths } / { id,name,type } forms, type aliases, slug ids, combined
+      # with libraryRoots, generated env.yaml and ReadOnlyPaths; invalid values,
+      # colliding slugs and imperative+declarative mixes are rejected.
+      libraryEvaluated = evalModule {
+        enable = true;
+        dataDir = "/var/lib/luthesca-libraries";
+        cacheDir = "/var/cache/luthesca-libraries";
+        libraryRoots = [ "/srv/legacy-root" ];
+        libraryMediaType = "manga";
+        settings.library = {
+          Mangas = "/media/literature/mangas";
+          Novels = {
+            type = "novel";
+            path = "/media/literature/novels";
+          };
+          Books = {
+            type = "book";
+            paths = [
+              "/media/literature/books-a"
+              "/media/literature/books-b"
+            ];
+          };
+          "Light Novels" = {
+            media_type = "novels";
+            name = "Light Novels (JP)";
+            id = "light-novels";
+            path = "/media/literature/light-novels";
+          };
+        };
+      };
+      libraryOk = libraryEvaluated.services.luthesca.assertionsSatisfied;
+      libraryFailing = libraryEvaluated.services.luthesca.failingAssertions;
+      libraryInvalidEvaluated = evalModule {
+        enable = true;
+        dataDir = "/var/lib/luthesca-libraries";
+        cacheDir = "/var/cache/luthesca-libraries";
+        settings.library = {
+          Bad = 42;
+          Relative = "relative/path";
+          "Bad type" = {
+            type = "comics";
+            path = "/srv/libraries/bad-type";
+          };
+          MalformedPaths = {
+            paths = 42;
+          };
+          MalformedType = {
+            type = { };
+            path = "/srv/libraries/malformed-type";
+          };
+          MalformedId = {
+            id = { };
+            path = "/srv/libraries/malformed-id";
+          };
+          MalformedName = {
+            name = [ ];
+            path = "/srv/libraries/malformed-name";
+          };
+          "Collide A" = "/srv/libraries/a";
+          "Collide-A" = "/srv/libraries/b";
+        };
+      };
+      libraryInvalidFailing = libraryInvalidEvaluated.services.luthesca.failingAssertions;
+      libraryInvalidFails = lib.any (
+        message: lib.hasInfix "services.luthesca.settings.library" message
+      ) libraryInvalidFailing;
+      libraryDuplicateFails = lib.any (
+        message: lib.hasInfix "library ids must be unique" message
+      ) libraryInvalidFailing;
+      libraryMalformedFails = lib.any (
+        message: lib.hasInfix "services.luthesca.settings.library.MalformedPaths" message
+      ) libraryInvalidFailing;
+      libraryConflictEvaluated = evalModule {
+        enable = true;
+        dataDir = "/var/lib/luthesca-libraries";
+        cacheDir = "/var/cache/luthesca-libraries";
+        settings.library.Conflicting = "/srv/libraries/from-attrset";
+        settings.scanner.libraries = [
+          {
+            id = "raw-root";
+            name = "Raw";
+            media_type = "book";
+            paths = [ "/srv/libraries/raw" ];
+          }
+        ];
+      };
+      libraryConflictFails = lib.any (
+        message: lib.hasInfix "settings.library and settings.scanner.libraries cannot be combined" message
+      ) libraryConflictEvaluated.services.luthesca.failingAssertions;
+      libraryImperativeEvaluated = evalModule {
+        enable = true;
+        dataDir = "/var/lib/luthesca-libraries";
+        cacheDir = "/var/cache/luthesca-libraries";
+        imperative = true;
+        settings.library.Mangas = "/srv/libraries/mangas";
+      };
+      libraryImperativeFails = lib.any (
+        message: lib.hasInfix "services.luthesca.imperative = true forbids declarative library config" message
+      ) libraryImperativeEvaluated.services.luthesca.failingAssertions;
+      libraryValues = pkgs.writeText "luthesca-module-libraries-values.txt" ''
+        ASSERTIONS_OK=${lib.boolToString libraryOk}
+        INVALID_REJECTED=${lib.boolToString libraryInvalidFails}
+        MALFORMED_REJECTED=${lib.boolToString libraryMalformedFails}
+        DUPLICATE_REJECTED=${lib.boolToString libraryDuplicateFails}
+        IMPERATIVE_REJECTED=${lib.boolToString libraryImperativeFails}
+        CONFLICT_REJECTED=${lib.boolToString libraryConflictFails}
+        READ_ONLY_PATHS=${flatten libraryEvaluated.systemd.services.luthesca.serviceConfig.ReadOnlyPaths}
+        VALID_FAILING_ASSERTIONS=${lib.concatStringsSep "|" libraryFailing}
+      '';
+
       # ExecStart is the only value carrying a derivation string context; it is
       # checked structurally at eval time so the fast module checks never have
       # to build the server package (the VM checks build it once and reuse it).
@@ -587,6 +698,47 @@
           grep -q 'fsync_interval_secs: 30' "$alias_config"
           grep -q 'libraries: \[\]' "$alias_config"
           ! grep -q 'imperative' "$alias_config"
+          touch "$out"
+        '';
+
+        # Declarative `settings.library` attribute-set contract: all value
+        # forms reach env.yaml with the right ids/names/types/paths, generated
+        # ReadOnlyPaths covers every root, and the invalid/duplicate/imperative
+        # cases fail their assertions with actionable messages.
+        "module-libraries" = pkgs.runCommand "check-luthesca-module-libraries" { } ''
+          set -eu
+          cat ${libraryValues} > "$out"
+          grep -qx 'ASSERTIONS_OK=true' "$out"
+          grep -qx 'INVALID_REJECTED=true' "$out"
+          grep -qx 'MALFORMED_REJECTED=true' "$out"
+          grep -qx 'DUPLICATE_REJECTED=true' "$out"
+          grep -qx 'IMPERATIVE_REJECTED=true' "$out"
+          grep -qx 'CONFLICT_REJECTED=true' "$out"
+          grep -qx 'VALID_FAILING_ASSERTIONS=' "$out"
+          grep -q '^READ_ONLY_PATHS=.*/srv/legacy-root' "$out"
+          grep -q '^READ_ONLY_PATHS=.*/media/literature/mangas' "$out"
+          grep -q '^READ_ONLY_PATHS=.*/media/literature/novels' "$out"
+          grep -q '^READ_ONLY_PATHS=.*/media/literature/books-a' "$out"
+          grep -q '^READ_ONLY_PATHS=.*/media/literature/books-b' "$out"
+          grep -q '^READ_ONLY_PATHS=.*/media/literature/light-novels' "$out"
+          config='${libraryEvaluated.services.luthesca.generatedConfigFile}'
+          grep -q 'id: library-1' "$config"
+          grep -q 'id: mangas' "$config"
+          grep -q 'name: Mangas' "$config"
+          grep -q 'media_type: manga' "$config"
+          grep -q '/media/literature/mangas' "$config"
+          grep -q 'id: novels' "$config"
+          grep -q 'media_type: novel' "$config"
+          grep -q '/media/literature/novels' "$config"
+          grep -q 'id: books' "$config"
+          grep -q 'media_type: book' "$config"
+          grep -q '/media/literature/books-a' "$config"
+          grep -q '/media/literature/books-b' "$config"
+          grep -q 'id: light-novels' "$config"
+          grep -q 'name: Light Novels (JP)' "$config"
+          # The module convenience is not serialized as an env.yaml key.
+          ! grep -q '^library:' "$config"
+          ! grep -q '^imperative:' "$config"
           touch "$out"
         '';
 
