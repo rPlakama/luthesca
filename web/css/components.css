@@ -1,0 +1,434 @@
+/* ==========================================================================
+   Luthesca — Material 3 Expressive component surfaces (T4.2)
+   --------------------------------------------------------------------------
+   InitialIMPL.md §B.1.3 in pure HTML + CSS (behaviour: web/js/components.js).
+   Components: toolbars (docked/floating + vibrant), split buttons XS–XL with
+   morphing inner corners, flat/wavy/circular progress with stop dots, rounded
+   vertical popover menus, filter chips, adaptive bottom↔side sheets, native
+   <dialog> modals and queued snackbars.
+   Tokens: web/css/tokens.css · layout: web/css/layout.css.
+   Conventions: logical properties (RTL-safe), ≥36px desktop / ≥44px coarse
+   touch targets, 2px primary focus-visible ring, no horizontal overflow.
+   ========================================================================== */
+
+/* Shared primitives ------------------------------------------------------- */
+.md-icon { display: block; inline-size: 24px; block-size: 24px; flex: none; fill: currentColor; }
+.md-surface { background: var(--md-sys-color-surface); color: var(--md-sys-color-on-surface); font-family: var(--md-sys-typescale-font-family); }
+:where(.toolbar, .split-button, .rounded-menu, .filter-chip, .dialog, .sheet, .snackbar, .progress-linear, .progress-wavy, .progress-circular, .icon-button, .button) {
+  font-family: var(--md-sys-typescale-font-family);
+  -webkit-tap-highlight-color: transparent;
+}
+:where(button, a[href], summary, input, select, textarea, [role="button"], [role="menuitem"], [tabindex]:not([tabindex="-1"])):focus-visible {
+  outline: var(--md-sys-focus-ring-width) solid var(--md-sys-focus-ring-color);
+  outline-offset: var(--md-sys-focus-ring-offset);
+}
+:where(.rounded-menu, .rounded-menu [role="menuitem"]):focus-visible { outline-offset: -2px; }
+
+/* Buttons ----------------------------------------------------------------- */
+.button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  min-block-size: var(--md-sys-control-min-height); padding: 8px 24px; border: 0;
+  border-radius: var(--md-sys-shape-full); background: transparent;
+  color: var(--md-sys-color-primary); font: var(--md-sys-typescale-label-large);
+  letter-spacing: var(--md-sys-typescale-label-large-tracking); cursor: pointer;
+  text-decoration: none;
+  transition: background-color var(--md-sys-motion-quick) var(--md-sys-motion-easing-quick),
+    box-shadow var(--md-sys-motion-quick) var(--md-sys-motion-easing-quick);
+}
+.button--filled { background: var(--md-sys-color-primary); color: var(--md-sys-color-on-primary); }
+.button--filled:hover {
+  background: color-mix(in srgb, var(--md-sys-color-on-primary) var(--md-sys-state-hover-opacity), var(--md-sys-color-primary));
+}
+.button--tonal { background: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container); }
+.button--outlined { border: 1px solid var(--md-sys-color-outline); color: var(--md-sys-color-primary); }
+.button--text { padding-inline: 12px; color: var(--md-sys-color-primary); }
+.button--text:hover { background: color-mix(in srgb, currentColor var(--md-sys-state-hover-opacity), transparent); }
+.button[disabled], .button[aria-disabled="true"] {
+  opacity: var(--md-sys-state-disabled-content-opacity); cursor: default; pointer-events: none;
+}
+.icon-button {
+  position: relative; display: inline-grid; place-items: center; inline-size: 40px;
+  block-size: 40px; flex: none; padding: 0; border: 0;
+  border-radius: var(--md-sys-shape-full); background: transparent;
+  color: var(--md-sys-color-on-surface-variant); cursor: pointer;
+  transition: background-color var(--md-sys-motion-quick) var(--md-sys-motion-easing-quick);
+}
+.icon-button:hover { background: color-mix(in srgb, currentColor var(--md-sys-state-hover-opacity), transparent); }
+.icon-button:active { background: color-mix(in srgb, currentColor var(--md-sys-state-pressed-opacity), transparent); }
+.icon-button[aria-pressed="true"], .icon-button[aria-expanded="true"] {
+  background: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container);
+}
+.icon-button[aria-disabled="true"] { opacity: var(--md-sys-state-disabled-content-opacity); pointer-events: none; }
+
+/* Toolbars — docked 64px + floating pill, standard & vibrant -------------- */
+.toolbar { display: flex; align-items: center; gap: 4px; min-inline-size: 0; color: var(--md-sys-color-on-surface); }
+.toolbar__group { display: flex; flex: 0 0 auto; align-items: center; gap: 2px; min-inline-size: 0; }
+.toolbar__spacer { flex: 1 1 auto; min-inline-size: 4px; }
+.toolbar__label {
+  padding-inline: 8px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  font: var(--md-sys-typescale-label-large); letter-spacing: var(--md-sys-typescale-label-large-tracking);
+}
+.toolbar__divider {
+  inline-size: 1px; block-size: 24px; flex: none; margin-inline: 4px;
+  background: var(--md-sys-color-outline-variant);
+}
+.toolbar--docked {
+  inline-size: 100%; min-block-size: var(--md-sys-toolbar-docked-height);
+  padding-block: 8px; padding-block-end: calc(8px + var(--md-sys-safe-area-bottom));
+  padding-inline: 8px; background: var(--md-sys-color-toolbar-docked);
+  border-block-start: 1px solid var(--md-sys-color-outline-variant);
+}
+.toolbar--floating {
+  display: inline-flex; inline-size: fit-content; max-inline-size: min(100%, calc(100vw - 32px));
+  min-block-size: var(--md-sys-toolbar-floating-height); padding: 6px 10px;
+  border-radius: var(--md-sys-shape-full); background: var(--md-sys-color-toolbar-floating);
+  color: var(--md-sys-color-on-surface); box-shadow: var(--md-sys-elevation-3);
+}
+.toolbar--vibrant {
+  background: var(--md-sys-color-toolbar-vibrant); color: var(--md-sys-color-on-toolbar-vibrant);
+  --md-sys-color-on-surface-variant: var(--md-sys-color-on-toolbar-vibrant);
+}
+.toolbar--vibrant .icon-button { color: inherit; }
+.toolbar--vibrant .split-button--filled .split-button__main,
+.toolbar--vibrant .split-button--filled .split-button__trigger {
+  background: var(--md-sys-color-surface); color: var(--md-sys-color-primary);
+}
+.toolbar--docked.toolbar--pinned { position: fixed; inset-inline: 0; inset-block-end: 0; z-index: 30; }
+.toolbar--floating.toolbar--pinned {
+  position: fixed; inset-inline: 0; inset-block-end: var(--md-sys-toolbar-inset-block-end);
+  margin-inline: auto; z-index: 30;
+}
+
+/* Split buttons — XS–XL, inner corners morph 4px → 12px ------------------ */
+.split-button {
+  --_split-height: 56px; --_split-padding: 24px; --_split-icon: 24px;
+  --_split-font: var(--md-sys-typescale-label-large);
+  --_split-radius-inner: var(--md-sys-shape-xs);
+  --_split-bg: var(--md-sys-color-primary);
+  --_split-fg: var(--md-sys-color-on-primary);
+  display: inline-flex; align-items: stretch; gap: 2px; max-inline-size: 100%;
+  border-radius: var(--md-sys-shape-full); vertical-align: middle;
+}
+.split-button[data-size="xs"] {
+  --_split-height: 32px; --_split-padding: 12px; --_split-icon: 16px;
+  --_split-font: var(--md-sys-typescale-label-medium);
+}
+.split-button[data-size="s"] { --_split-height: 40px; --_split-padding: 16px; --_split-icon: 18px; }
+.split-button[data-size="m"] { --_split-height: 48px; --_split-padding: 20px; }
+.split-button[data-size="l"] { --_split-font: var(--md-sys-typescale-title-medium); }
+.split-button[data-size="xl"] {
+  --_split-height: 64px; --_split-padding: 28px; --_split-icon: 28px;
+  --_split-font: var(--md-sys-typescale-title-medium);
+}
+.split-button__main, .split-button__trigger {
+  display: inline-flex; align-items: center; justify-content: center; min-inline-size: 0;
+  block-size: var(--_split-height); padding: 0 var(--_split-padding); border: 0;
+  background: var(--_split-bg); color: var(--_split-fg); font: var(--_split-font);
+  letter-spacing: 0.1px; white-space: nowrap; cursor: pointer;
+  transition: border-radius var(--md-sys-motion-standard) var(--md-sys-motion-easing-emphasized),
+    background-color var(--md-sys-motion-quick) var(--md-sys-motion-easing-quick),
+    box-shadow var(--md-sys-motion-quick) var(--md-sys-motion-easing-quick);
+}
+.split-button__main {
+  max-inline-size: 100%; overflow: hidden;
+  border-start-start-radius: var(--md-sys-shape-full); border-end-start-radius: var(--md-sys-shape-full);
+  border-start-end-radius: var(--_split-radius-inner); border-end-end-radius: var(--_split-radius-inner);
+}
+.split-button__trigger {
+  flex: none; padding: 0; inline-size: var(--_split-height);
+  border-start-start-radius: var(--_split-radius-inner); border-end-start-radius: var(--_split-radius-inner);
+  border-start-end-radius: var(--md-sys-shape-full); border-end-end-radius: var(--md-sys-shape-full);
+}
+.split-button__label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.split-button__chevron {
+  inline-size: var(--_split-icon); block-size: var(--_split-icon); transform: rotate(0deg);
+  transition: transform var(--md-sys-motion-standard) var(--md-sys-motion-easing-emphasized);
+}
+.split-button__trigger[aria-expanded="true"] .split-button__chevron { transform: rotate(180deg); }
+.split-button:is(:hover, :focus-within, :active, :has(.split-button__trigger[aria-expanded="true"])) {
+  --_split-radius-inner: var(--md-sys-shape-md);
+}
+.split-button--filled { --_split-bg: var(--md-sys-color-primary); --_split-fg: var(--md-sys-color-on-primary); }
+.split-button--tonal { --_split-bg: var(--md-sys-color-secondary-container); --_split-fg: var(--md-sys-color-on-secondary-container); }
+.split-button--elevated { --_split-bg: var(--md-sys-color-surface-container-low); --_split-fg: var(--md-sys-color-primary); }
+.split-button--elevated .split-button__main,
+.split-button--elevated .split-button__trigger { box-shadow: var(--md-sys-elevation-1); }
+.split-button--elevated .split-button__main:hover,
+.split-button--elevated .split-button__trigger:hover { background: var(--md-sys-color-surface-container); }
+.split-button--outlined { --_split-bg: transparent; --_split-fg: var(--md-sys-color-primary); }
+.split-button--outlined .split-button__main,
+.split-button--outlined .split-button__trigger { border: 1px solid var(--md-sys-color-outline); }
+.split-button--filled .split-button__main:hover,
+.split-button--filled .split-button__trigger:hover {
+  background: color-mix(in srgb, var(--md-sys-color-on-primary) var(--md-sys-state-hover-opacity), var(--md-sys-color-primary));
+}
+.split-button--tonal .split-button__main:hover,
+.split-button--tonal .split-button__trigger:hover {
+  background: color-mix(in srgb, var(--md-sys-color-on-secondary-container) var(--md-sys-state-hover-opacity), var(--md-sys-color-secondary-container));
+}
+.split-button--outlined .split-button__main:hover,
+.split-button--outlined .split-button__trigger:hover {
+  background: color-mix(in srgb, currentColor var(--md-sys-state-hover-opacity), transparent);
+}
+
+/* Rounded vertical menus — Popover API + CSS Anchor Positioning ----------- */
+.rounded-menu {
+  position: fixed; inset: auto; margin: 4px 0 0; flex-direction: column; gap: var(--md-sys-shape-xs);
+  min-inline-size: var(--md-sys-menu-min-width);
+  max-inline-size: min(var(--md-sys-menu-max-width), calc(100vw - 16px));
+  max-block-size: min(60dvh, 420px); overflow-y: auto; overscroll-behavior: contain;
+  padding: var(--md-sys-menu-inline-padding); border: 0; border-radius: var(--md-sys-shape-lg);
+  background: var(--md-sys-color-menu-surface); color: var(--md-sys-color-menu-on-surface);
+  box-shadow: var(--md-sys-elevation-2); opacity: 0; transform: translateY(-4px) scale(0.97);
+  transition: opacity var(--md-sys-motion-standard) var(--md-sys-motion-easing-standard),
+    transform var(--md-sys-motion-standard) var(--md-sys-motion-easing-emphasized),
+    display var(--md-sys-motion-standard) allow-discrete,
+    overlay var(--md-sys-motion-standard) allow-discrete;
+}
+.rounded-menu:popover-open, .rounded-menu[data-forced-open] {
+  display: flex; flex-direction: column; opacity: 1; transform: none;
+}
+@starting-style {
+  .rounded-menu:popover-open { opacity: 0; transform: translateY(-4px) scale(0.97); }
+}
+@position-try --luthesca-menu-flip-block { top: auto; bottom: anchor(top); margin-block-start: 0; margin-block-end: 4px; }
+@position-try --luthesca-menu-flip-inline { left: auto; right: anchor(right); }
+@position-try --luthesca-menu-flip-both {
+  top: auto; bottom: anchor(top); left: auto; right: anchor(right);
+  margin-block-start: 0; margin-block-end: 4px;
+}
+.rounded-menu__label {
+  padding: 8px 12px 4px; color: var(--md-sys-color-on-surface-variant);
+  font: var(--md-sys-typescale-label-medium); letter-spacing: var(--md-sys-typescale-label-medium-tracking);
+  text-transform: uppercase;
+}
+.menu-item {
+  position: relative; display: flex; align-items: center; gap: 12px; inline-size: 100%;
+  min-block-size: var(--md-sys-touch-target-compact); padding: 6px 12px; border: 0;
+  border-radius: var(--md-sys-shape-sm); background: transparent; color: var(--md-sys-color-on-surface);
+  font: var(--md-sys-typescale-label-large); letter-spacing: var(--md-sys-typescale-label-large-tracking);
+  text-align: start; cursor: pointer;
+  transition: background-color var(--md-sys-motion-quick) var(--md-sys-motion-easing-quick);
+}
+.menu-item:hover, .menu-item[data-highlighted] {
+  background: color-mix(in srgb, currentColor var(--md-sys-state-hover-opacity), transparent);
+}
+.menu-item:focus-visible {
+  background: color-mix(in srgb, currentColor var(--md-sys-state-focus-opacity), transparent);
+}
+.menu-item[aria-disabled="true"] { opacity: var(--md-sys-state-disabled-content-opacity); pointer-events: none; cursor: default; }
+.menu-item__icon { inline-size: 20px; block-size: 20px; flex: none; fill: currentColor; opacity: 0.8; }
+.menu-item__text { flex: 1 1 auto; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.menu-item__shortcut { flex: none; color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-typescale-label-medium); letter-spacing: 0.06em; }
+.menu-divider { block-size: 1px; flex: none; margin: 4px 8px; border: 0; background: var(--md-sys-color-outline-variant); }
+
+/* Filter chips — outline resting, tonal + checkmark when pressed ---------- */
+.chip-set { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-inline-size: 0; }
+.filter-chip {
+  display: inline-flex; align-items: center; gap: 8px; max-inline-size: 100%;
+  min-block-size: 32px; padding: 6px 14px; border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--md-sys-shape-sm); background: transparent; color: var(--md-sys-color-on-surface-variant);
+  font: var(--md-sys-typescale-label-large); letter-spacing: var(--md-sys-typescale-label-large-tracking);
+  white-space: nowrap; cursor: pointer;
+  transition: background-color var(--md-sys-motion-quick) var(--md-sys-motion-easing-quick),
+    color var(--md-sys-motion-quick) var(--md-sys-motion-easing-quick),
+    border-color var(--md-sys-motion-quick) var(--md-sys-motion-easing-quick);
+}
+.filter-chip:hover { background: color-mix(in srgb, currentColor var(--md-sys-state-hover-opacity), transparent); }
+.filter-chip[aria-pressed="true"] {
+  border-color: transparent; background: var(--md-sys-color-secondary-container);
+  color: var(--md-sys-color-on-secondary-container);
+}
+.filter-chip__check { display: none; inline-size: 16px; block-size: 16px; flex: none; fill: currentColor; }
+.filter-chip[aria-pressed="true"] .filter-chip__check { display: block; }
+
+/* Progress — flat linear (4px + stop dot), wavy, circular ----------------- */
+.progress-linear { inline-size: 100%; min-inline-size: 0; }
+.progress-linear__track {
+  display: grid; align-items: center; column-gap: 4px; block-size: 4px;
+  grid-template-columns: min(calc(var(--progress, 0) * 1%), calc(100% - 12px)) minmax(0, 1fr) 4px;
+}
+.progress-linear__active {
+  grid-column: 1; block-size: 4px; border-radius: var(--md-sys-shape-full);
+  background: var(--md-sys-color-primary);
+  transition: inline-size var(--md-sys-motion-emphasized) var(--md-sys-motion-easing-emphasized);
+}
+.progress-linear__inactive {
+  grid-column: 2; block-size: 4px; border-radius: var(--md-sys-shape-full);
+  background: var(--md-sys-color-surface-container-highest);
+}
+.progress-linear__stop { grid-column: 3; inline-size: 4px; block-size: 4px; border-radius: var(--md-sys-shape-full); background: var(--md-sys-color-primary); }
+.progress-linear--indeterminate .progress-linear__track { display: block; position: relative; overflow: hidden; }
+.progress-linear--indeterminate .progress-linear__inactive,
+.progress-linear--indeterminate .progress-linear__stop { display: none; }
+.progress-linear--indeterminate .progress-linear__active {
+  position: absolute; inset-block-start: 0; inset-inline-start: 0; inline-size: 32%;
+  animation: luthesca-linear-indeterminate var(--md-sys-motion-indeterminate) var(--md-sys-motion-easing-emphasized) infinite;
+}
+@keyframes luthesca-linear-indeterminate {
+  0% { transform: translateX(-110%); }
+  60% { transform: translateX(170%); }
+  100% { transform: translateX(330%); }
+}
+.progress-wavy { position: relative; display: block; inline-size: 100%; min-inline-size: 0; block-size: 14px; overflow: hidden; }
+.progress-wavy__track {
+  position: absolute; inset-inline: 0; inset-block-start: 50%; block-size: 2px;
+  border-radius: var(--md-sys-shape-full); background: var(--md-sys-color-surface-container-highest);
+  transform: translateY(-50%);
+}
+.progress-wavy__clip {
+  position: absolute; inset: 0; overflow: hidden;
+  clip-path: inset(0 calc(100% - var(--progress, 0) * 1%) 0 0);
+}
+.progress-wavy__svg {
+  display: block; inline-size: 200%; block-size: 100%; will-change: transform;
+  animation: luthesca-wavy-slide var(--md-sys-motion-wavy) linear infinite;
+}
+.progress-wavy__path {
+  fill: none; stroke: var(--md-sys-color-primary); stroke-width: 3;
+  stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke;
+}
+.progress-wavy__stop {
+  position: absolute; inset-inline-end: 0; inset-block-start: 50%; inline-size: 4px;
+  block-size: 4px; border-radius: var(--md-sys-shape-full);
+  background: var(--md-sys-color-primary); transform: translateY(-50%);
+}
+@keyframes luthesca-wavy-slide { from { transform: translateX(0); } to { transform: translateX(-25%); } }
+.progress-wavy--indeterminate .progress-wavy__clip {
+  clip-path: none; inset-block: 0; inline-size: 30%;
+  animation: luthesca-wavy-indeterminate calc(var(--md-sys-motion-indeterminate) * 1.3) var(--md-sys-motion-easing-linear) infinite;
+}
+@keyframes luthesca-wavy-indeterminate { 0% { transform: translateX(-110%); } 100% { transform: translateX(360%); } }
+.progress-circular { --_progress-size: 48px; display: inline-grid; place-items: center; inline-size: var(--_progress-size); block-size: var(--_progress-size); flex: none; }
+.progress-circular__svg { inline-size: 100%; block-size: 100%; transform: rotate(-90deg); }
+.progress-circular__track { fill: none; stroke: var(--md-sys-color-surface-container-highest); stroke-width: 4; }
+.progress-circular__indicator {
+  fill: none; stroke: var(--md-sys-color-primary); stroke-width: 4; stroke-linecap: round;
+  stroke-dasharray: 100; stroke-dashoffset: calc(100 - var(--progress, 0));
+  transition: stroke-dashoffset var(--md-sys-motion-emphasized) var(--md-sys-motion-easing-emphasized);
+}
+.progress-circular--indeterminate .progress-circular__indicator {
+  stroke-dasharray: 22 78;
+  animation: luthesca-circular-spin var(--md-sys-motion-indeterminate) linear infinite;
+}
+@keyframes luthesca-circular-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+
+/* Dialogs — native <dialog>, 28px radius, scrim backdrop ------------------ */
+dialog.dialog {
+  margin: auto; inline-size: min(var(--md-sys-dialog-max-width), calc(100vw - 48px));
+  max-block-size: calc(100dvh - 48px); padding: 0; border: 0;
+  border-radius: var(--md-sys-shape-xl); background: var(--md-sys-color-dialog-surface);
+  color: var(--md-sys-color-on-surface); box-shadow: var(--md-sys-elevation-5); overflow: hidden;
+}
+dialog.dialog[open] {
+  display: flex; flex-direction: column;
+  animation: luthesca-dialog-in var(--md-sys-motion-emphasized) var(--md-sys-motion-easing-emphasized-decelerate) both;
+}
+dialog.dialog::backdrop, dialog.sheet::backdrop { background: rgb(0 0 0 / 40%); }
+.dialog__header { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; padding: 24px 24px 8px; }
+.dialog__heading { margin: 0; font: var(--md-sys-typescale-headline-small); letter-spacing: var(--md-sys-typescale-headline-small-tracking); }
+.dialog__body {
+  padding: 8px 24px; overflow-y: auto; color: var(--md-sys-color-on-surface-variant);
+  font: var(--md-sys-typescale-body-medium); letter-spacing: var(--md-sys-typescale-body-medium-tracking);
+}
+.dialog__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding: 16px 24px 24px; }
+@keyframes luthesca-dialog-in { from { opacity: 0; transform: translateY(12px) scale(0.94); } to { opacity: 1; transform: none; } }
+
+/* Adaptive sheets — bottom sheet < 840px ↔ 360px side sheet ≥ 840px ------ */
+dialog.sheet {
+  margin: 0; padding: 0; border: 0; inline-size: 100%; max-inline-size: 100%;
+  max-block-size: min(88dvh, 720px); inset: auto 0 0 0;
+  border-start-start-radius: var(--md-sys-shape-xl); border-start-end-radius: var(--md-sys-shape-xl);
+  border-end-start-radius: 0; border-end-end-radius: 0;
+  background: var(--md-sys-color-sheet-surface); color: var(--md-sys-color-on-surface);
+  box-shadow: var(--md-sys-elevation-3); overflow: hidden;
+}
+dialog.sheet[open] {
+  display: flex; flex-direction: column;
+  animation: luthesca-sheet-up var(--md-sys-motion-emphasized) var(--md-sys-motion-easing-emphasized) both;
+}
+.sheet__handle { inline-size: 32px; block-size: 4px; flex: none; margin: 8px auto 0; border-radius: var(--md-sys-shape-full); background: var(--md-sys-color-on-surface-variant); opacity: 0.4; }
+.sheet__header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 16px 4px; }
+.sheet__title { margin: 0; font: var(--md-sys-typescale-title-large); letter-spacing: var(--md-sys-typescale-title-large-tracking); }
+.sheet__body { min-block-size: 0; padding: 8px 16px; overflow-y: auto; overscroll-behavior: contain; }
+.sheet__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding: 8px 16px calc(16px + var(--md-sys-safe-area-bottom)); }
+@keyframes luthesca-sheet-up { from { opacity: 0.4; transform: translateY(48px); } to { opacity: 1; transform: none; } }
+@keyframes luthesca-sheet-in { from { opacity: 0.4; transform: translateX(48px); } to { opacity: 1; transform: none; } }
+@media (min-width: 840px) {
+  dialog.sheet {
+    inset-block: 0; inset-block-start: 0; inset-inline-start: auto; inset-inline-end: 0;
+    block-size: 100dvh; max-block-size: 100dvh;
+    inline-size: var(--md-sys-sheet-side-width); max-inline-size: var(--md-sys-sheet-side-width);
+    border-start-start-radius: var(--md-sys-shape-lg); border-end-start-radius: var(--md-sys-shape-lg);
+    border-start-end-radius: 0; border-end-end-radius: 0;
+  }
+  dialog.sheet[open] { animation-name: luthesca-sheet-in; }
+  .sheet__handle { display: none; }
+  .sheet__header { padding: 16px 16px 8px; }
+  .sheet__body { padding: 8px 16px; }
+}
+
+/* Snackbars — queued inverse-surface pills on an aria-live host ----------- */
+.snackbar-host {
+  position: fixed; inset-inline: 0; inset-block-end: calc(16px + var(--md-sys-safe-area-bottom));
+  z-index: 50; display: flex; flex-direction: column; align-items: center; gap: 8px;
+  padding-inline: 16px; pointer-events: none;
+}
+.snackbar {
+  display: flex; align-items: center; gap: 8px; inline-size: fit-content;
+  max-inline-size: min(560px, calc(100vw - 32px)); min-block-size: 48px; padding: 10px 12px 10px 16px;
+  border-radius: var(--md-sys-shape-lg); background: var(--md-sys-color-snackbar-surface);
+  color: var(--md-sys-color-snackbar-on-surface); box-shadow: var(--md-sys-elevation-3);
+  pointer-events: auto;
+  animation: luthesca-snackbar-in var(--md-sys-motion-emphasized) var(--md-sys-motion-easing-emphasized) both;
+}
+.snackbar[data-state="exiting"] {
+  opacity: 0; transform: translateY(8px);
+  transition: opacity var(--md-sys-motion-standard) var(--md-sys-motion-easing-standard),
+    transform var(--md-sys-motion-standard) var(--md-sys-motion-easing-standard);
+}
+.snackbar__message {
+  flex: 1 1 auto; min-inline-size: 0; font: var(--md-sys-typescale-body-medium);
+  letter-spacing: var(--md-sys-typescale-body-medium-tracking); overflow-wrap: anywhere;
+}
+.snackbar__action {
+  flex: none; min-block-size: 40px; padding: 8px 12px; border: 0;
+  border-radius: var(--md-sys-shape-full); background: transparent;
+  color: var(--md-sys-color-snackbar-action); font: var(--md-sys-typescale-label-large);
+  letter-spacing: var(--md-sys-typescale-label-large-tracking); cursor: pointer;
+}
+.snackbar__action:hover { background: color-mix(in srgb, currentColor 8%, transparent); }
+@keyframes luthesca-snackbar-in { from { opacity: 0; transform: translateY(16px); } to { opacity: 1; transform: none; } }
+
+/* PaletteMotion — 160ms cover-adaptive crossfade hook (§B.1.1) ----------- */
+.palette-motion,
+.palette-motion :where(div, section, header, footer, nav, aside, main, button, a, span, svg, path) {
+  transition: background-color var(--md-sys-motion-palette) linear, color var(--md-sys-motion-palette) linear,
+    border-color var(--md-sys-motion-palette) linear, fill var(--md-sys-motion-palette) linear,
+    stroke var(--md-sys-motion-palette) linear;
+}
+
+/* Touch targets — 44px minimum on coarse pointers (§B.1.3) --------------- */
+@media (pointer: coarse) {
+  .icon-button { min-inline-size: var(--md-sys-touch-target-min); min-block-size: var(--md-sys-touch-target-min); }
+  .menu-item { min-block-size: var(--md-sys-touch-target-min); }
+  .filter-chip { min-block-size: var(--md-sys-touch-target-min); }
+  .button { min-block-size: var(--md-sys-touch-target-min); }
+  .snackbar__action { min-block-size: var(--md-sys-touch-target-min); }
+}
+
+/* Reduced motion freeze (§B.1.2): static progress, no transitions --------- */
+@media (prefers-reduced-motion: reduce) {
+  :where(.progress-wavy__svg, .progress-wavy--indeterminate .progress-wavy__clip,
+    .progress-linear--indeterminate .progress-linear__active,
+    .progress-circular--indeterminate .progress-circular__indicator,
+    .snackbar, dialog.dialog[open], dialog.sheet[open]) {
+    animation: none !important;
+  }
+  :where(.split-button__main, .split-button__trigger, .split-button__chevron, .filter-chip,
+    .menu-item, .icon-button, .button, .progress-linear__active, .progress-circular__indicator,
+    .palette-motion, .palette-motion :where(div, section, header, footer, nav, aside, main, button, a, span, svg, path)) {
+    transition: none !important;
+  }
+  .rounded-menu { transition: none !important; opacity: 1; transform: none; }
+}

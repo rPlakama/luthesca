@@ -1,0 +1,499 @@
+/* ==========================================================================
+   Luthesca — Material 3 Expressive design tokens (T4.2)
+   --------------------------------------------------------------------------
+   Pure CSS custom properties, zero dependencies, zero build step.
+   Palette origin: InitialIMPL.md §B.1.1 — Resting Dark (#141218, default,
+   ported from references/musika/src/ui/palette.rs) and the warm paper
+   Resting Light (#FAF8F5) companion.
+
+   Consumers:
+     - web/css/components.css  (M3 Expressive component surfaces)
+     - web/css/layout.css      (window size classes / shell primitives)
+     - web/js/components.js    (motion + progress wiring)
+     - dynamic PaletteMotion themes are injected by the WASM theme engine as
+       inline `--md-sys-color-*` overrides on :root; every token below is a
+       plain fallback so the UI is fully usable before WASM is ready.
+   ========================================================================== */
+
+:root {
+  color-scheme: dark;
+
+  /* -------------------------------------------------------------------- */
+  /* M3 color roles — Resting Dark (default, plum-charcoal #141218)        */
+  /* -------------------------------------------------------------------- */
+  --md-sys-color-primary: #d0bcff;
+  --md-sys-color-on-primary: #381e72;
+  --md-sys-color-primary-container: #4f378b;
+  --md-sys-color-on-primary-container: #eaddff;
+  --md-sys-color-primary-fixed: #eaddff;
+  --md-sys-color-primary-fixed-dim: #d0bcff;
+  --md-sys-color-on-primary-fixed: #21005d;
+  --md-sys-color-on-primary-fixed-variant: #4f378b;
+
+  --md-sys-color-secondary: #ccc2dc;
+  --md-sys-color-on-secondary: #332d41;
+  --md-sys-color-secondary-container: #4a4458;
+  --md-sys-color-on-secondary-container: #e8def8;
+  --md-sys-color-secondary-fixed: #e8def8;
+  --md-sys-color-secondary-fixed-dim: #ccc2dc;
+  --md-sys-color-on-secondary-fixed: #1d192b;
+  --md-sys-color-on-secondary-fixed-variant: #4a4458;
+
+  --md-sys-color-tertiary: #efb8c8;
+  --md-sys-color-on-tertiary: #492532;
+  --md-sys-color-tertiary-container: #633b48;
+  --md-sys-color-on-tertiary-container: #ffd8e4;
+  --md-sys-color-tertiary-fixed: #ffd8e4;
+  --md-sys-color-tertiary-fixed-dim: #efb8c8;
+  --md-sys-color-on-tertiary-fixed: #31111d;
+  --md-sys-color-on-tertiary-fixed-variant: #633b48;
+
+  --md-sys-color-error: #f2b8b5;
+  --md-sys-color-on-error: #601410;
+  --md-sys-color-error-container: #8c1d18;
+  --md-sys-color-on-error-container: #f9dedc;
+
+  --md-sys-color-background: #141218;
+  --md-sys-color-on-background: #e6e0e9;
+  --md-sys-color-surface: #141218;
+  --md-sys-color-on-surface: #e6e0e9;
+  --md-sys-color-surface-variant: #49454f;
+  --md-sys-color-on-surface-variant: #cac4d0;
+  --md-sys-color-surface-dim: #141218;
+  --md-sys-color-surface-bright: #3b383e;
+  --md-sys-color-surface-container-lowest: #0f0d13;
+  --md-sys-color-surface-container-low: #1d1b20;
+  --md-sys-color-surface-container: #211f26;
+  --md-sys-color-surface-container-high: #2b2930;
+  --md-sys-color-surface-container-highest: #36343b;
+  --md-sys-color-inverse-surface: #e6e0e9;
+  --md-sys-color-inverse-on-surface: #322f35;
+  --md-sys-color-inverse-primary: #6750a4;
+  --md-sys-color-outline: #938f99;
+  --md-sys-color-outline-variant: #49454f;
+  --md-sys-color-scrim: #000000;
+  --md-sys-color-shadow: #000000;
+  --md-sys-color-surface-tint: #d0bcff;
+
+  /* Semantic aliases used by component surface layers. */
+  --md-sys-color-menu-surface: var(--md-sys-color-surface-container-high);
+  --md-sys-color-menu-on-surface: var(--md-sys-color-on-surface);
+  --md-sys-color-sheet-surface: var(--md-sys-color-surface-container-low);
+  --md-sys-color-dialog-surface: var(--md-sys-color-surface-container-high);
+  --md-sys-color-toolbar-docked: var(--md-sys-color-surface-container);
+  --md-sys-color-toolbar-floating: var(--md-sys-color-surface-container-high);
+  --md-sys-color-toolbar-vibrant: var(--md-sys-color-primary-container);
+  --md-sys-color-on-toolbar-vibrant: var(--md-sys-color-on-primary-container);
+  --md-sys-color-snackbar-surface: var(--md-sys-color-inverse-surface);
+  --md-sys-color-snackbar-on-surface: var(--md-sys-color-inverse-on-surface);
+  --md-sys-color-snackbar-action: var(--md-sys-color-inverse-primary);
+
+  /* -------------------------------------------------------------------- */
+  /* M3 color roles — Resting Light (warm paper #FAF8F5)                   */
+  /* The shell sets data-theme="light" explicitly (system preference is    */
+  /* resolved in web/js/components.js before first paint of the gallery).  */
+  /* -------------------------------------------------------------------- */
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+
+  --md-sys-color-primary: #6750a4;
+  --md-sys-color-on-primary: #ffffff;
+  --md-sys-color-primary-container: #eaddff;
+  --md-sys-color-on-primary-container: #21005d;
+  --md-sys-color-primary-fixed: #eaddff;
+  --md-sys-color-primary-fixed-dim: #d0bcff;
+  --md-sys-color-on-primary-fixed: #21005d;
+  --md-sys-color-on-primary-fixed-variant: #4f378b;
+
+  --md-sys-color-secondary: #625b71;
+  --md-sys-color-on-secondary: #ffffff;
+  --md-sys-color-secondary-container: #e8def8;
+  --md-sys-color-on-secondary-container: #1d192b;
+  --md-sys-color-secondary-fixed: #e8def8;
+  --md-sys-color-secondary-fixed-dim: #ccc2dc;
+  --md-sys-color-on-secondary-fixed: #1d192b;
+  --md-sys-color-on-secondary-fixed-variant: #4a4458;
+
+  --md-sys-color-tertiary: #7d5260;
+  --md-sys-color-on-tertiary: #ffffff;
+  --md-sys-color-tertiary-container: #ffd8e4;
+  --md-sys-color-on-tertiary-container: #31111d;
+  --md-sys-color-tertiary-fixed: #ffd8e4;
+  --md-sys-color-tertiary-fixed-dim: #efb8c8;
+  --md-sys-color-on-tertiary-fixed: #31111d;
+  --md-sys-color-on-tertiary-fixed-variant: #633b48;
+
+  --md-sys-color-error: #b3261e;
+  --md-sys-color-on-error: #ffffff;
+  --md-sys-color-error-container: #f9dedc;
+  --md-sys-color-on-error-container: #410e0b;
+
+  --md-sys-color-background: #faf8f5;
+  --md-sys-color-on-background: #1c1b1f;
+  --md-sys-color-surface: #faf8f5;
+  --md-sys-color-on-surface: #1c1b1f;
+  --md-sys-color-surface-variant: #e7e0ec;
+  --md-sys-color-on-surface-variant: #49454f;
+  --md-sys-color-surface-dim: #e0dbd2;
+  --md-sys-color-surface-bright: #fdfbf8;
+  --md-sys-color-surface-container-lowest: #ffffff;
+  --md-sys-color-surface-container-low: #f4f1ec;
+  --md-sys-color-surface-container: #eeeae3;
+  --md-sys-color-surface-container-high: #e8e3db;
+  --md-sys-color-surface-container-highest: #e2ddd4;
+  --md-sys-color-inverse-surface: #313033;
+  --md-sys-color-inverse-on-surface: #f4eff4;
+  --md-sys-color-inverse-primary: #d0bcff;
+  --md-sys-color-outline: #79747e;
+  --md-sys-color-outline-variant: #cac4d0;
+  --md-sys-color-scrim: #000000;
+  --md-sys-color-shadow: #000000;
+  --md-sys-color-surface-tint: #6750a4;
+
+  --md-sys-color-menu-surface: var(--md-sys-color-surface-container-high);
+  --md-sys-color-menu-on-surface: var(--md-sys-color-on-surface);
+  --md-sys-color-sheet-surface: var(--md-sys-color-surface-container-low);
+  --md-sys-color-dialog-surface: var(--md-sys-color-surface-container-high);
+  --md-sys-color-toolbar-docked: var(--md-sys-color-surface-container);
+  --md-sys-color-toolbar-floating: var(--md-sys-color-surface-container-high);
+  --md-sys-color-toolbar-vibrant: var(--md-sys-color-primary-container);
+  --md-sys-color-on-toolbar-vibrant: var(--md-sys-color-on-primary-container);
+  --md-sys-color-snackbar-surface: var(--md-sys-color-inverse-surface);
+  --md-sys-color-snackbar-on-surface: var(--md-sys-color-inverse-on-surface);
+  --md-sys-color-snackbar-action: var(--md-sys-color-inverse-primary);
+}
+
+/* ==========================================================================
+   Shape scale (InitialIMPL.md §B.1.2)
+   ========================================================================== */
+:root {
+  --md-sys-shape-none: 0px;
+  --md-sys-shape-xs: 4px;
+  --md-sys-shape-sm: 8px;
+  --md-sys-shape-md: 12px;
+  --md-sys-shape-lg: 16px;
+  --md-sys-shape-lg-inc: 20px;
+  --md-sys-shape-xl: 28px;
+  --md-sys-shape-full: 9999px;
+}
+
+/* ==========================================================================
+   Typography (InitialIMPL.md §B.1.2)
+   UI face is a humanist system stack; the prose reader offers the
+   user-selectable Literata / Georgia serif, humanist sans, monospace and
+   OpenDyslexic / Atkinson Hyperlegible families.
+   ========================================================================== */
+:root {
+  --md-sys-typescale-font-family:
+    system-ui, "Inter", "Overused Grotesk", "Noto Sans", "Helvetica Neue",
+    sans-serif;
+  --md-sys-typescale-font-family-serif:
+    "Literata", Georgia, "Iowan Old Style", "Times New Roman", serif;
+  --md-sys-typescale-font-family-sans: var(--md-sys-typescale-font-family);
+  --md-sys-typescale-font-family-mono:
+    ui-monospace, "JetBrains Mono", "Cascadia Code", "SFMono-Regular",
+    Consolas, monospace;
+  --md-sys-typescale-font-family-dyslexic:
+    "Atkinson Hyperlegible", "OpenDyslexic", "Noto Sans", sans-serif;
+
+  --md-sys-typescale-display-large-size: 57px;
+  --md-sys-typescale-display-large-line-height: 64px;
+  --md-sys-typescale-display-large-weight: 400;
+  --md-sys-typescale-display-large-tracking: -0.25px;
+
+  --md-sys-typescale-display-medium-size: 45px;
+  --md-sys-typescale-display-medium-line-height: 52px;
+  --md-sys-typescale-display-medium-weight: 400;
+  --md-sys-typescale-display-medium-tracking: 0px;
+
+  --md-sys-typescale-display-small-size: 36px;
+  --md-sys-typescale-display-small-line-height: 44px;
+  --md-sys-typescale-display-small-weight: 400;
+  --md-sys-typescale-display-small-tracking: 0px;
+
+  --md-sys-typescale-headline-large-size: 32px;
+  --md-sys-typescale-headline-large-line-height: 40px;
+  --md-sys-typescale-headline-large-weight: 400;
+  --md-sys-typescale-headline-large-tracking: 0px;
+
+  --md-sys-typescale-headline-medium-size: 28px;
+  --md-sys-typescale-headline-medium-line-height: 36px;
+  --md-sys-typescale-headline-medium-weight: 400;
+  --md-sys-typescale-headline-medium-tracking: 0px;
+
+  --md-sys-typescale-headline-small-size: 24px;
+  --md-sys-typescale-headline-small-line-height: 32px;
+  --md-sys-typescale-headline-small-weight: 400;
+  --md-sys-typescale-headline-small-tracking: 0px;
+
+  --md-sys-typescale-title-large-size: 22px;
+  --md-sys-typescale-title-large-line-height: 28px;
+  --md-sys-typescale-title-large-weight: 400;
+  --md-sys-typescale-title-large-tracking: 0px;
+
+  --md-sys-typescale-title-medium-size: 16px;
+  --md-sys-typescale-title-medium-line-height: 24px;
+  --md-sys-typescale-title-medium-weight: 500;
+  --md-sys-typescale-title-medium-tracking: 0.15px;
+
+  --md-sys-typescale-title-small-size: 14px;
+  --md-sys-typescale-title-small-line-height: 20px;
+  --md-sys-typescale-title-small-weight: 500;
+  --md-sys-typescale-title-small-tracking: 0.1px;
+
+  --md-sys-typescale-body-large-size: 16px;
+  --md-sys-typescale-body-large-line-height: 24px;
+  --md-sys-typescale-body-large-weight: 400;
+  --md-sys-typescale-body-large-tracking: 0.5px;
+
+  --md-sys-typescale-body-medium-size: 14px;
+  --md-sys-typescale-body-medium-line-height: 20px;
+  --md-sys-typescale-body-medium-weight: 400;
+  --md-sys-typescale-body-medium-tracking: 0.25px;
+
+  --md-sys-typescale-body-small-size: 12px;
+  --md-sys-typescale-body-small-line-height: 16px;
+  --md-sys-typescale-body-small-weight: 400;
+  --md-sys-typescale-body-small-tracking: 0.4px;
+
+  --md-sys-typescale-label-large-size: 14px;
+  --md-sys-typescale-label-large-line-height: 20px;
+  --md-sys-typescale-label-large-weight: 500;
+  --md-sys-typescale-label-large-tracking: 0.1px;
+
+  --md-sys-typescale-label-medium-size: 12px;
+  --md-sys-typescale-label-medium-line-height: 16px;
+  --md-sys-typescale-label-medium-weight: 500;
+  --md-sys-typescale-label-medium-tracking: 0.5px;
+
+  --md-sys-typescale-label-small-size: 11px;
+  --md-sys-typescale-label-small-line-height: 16px;
+  --md-sys-typescale-label-small-weight: 500;
+  --md-sys-typescale-label-small-tracking: 0.5px;
+
+  /* Convenience shorthands: `font: var(--md-sys-typescale-title-medium)`. */
+  --md-sys-typescale-display-large: var(--md-sys-typescale-display-large-weight)
+    var(--md-sys-typescale-display-large-size) /
+    var(--md-sys-typescale-display-large-line-height)
+    var(--md-sys-typescale-font-family);
+  --md-sys-typescale-display-medium: var(
+      --md-sys-typescale-display-medium-weight
+    )
+    var(--md-sys-typescale-display-medium-size) /
+    var(--md-sys-typescale-display-medium-line-height)
+    var(--md-sys-typescale-font-family);
+  --md-sys-typescale-display-small: var(--md-sys-typescale-display-small-weight)
+    var(--md-sys-typescale-display-small-size) /
+    var(--md-sys-typescale-display-small-line-height)
+    var(--md-sys-typescale-font-family);
+  --md-sys-typescale-headline-medium: var(
+      --md-sys-typescale-headline-medium-weight
+    )
+    var(--md-sys-typescale-headline-medium-size) /
+    var(--md-sys-typescale-headline-medium-line-height)
+    var(--md-sys-typescale-font-family);
+  --md-sys-typescale-headline-small: var(
+      --md-sys-typescale-headline-small-weight
+    )
+    var(--md-sys-typescale-headline-small-size) /
+    var(--md-sys-typescale-headline-small-line-height)
+    var(--md-sys-typescale-font-family);
+  --md-sys-typescale-title-large: var(--md-sys-typescale-title-large-weight)
+    var(--md-sys-typescale-title-large-size) /
+    var(--md-sys-typescale-title-large-line-height)
+    var(--md-sys-typescale-font-family);
+  --md-sys-typescale-title-medium: var(--md-sys-typescale-title-medium-weight)
+    var(--md-sys-typescale-title-medium-size) /
+    var(--md-sys-typescale-title-medium-line-height)
+    var(--md-sys-typescale-font-family);
+  --md-sys-typescale-title-small: var(--md-sys-typescale-title-small-weight)
+    var(--md-sys-typescale-title-small-size) /
+    var(--md-sys-typescale-title-small-line-height)
+    var(--md-sys-typescale-font-family);
+  --md-sys-typescale-body-large: var(--md-sys-typescale-body-large-weight)
+    var(--md-sys-typescale-body-large-size) /
+    var(--md-sys-typescale-body-large-line-height)
+    var(--md-sys-typescale-font-family);
+  --md-sys-typescale-body-medium: var(--md-sys-typescale-body-medium-weight)
+    var(--md-sys-typescale-body-medium-size) /
+    var(--md-sys-typescale-body-medium-line-height)
+    var(--md-sys-typescale-font-family);
+  --md-sys-typescale-body-small: var(--md-sys-typescale-body-small-weight)
+    var(--md-sys-typescale-body-small-size) /
+    var(--md-sys-typescale-body-small-line-height)
+    var(--md-sys-typescale-font-family);
+  --md-sys-typescale-label-large: var(--md-sys-typescale-label-large-weight)
+    var(--md-sys-typescale-label-large-size) /
+    var(--md-sys-typescale-label-large-line-height)
+    var(--md-sys-typescale-font-family);
+  --md-sys-typescale-label-medium: var(--md-sys-typescale-label-medium-weight)
+    var(--md-sys-typescale-label-medium-size) /
+    var(--md-sys-typescale-label-medium-line-height)
+    var(--md-sys-typescale-font-family);
+  --md-sys-typescale-label-small: var(--md-sys-typescale-label-small-weight)
+    var(--md-sys-typescale-label-small-size) /
+    var(--md-sys-typescale-label-small-line-height)
+    var(--md-sys-typescale-font-family);
+}
+
+/* ==========================================================================
+   Motion (InitialIMPL.md §B.1.2)
+   ========================================================================== */
+:root {
+  --md-sys-motion-quick: 120ms;
+  --md-sys-motion-standard: 160ms;
+  --md-sys-motion-emphasized: 240ms;
+  --md-sys-motion-long: 400ms;
+  --md-sys-motion-palette: 160ms;
+  --md-sys-motion-wavy: 1200ms;
+  --md-sys-motion-indeterminate: 1400ms;
+
+  --md-sys-motion-easing-quick: cubic-bezier(0.2, 0, 0, 1);
+  --md-sys-motion-easing-standard: cubic-bezier(0.2, 0, 0, 1);
+  --md-sys-motion-easing-emphasized: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --md-sys-motion-easing-emphasized-decelerate: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --md-sys-motion-easing-linear: linear;
+}
+
+/* ==========================================================================
+   Elevation (M3 levels 0–5; ambient + key shadows, colour from shadow role)
+   ========================================================================== */
+:root {
+  --md-sys-elevation-0: none;
+  --md-sys-elevation-1:
+    0 1px 2px 0 rgb(0 0 0 / 30%), 0 1px 3px 1px rgb(0 0 0 / 15%);
+  --md-sys-elevation-2:
+    0 1px 2px 0 rgb(0 0 0 / 30%), 0 2px 6px 2px rgb(0 0 0 / 15%);
+  --md-sys-elevation-3:
+    0 1px 3px 0 rgb(0 0 0 / 30%), 0 4px 8px 3px rgb(0 0 0 / 15%);
+  --md-sys-elevation-4:
+    0 2px 3px 0 rgb(0 0 0 / 30%), 0 6px 10px 4px rgb(0 0 0 / 15%);
+  --md-sys-elevation-5:
+    0 4px 4px 0 rgb(0 0 0 / 30%), 0 8px 12px 6px rgb(0 0 0 / 15%);
+}
+
+/* ==========================================================================
+   State layers, focus ring, touch targets
+   ========================================================================== */
+:root {
+  --md-sys-state-hover-opacity: 0.08;
+  --md-sys-state-focus-opacity: 0.12;
+  --md-sys-state-pressed-opacity: 0.12;
+  --md-sys-state-dragged-opacity: 0.16;
+  --md-sys-state-disabled-content-opacity: 0.38;
+  --md-sys-state-disabled-container-opacity: 0.12;
+
+  --md-sys-focus-ring-width: 2px;
+  --md-sys-focus-ring-offset: 2px;
+  --md-sys-focus-ring-color: var(--md-sys-color-primary);
+
+  --md-sys-touch-target-min: 44px;
+  --md-sys-touch-target-compact: 36px;
+  --md-sys-control-min-height: 40px;
+}
+
+/* ==========================================================================
+   Component sizing / layout tokens (shared by components.css + layout.css)
+   ========================================================================== */
+:root {
+  --md-sys-toolbar-docked-height: 64px;
+  --md-sys-toolbar-floating-height: 56px;
+  --md-sys-toolbar-inset-block-end: calc(
+    16px + env(safe-area-inset-bottom, 0px)
+  );
+  --md-sys-nav-rail-width: 80px;
+  --md-sys-nav-drawer-width: 240px;
+  --md-sys-bottom-nav-height: 80px;
+  --md-sys-sheet-side-width: 360px;
+  --md-sys-dialog-max-width: 560px;
+  --md-sys-menu-min-width: 220px;
+  --md-sys-menu-max-width: 320px;
+  --md-sys-menu-inline-padding: 6px;
+  --md-sys-page-gutter: 16px;
+  --md-sys-safe-area-bottom: env(safe-area-inset-bottom, 0px);
+  --md-sys-safe-area-top: env(safe-area-inset-top, 0px);
+}
+
+/* ==========================================================================
+   Reading Presets (InitialIMPL.md §B.1.1 / §B.1.2)
+   Applied to the prose reading surface only — never to library/reader chrome.
+   ========================================================================== */
+:root,
+[data-reading-preset="warm-paper"] {
+  --reading-bg: #faf8f5;
+  --reading-fg: #2a241d;
+  --reading-muted: #6a5f52;
+  --reading-accent: #7d5260;
+  --reading-selection: #eaddff;
+  --reading-border: #e0dbd2;
+}
+
+[data-reading-preset="sepia"] {
+  --reading-bg: #f4ecd8;
+  --reading-fg: #3b3222;
+  --reading-muted: #6f6249;
+  --reading-accent: #8a6a3b;
+  --reading-selection: #ecdcb6;
+  --reading-border: #ddcfae;
+}
+
+[data-reading-preset="soft-sage"] {
+  --reading-bg: #e8efe4;
+  --reading-fg: #243027;
+  --reading-muted: #56685c;
+  --reading-accent: #4a6b57;
+  --reading-selection: #cfe1d2;
+  --reading-border: #c9d6c4;
+}
+
+[data-reading-preset="deep-slate"] {
+  --reading-bg: #1e2429;
+  --reading-fg: #e3e8ea;
+  --reading-muted: #a9b4b9;
+  --reading-accent: #8fb8c9;
+  --reading-selection: #33454e;
+  --reading-border: #2f3a41;
+}
+
+[data-reading-preset="oled-black"] {
+  --reading-bg: #000000;
+  --reading-fg: #e6e0e9;
+  --reading-muted: #a8a2ae;
+  --reading-accent: #d0bcff;
+  --reading-selection: #2b2930;
+  --reading-border: #2b2930;
+}
+
+:root {
+  --reading-font-family: var(--md-sys-typescale-font-family-serif);
+  --reading-font-size: 18px;
+  --reading-line-height: 1.6;
+  --reading-measure: 68ch;
+  --reading-weight: 400;
+  --reading-letter-spacing: 0.01em;
+  --reading-paragraph-spacing: 0.9em;
+}
+
+/* ==========================================================================
+   Reduced motion — InitialIMPL.md §B.1.2 requires every transition and
+   animation to effectively stop. Component-level `animation: none` freezes
+   (wave paths, spinners) live in components.css; here the shared duration
+   tokens collapse so token-driven transitions stop as well.
+   ========================================================================== */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --md-sys-motion-quick: 0.01ms;
+    --md-sys-motion-standard: 0.01ms;
+    --md-sys-motion-emphasized: 0.01ms;
+    --md-sys-motion-long: 0.01ms;
+    --md-sys-motion-palette: 0.01ms;
+    --md-sys-motion-wavy: 0.01ms;
+    --md-sys-motion-indeterminate: 0.01ms;
+  }
+
+  html {
+    scroll-behavior: auto;
+  }
+}

@@ -1058,14 +1058,14 @@ lustheca/
 > 2. **Review (`[ ] Review`):** Run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, all task verification gates, and audit against `InitialIMPL.md` (zero `unwrap`, `SAFETY:` on every `unsafe`, zero secret leaks, strict scope hygiene).
 > 3. **Commit (`[ ] Commit`):** Mark `[x]` on all three checkboxes for the task in `InitialIMPL.md` and create a single atomic Git commit with the task's commit subject.
 
-#### Progress Overview (`2 / 21` Tasks Completed)
+#### Progress Overview (`3 / 21` Tasks Completed)
 | Segment | Title | Tasks | Completed |
 | :--- | :--- | :--- | :--- |
 | **M0** | Foundation, Nix & Linux Core | `T0.1` – `T0.3` (3) | `1 / 3` |
 | **M1** | Dual SQLite Engine & Batched `fsync` Durability | `T1.1` – `T1.2` (2) | `0 / 2` |
 | **M2** | OpenSSL Security, Multi-Account Auth & Middleware | `T2.1` – `T2.2` (2) | `0 / 2` |
 | **M3** | `fd` Scanner, Format Adapters, Covers, Colors & Hybrid Search | `T3.1` – `T3.6` (6) | `0 / 6` |
-| **M4** | WASM Core & Material 3 Expressive Web Shell (Desktop + Mobile) | `T4.1` – `T4.3` (3) | `0 / 3` |
+| **M4** | WASM Core & Material 3 Expressive Web Shell (Desktop + Mobile) | `T4.1` – `T4.3` (3) | `1 / 3` |
 | **M5** | High-Speed WASM Readers & Client Text-Only Cache | `T5.1` – `T5.3` (3) | `1 / 3` |
 | **M6** | NixOS Hardening, End-to-End Gates & Release Polish | `T6.1` – `T6.2` (2) | `0 / 2` |
 
@@ -1174,7 +1174,7 @@ lustheca/
 - **Commit Subject:** `feat(wasm): build luthesca-wasm core and zero-bundler static asset delivery`
 
 ##### `T4.2` — Material 3 Expressive Design Tokens & Pure HTML/CSS Components
-- **Status:** `[ ] Impl`  `[ ] Review`  `[ ] Commit`
+- **Status:** `[x] Impl`  `[x] Review`  `[x] Commit`
 - **Scope & Files:** `web/css/{tokens.css,components.css,layout.css}`, `web/js/components.js`. Implements Resting Dark (`#141218`) & Resting Light (`#FAF8F5`) tokens, Reading Presets, M3 Expressive shape scale, Docked & Floating Toolbars (Standard/Vibrant), Split Buttons (XS–XL with morphing inner corners), Flat & Wavy Progress Indicators with stop dots, Rounded Vertical Menus (Popover API + `j`/`k`), Filter Chips, Adaptive Bottom↔Side Sheets, `<dialog>`s, and Snackbars.
 - **Review Gate:** Component gallery / headless Chromium verification of ARIA attributes (`aria-expanded`, `role="menu"`), reduced-motion freeze, and zero CSS syntax/overflow issues.
 - **Commit Subject:** `feat(ui): implement Material 3 Expressive tokens and pure HTML/CSS components`

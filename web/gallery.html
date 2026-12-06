@@ -1,0 +1,736 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark light" />
+    <title>Luthesca — M3 Expressive component gallery</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="css/tokens.css" />
+    <link rel="stylesheet" href="css/layout.css" />
+    <link rel="stylesheet" href="css/components.css" />
+    <style>
+      /* Gallery-only presentation (not part of the shipped app shell). */
+      body {
+        background: var(--md-sys-color-background);
+      }
+      .gallery-header {
+        position: sticky;
+        inset-block-start: 0;
+        z-index: 10;
+        padding-block: 24px 16px;
+        background: var(--md-sys-color-surface);
+        border-block-end: 1px solid var(--md-sys-color-outline-variant);
+      }
+      .gallery-header__inner {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: flex-end;
+        justify-content: space-between;
+        gap: 16px;
+      }
+      .gallery-kicker {
+        margin-block-end: 4px;
+        font: var(--md-sys-typescale-label-medium);
+        letter-spacing: 0.12em;
+        text-transform: uppercase;
+      }
+      .gallery-title {
+        font: var(--md-sys-typescale-display-small);
+        letter-spacing: -0.01em;
+      }
+      .window-badge {
+        padding: 4px 12px;
+        border-radius: var(--md-sys-shape-full);
+        background: var(--md-sys-color-secondary-container);
+        color: var(--md-sys-color-on-secondary-container);
+        font: var(--md-sys-typescale-label-medium);
+      }
+      .demo-grid {
+        display: grid;
+        grid-template-columns: repeat(
+          auto-fill,
+          minmax(min(100%, 320px), 1fr)
+        );
+        gap: 16px;
+      }
+      .demo-card {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        min-inline-size: 0;
+        padding: 16px;
+        border-radius: var(--md-sys-shape-md);
+        background: var(--md-sys-color-surface-container);
+      }
+      .demo-card--wide {
+        grid-column: 1 / -1;
+      }
+      .demo-label {
+        margin: 0;
+        color: var(--md-sys-color-on-surface-variant);
+        font: var(--md-sys-typescale-label-medium);
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+      }
+      .demo-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 12px;
+        min-inline-size: 0;
+      }
+      .demo-row--end {
+        justify-content: flex-end;
+      }
+      .toolbar-demo {
+        padding: 10px;
+        border-radius: var(--md-sys-shape-lg);
+        background: var(--md-sys-color-surface-container-lowest);
+        overflow: hidden;
+      }
+      .toolbar-demo--center {
+        display: flex;
+        justify-content: center;
+      }
+      .swatch-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+        gap: 8px;
+      }
+      .swatch {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        min-inline-size: 0;
+        font: var(--md-sys-typescale-label-small);
+      }
+      .swatch__chip {
+        block-size: 48px;
+        border-radius: var(--md-sys-shape-sm);
+        border: 1px solid var(--md-sys-color-outline-variant);
+      }
+      .swatch__name {
+        overflow: hidden;
+        color: var(--md-sys-color-on-surface-variant);
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      @media (max-width: 599px) {
+        #toolbar-docked .icon-button[aria-label="Bookmark this page"],
+        #toolbar-docked .icon-button[aria-label="Typography settings"] {
+          display: none;
+        }
+      }
+      .gallery-footer {
+        margin-block: 32px;
+        padding-block: 16px;
+        color: var(--md-sys-color-on-surface-variant);
+        font: var(--md-sys-typescale-body-small);
+        border-block-start: 1px solid var(--md-sys-color-outline-variant);
+      }
+    </style>
+  </head>
+  <body>
+    <svg aria-hidden="true" style="display: none">
+      <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M12 15.4 5.6 9l1.4-1.4L12 12.6l5-5L18.4 9z" /></symbol>
+      <symbol id="i-back" viewBox="0 0 24 24"><path d="M20 11H7.8l5.6-5.6L12 4l-8 8 8 8 1.4-1.4L7.8 13H20z" /></symbol>
+      <symbol id="i-next" viewBox="0 0 24 24"><path d="M4 11h12.2l-5.6-5.6L12 4l8 8-8 8-1.4-1.4 5.6-5.6H4z" /></symbol>
+      <symbol id="i-dots" viewBox="0 0 24 24"><circle cx="12" cy="5" r="2" /><circle cx="12" cy="12" r="2" /><circle cx="12" cy="19" r="2" /></symbol>
+      <symbol id="i-settings" viewBox="0 0 24 24"><path d="M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7zm9 3.5-1.9-1.5.4-2.4-2.3-1.3-2 1.3a7.6 7.6 0 0 0-2.2-1.3L12.4 3H9.6L9 5.3a7.6 7.6 0 0 0-2.2 1.3l-2-1.3-2.3 1.3.4 2.4L1 10.5 2.9 12 1 13.5l.4 2.4 2.3 1.3 2-1.3a7.6 7.6 0 0 0 2.2 1.3l.6 2.3h2.8l.6-2.3a7.6 7.6 0 0 0 2.2-1.3l2 1.3 2.3-1.3-.4-2.4z" /></symbol>
+      <symbol id="i-bookmark" viewBox="0 0 24 24"><path d="M6 4h12v17l-6-4.2L6 21z" /></symbol>
+      <symbol id="i-check" viewBox="0 0 24 24"><path d="M9.5 16.2 5.3 12l-1.4 1.4 5.6 5.6 11-11-1.4-1.4z" /></symbol>
+      <symbol id="i-close" viewBox="0 0 24 24"><path d="M6.4 5 5 6.4 10.6 12 5 17.6 6.4 19 12 13.4 17.6 19 19 17.6 13.4 12 19 6.4 17.6 5 12 10.6z" /></symbol>
+      <symbol id="i-toc" viewBox="0 0 24 24"><path d="M4 6h16v2H4zm0 5h16v2H4zm0 5h10v2H4z" /></symbol>
+      <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5v14l11-7z" /></symbol>
+    </svg>
+
+    <a class="skip-link" href="#main">Skip to components</a>
+
+    <header class="gallery-header">
+      <div class="page gallery-header__inner">
+        <div>
+          <p class="muted gallery-kicker">Luthesca · T4.2 component gallery</p>
+          <h1 class="gallery-title">Material 3 Expressive</h1>
+          <p class="muted">
+            Resting Dark + Resting Light tokens, expressive shapes, toolbars,
+            split buttons, progress, menus, chips, sheets, dialogs and snackbars.
+          </p>
+        </div>
+        <div class="cluster" role="group" aria-label="Color theme">
+          <button class="filter-chip" type="button" data-theme-toggle="dark" aria-pressed="true">
+            <svg class="filter-chip__check" aria-hidden="true"><use href="#i-check" /></svg>
+            Dark
+          </button>
+          <button class="filter-chip" type="button" data-theme-toggle="light" aria-pressed="false">
+            <svg class="filter-chip__check" aria-hidden="true"><use href="#i-check" /></svg>
+            Light
+          </button>
+          <span class="window-badge" id="window-size-indicator" aria-live="polite">Compact</span>
+        </div>
+      </div>
+    </header>
+
+    <main id="main" class="page">
+      <!-- ============================ Toolbars ============================ -->
+      <section class="section" id="toolbars" aria-labelledby="toolbars-title">
+        <div class="section__header">
+          <h2 class="section__title" id="toolbars-title">Toolbars</h2>
+          <p class="section__subtitle">Docked 64px bottom bar · floating pill · vibrant</p>
+        </div>
+        <div class="demo-grid">
+          <div class="demo-card demo-card--wide">
+            <h3 class="demo-label">Docked toolbar — Standard (reader HUD)</h3>
+            <div class="toolbar-demo">
+              <div class="toolbar toolbar--docked" id="toolbar-docked" role="toolbar" aria-label="Reader controls">
+                <div class="toolbar__group">
+                  <button class="icon-button" type="button" aria-label="Previous chapter"><svg class="md-icon" aria-hidden="true"><use href="#i-back" /></svg></button>
+                  <button class="icon-button" type="button" aria-label="Next chapter"><svg class="md-icon" aria-hidden="true"><use href="#i-next" /></svg></button>
+                </div>
+                <div class="split-button split-button--tonal" data-size="s" role="group" aria-label="Reader mode">
+                  <button class="split-button__main" type="button"><span class="split-button__label">Single Page</span></button>
+                  <button class="split-button__trigger" type="button" data-menu-trigger aria-haspopup="menu" aria-expanded="false" aria-controls="menu-reader-mode" aria-label="Reader mode options">
+                    <svg class="split-button__chevron" aria-hidden="true"><use href="#i-chevron" /></svg>
+                  </button>
+                </div>
+                <span class="toolbar__spacer"></span>
+                <button class="icon-button" type="button" aria-label="Bookmark this page"><svg class="md-icon" aria-hidden="true"><use href="#i-bookmark" /></svg></button>
+                <button class="icon-button" type="button" data-menu-trigger aria-haspopup="menu" aria-expanded="false" aria-controls="menu-reader-settings" aria-label="Typography settings"><svg class="md-icon" aria-hidden="true"><use href="#i-settings" /></svg></button>
+                <button class="icon-button" type="button" data-menu-trigger aria-haspopup="menu" aria-expanded="false" aria-controls="menu-reader-overflow" aria-label="More reader actions"><svg class="md-icon" aria-hidden="true"><use href="#i-dots" /></svg></button>
+              </div>
+              <div class="progress-linear" role="progressbar" aria-label="Chapter progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="64" style="--progress: 64">
+                <div class="progress-linear__track">
+                  <span class="progress-linear__active"></span>
+                  <span class="progress-linear__inactive"></span>
+                  <span class="progress-linear__stop" aria-hidden="true"></span>
+                </div>
+              </div>
+            </div>
+            <div class="rounded-menu" id="menu-reader-mode" popover role="menu" aria-label="Reader mode">
+              <button class="menu-item" role="menuitem" type="button" data-label="Single Page">Single Page</button>
+              <button class="menu-item" role="menuitem" type="button" data-label="Double Spread">Double Spread</button>
+              <button class="menu-item" role="menuitem" type="button" data-label="Webtoon Vertical">Webtoon Vertical</button>
+            </div>
+            <div class="rounded-menu" id="menu-reader-settings" popover role="menu" aria-label="Typography">
+              <button class="menu-item" role="menuitem" type="button">Larger text</button>
+              <button class="menu-item" role="menuitem" type="button">Reading preset…</button>
+              <hr class="menu-divider" />
+              <button class="menu-item" role="menuitem" type="button" data-label="Warm Paper">Warm Paper</button>
+            </div>
+            <div class="rounded-menu" id="menu-reader-overflow" popover role="menu" aria-label="More reader actions">
+              <button class="menu-item" role="menuitem" type="button" data-value="mark-read">Mark chapter read</button>
+              <button class="menu-item" role="menuitem" type="button" data-value="bookmark">Add bookmark <span class="menu-item__shortcut">B</span></button>
+              <hr class="menu-divider" />
+              <button class="menu-item" role="menuitem" type="button" aria-disabled="true">Download offline</button>
+            </div>
+          </div>
+
+          <div class="demo-card">
+            <h3 class="demo-label">Floating toolbar — Standard pill</h3>
+            <div class="toolbar-demo toolbar-demo--center">
+              <div class="toolbar toolbar--floating" id="toolbar-floating" role="toolbar" aria-label="Floating reader HUD">
+                <button class="icon-button" type="button" aria-label="Previous page"><svg class="md-icon" aria-hidden="true"><use href="#i-back" /></svg></button>
+                <span class="toolbar__label">Ch. 14 · 18/32</span>
+                <button class="icon-button" type="button" aria-label="Next page"><svg class="md-icon" aria-hidden="true"><use href="#i-next" /></svg></button>
+                <span class="toolbar__divider"></span>
+                <button class="icon-button" type="button" data-menu-trigger aria-haspopup="menu" aria-expanded="false" aria-controls="menu-floating-overflow" aria-label="More reader actions"><svg class="md-icon" aria-hidden="true"><use href="#i-dots" /></svg></button>
+              </div>
+            </div>
+            <div class="rounded-menu" id="menu-floating-overflow" popover role="menu" aria-label="Reader actions">
+              <button class="menu-item" role="menuitem" type="button">Full screen <span class="menu-item__shortcut">F</span></button>
+              <button class="menu-item" role="menuitem" type="button">Table of contents</button>
+            </div>
+          </div>
+
+          <div class="demo-card demo-card--wide">
+            <h3 class="demo-label">Floating toolbar — Vibrant (library multi-select)</h3>
+            <div class="toolbar-demo">
+              <div class="toolbar toolbar--floating toolbar--vibrant" id="toolbar-vibrant" role="toolbar" aria-label="Selection actions">
+                <button class="icon-button" type="button" aria-label="Clear selection"><svg class="md-icon" aria-hidden="true"><use href="#i-close" /></svg></button>
+                <span class="toolbar__label">3 selected</span>
+                <span class="toolbar__spacer"></span>
+                <button class="icon-button" type="button" aria-label="Add to collection"><svg class="md-icon" aria-hidden="true"><use href="#i-bookmark" /></svg></button>
+                <button class="icon-button" type="button" aria-label="Mark as read"><svg class="md-icon" aria-hidden="true"><use href="#i-check" /></svg></button>
+                <button class="icon-button" type="button" data-menu-trigger aria-haspopup="menu" aria-expanded="false" aria-controls="menu-vibrant-overflow" aria-label="More selection actions"><svg class="md-icon" aria-hidden="true"><use href="#i-dots" /></svg></button>
+              </div>
+            </div>
+            <div class="rounded-menu" id="menu-vibrant-overflow" popover role="menu" aria-label="Selection actions">
+              <button class="menu-item" role="menuitem" type="button">Remove from library</button>
+              <button class="menu-item" role="menuitem" type="button">Export metadata</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========================== Split buttons ======================== -->
+      <section class="section" id="split-buttons" aria-labelledby="split-title">
+        <div class="section__header">
+          <h2 class="section__title" id="split-title">Split buttons</h2>
+          <p class="section__subtitle">XS–XL · morphing inner corners 4px → 12px on hover / open</p>
+        </div>
+        <div class="demo-grid">
+          <div class="demo-card demo-card--wide">
+            <h3 class="demo-label">Size scale — Filled</h3>
+            <div class="demo-row">
+              <div class="split-button split-button--filled" data-size="xs" role="group" aria-label="XS split button">
+                <button class="split-button__main" type="button"><span class="split-button__label">XS</span></button>
+                <button class="split-button__trigger" type="button" data-menu-trigger aria-haspopup="menu" aria-expanded="false" aria-controls="menu-split-xs" aria-label="XS actions"><svg class="split-button__chevron" aria-hidden="true"><use href="#i-chevron" /></svg></button>
+              </div>
+              <div class="split-button split-button--filled" data-size="s" role="group" aria-label="Small split button">
+                <button class="split-button__main" type="button"><span class="split-button__label">Small</span></button>
+                <button class="split-button__trigger" type="button" data-menu-trigger aria-haspopup="menu" aria-expanded="false" aria-controls="menu-split-s" aria-label="Small actions"><svg class="split-button__chevron" aria-hidden="true"><use href="#i-chevron" /></svg></button>
+              </div>
+              <div class="split-button split-button--filled" data-size="m" role="group" aria-label="Medium split button">
+                <button class="split-button__main" type="button"><span class="split-button__label">Medium</span></button>
+                <button class="split-button__trigger" type="button" data-menu-trigger aria-haspopup="menu" aria-expanded="false" aria-controls="menu-split-m" aria-label="Medium actions"><svg class="split-button__chevron" aria-hidden="true"><use href="#i-chevron" /></svg></button>
+              </div>
+              <div class="split-button split-button--filled" data-size="l" id="split-size-l" role="group" aria-label="Continue reading">
+                <button class="split-button__main" type="button"><span class="split-button__label">Continue Ch. 42</span></button>
+                <button class="split-button__trigger" type="button" data-menu-trigger aria-haspopup="menu" aria-expanded="false" aria-controls="menu-split-l" aria-label="Continue options"><svg class="split-button__chevron" aria-hidden="true"><use href="#i-chevron" /></svg></button>
+              </div>
+              <div class="split-button split-button--filled" data-size="xl" role="group" aria-label="Extra large split button">
+                <button class="split-button__main" type="button"><span class="split-button__label">XL Action</span></button>
+                <button class="split-button__trigger" type="button" data-menu-trigger aria-haspopup="menu" aria-expanded="false" aria-controls="menu-split-xl" aria-label="XL actions"><svg class="split-button__chevron" aria-hidden="true"><use href="#i-chevron" /></svg></button>
+              </div>
+            </div>
+            <div class="rounded-menu" id="menu-split-xs" popover role="menu" aria-label="XS actions">
+              <button class="menu-item" role="menuitem" type="button" data-label="Play">Play</button>
+              <button class="menu-item" role="menuitem" type="button" data-label="Queue">Queue</button>
+            </div>
+            <div class="rounded-menu" id="menu-split-s" popover role="menu" aria-label="Small actions">
+              <button class="menu-item" role="menuitem" type="button" data-label="Open">Open</button>
+              <button class="menu-item" role="menuitem" type="button" data-label="Details">Details</button>
+            </div>
+            <div class="rounded-menu" id="menu-split-m" popover role="menu" aria-label="Medium actions">
+              <button class="menu-item" role="menuitem" type="button" data-label="Scan All">Scan All</button>
+              <button class="menu-item" role="menuitem" type="button" data-label="Scan Manga Only">Scan Manga Only</button>
+              <button class="menu-item" role="menuitem" type="button" data-label="Rebuild Thumbnails">Rebuild Thumbnails</button>
+            </div>
+            <div class="rounded-menu" id="menu-split-l" popover role="menu" aria-label="Continue reading options">
+              <button class="menu-item" role="menuitem" type="button" data-label="Continue Ch. 42">Continue Ch. 42</button>
+              <button class="menu-item" role="menuitem" type="button" data-label="Start from Ch. 1">Start from Ch. 1</button>
+              <button class="menu-item" role="menuitem" type="button" data-label="Jump to Chapter…">Jump to Chapter…</button>
+              <hr class="menu-divider" />
+              <button class="menu-item" role="menuitem" type="button" data-label="Mark Complete">Mark Complete</button>
+            </div>
+            <div class="rounded-menu" id="menu-split-xl" popover role="menu" aria-label="XL actions">
+              <button class="menu-item" role="menuitem" type="button" data-label="Start">Start</button>
+              <button class="menu-item" role="menuitem" type="button" data-label="Configure">Configure</button>
+            </div>
+          </div>
+
+          <div class="demo-card demo-card--wide">
+            <h3 class="demo-label">Variants</h3>
+            <div class="demo-row">
+              <div class="split-button split-button--elevated" data-size="m" role="group" aria-label="Elevated split button">
+                <button class="split-button__main" type="button"><span class="split-button__label">Elevated</span></button>
+                <button class="split-button__trigger" type="button" data-menu-trigger aria-haspopup="menu" aria-expanded="false" aria-controls="menu-split-elevated" aria-label="Elevated actions"><svg class="split-button__chevron" aria-hidden="true"><use href="#i-chevron" /></svg></button>
+              </div>
+              <div class="split-button split-button--filled" data-size="m" role="group" aria-label="Filled split button">
+                <button class="split-button__main" type="button"><span class="split-button__label">Filled</span></button>
+                <button class="split-button__trigger" type="button" data-menu-trigger aria-haspopup="menu" aria-expanded="false" aria-controls="menu-split-filled" aria-label="Filled actions"><svg class="split-button__chevron" aria-hidden="true"><use href="#i-chevron" /></svg></button>
+              </div>
+              <div class="split-button split-button--tonal" data-size="m" role="group" aria-label="Tonal split button">
+                <button class="split-button__main" type="button"><span class="split-button__label">Tonal</span></button>
+                <button class="split-button__trigger" type="button" data-menu-trigger aria-haspopup="menu" aria-expanded="false" aria-controls="menu-split-tonal" aria-label="Tonal actions"><svg class="split-button__chevron" aria-hidden="true"><use href="#i-chevron" /></svg></button>
+              </div>
+              <div class="split-button split-button--outlined" data-size="m" role="group" aria-label="Outlined split button">
+                <button class="split-button__main" type="button"><span class="split-button__label">Outlined</span></button>
+                <button class="split-button__trigger" type="button" data-menu-trigger aria-haspopup="menu" aria-expanded="false" aria-controls="menu-split-outlined" aria-label="Outlined actions"><svg class="split-button__chevron" aria-hidden="true"><use href="#i-chevron" /></svg></button>
+              </div>
+            </div>
+            <div class="rounded-menu" id="menu-split-elevated" popover role="menu" aria-label="Elevated actions">
+              <button class="menu-item" role="menuitem" type="button">Action one</button>
+              <button class="menu-item" role="menuitem" type="button">Action two</button>
+            </div>
+            <div class="rounded-menu" id="menu-split-filled" popover role="menu" aria-label="Filled actions">
+              <button class="menu-item" role="menuitem" type="button">Action one</button>
+              <button class="menu-item" role="menuitem" type="button">Action two</button>
+            </div>
+            <div class="rounded-menu" id="menu-split-tonal" popover role="menu" aria-label="Tonal actions">
+              <button class="menu-item" role="menuitem" type="button">Double Spread</button>
+              <button class="menu-item" role="menuitem" type="button">Webtoon Vertical</button>
+              <button class="menu-item" role="menuitem" type="button">RTL / LTR</button>
+            </div>
+            <div class="rounded-menu" id="menu-split-outlined" popover role="menu" aria-label="Outlined actions">
+              <button class="menu-item" role="menuitem" type="button">Flush Write Batch</button>
+              <button class="menu-item" role="menuitem" type="button">Audit check</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============================ Progress =========================== -->
+      <section class="section" id="progress" aria-labelledby="progress-title">
+        <div class="section__header">
+          <h2 class="section__title" id="progress-title">Progress indicators</h2>
+          <p class="section__subtitle">Flat · wavy · circular — determinate and indeterminate, with stop dots</p>
+        </div>
+        <div class="demo-grid">
+          <div class="demo-card">
+            <h3 class="demo-label">Flat linear — determinate</h3>
+            <div class="progress-linear" id="p-linear" role="progressbar" aria-label="Reading progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="40" style="--progress: 40">
+              <div class="progress-linear__track">
+                <span class="progress-linear__active"></span>
+                <span class="progress-linear__inactive"></span>
+                <span class="progress-linear__stop" aria-hidden="true"></span>
+              </div>
+            </div>
+            <div class="demo-row">
+              <button class="button button--tonal" type="button" data-progress-advance="10">Advance 10%</button>
+              <button class="button button--text" type="button" data-progress-reset>Reset</button>
+            </div>
+          </div>
+
+          <div class="demo-card">
+            <h3 class="demo-label">Flat linear — indeterminate</h3>
+            <div class="progress-linear progress-linear--indeterminate" id="p-linear-indeterminate" role="progressbar" aria-label="Loading">
+              <div class="progress-linear__track">
+                <span class="progress-linear__active"></span>
+                <span class="progress-linear__inactive"></span>
+                <span class="progress-linear__stop" aria-hidden="true"></span>
+              </div>
+            </div>
+            <p class="muted">Used while a chapter or search response is in flight.</p>
+          </div>
+
+          <div class="demo-card demo-card--wide">
+            <h3 class="demo-label">Wavy linear — determinate (M3 Expressive scan progress)</h3>
+            <div class="progress-wavy" id="p-wavy" role="progressbar" aria-label="Library scan progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="58" style="--progress: 58">
+              <span class="progress-wavy__track" aria-hidden="true"></span>
+              <span class="progress-wavy__clip" aria-hidden="true">
+                <svg class="progress-wavy__svg" viewBox="0 0 800 10" preserveAspectRatio="none" focusable="false">
+                  <path class="progress-wavy__path" d="M0 5 Q 25 1 50 5 T 100 5 T 150 5 T 200 5 T 250 5 T 300 5 T 350 5 T 400 5 T 450 5 T 500 5 T 550 5 T 600 5 T 650 5 T 700 5 T 750 5 T 800 5" />
+                </svg>
+              </span>
+              <span class="progress-wavy__stop" aria-hidden="true"></span>
+            </div>
+            <p class="muted">Live fd scan counter: 12,480 / 21,500 files discovered.</p>
+          </div>
+
+          <div class="demo-card demo-card--wide">
+            <h3 class="demo-label">Wavy linear — indeterminate (SSE scan warm-up)</h3>
+            <div class="progress-wavy progress-wavy--indeterminate" id="p-wavy-indeterminate" role="progressbar" aria-label="Scan starting">
+              <span class="progress-wavy__track" aria-hidden="true"></span>
+              <span class="progress-wavy__clip" aria-hidden="true">
+                <svg class="progress-wavy__svg" viewBox="0 0 800 10" preserveAspectRatio="none" focusable="false">
+                  <path class="progress-wavy__path" d="M0 5 Q 25 1 50 5 T 100 5 T 150 5 T 200 5 T 250 5 T 300 5 T 350 5 T 400 5 T 450 5 T 500 5 T 550 5 T 600 5 T 650 5 T 700 5 T 750 5 T 800 5" />
+                </svg>
+              </span>
+            </div>
+          </div>
+
+          <div class="demo-card">
+            <h3 class="demo-label">Circular — determinate</h3>
+            <div class="demo-row">
+              <div class="progress-circular" id="p-circular" role="progressbar" aria-label="Cover thumbnail generation" aria-valuemin="0" aria-valuemax="100" aria-valuenow="72" style="--progress: 72">
+                <svg class="progress-circular__svg" viewBox="0 0 48 48" aria-hidden="true">
+                  <circle class="progress-circular__track" cx="24" cy="24" r="20" pathLength="100" />
+                  <circle class="progress-circular__indicator" cx="24" cy="24" r="20" pathLength="100" />
+                </svg>
+              </div>
+              <p class="muted">72% of thumbnails rendered.</p>
+            </div>
+          </div>
+
+          <div class="demo-card">
+            <h3 class="demo-label">Circular — indeterminate</h3>
+            <div class="demo-row">
+              <div class="progress-circular progress-circular--indeterminate" id="p-circular-indeterminate" role="progressbar" aria-label="Fetching cover">
+                <svg class="progress-circular__svg" viewBox="0 0 48 48" aria-hidden="true">
+                  <circle class="progress-circular__track" cx="24" cy="24" r="20" pathLength="100" />
+                  <circle class="progress-circular__indicator" cx="24" cy="24" r="20" pathLength="100" />
+                </svg>
+              </div>
+              <p class="muted">Pull-to-refresh spinner.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============================== Menus ============================ -->
+      <section class="section" id="menus" aria-labelledby="menus-title">
+        <div class="section__header">
+          <h2 class="section__title" id="menus-title">Rounded vertical menus</h2>
+          <p class="section__subtitle">Popover API + anchor positioning · <kbd>j</kbd>/<kbd>k</kbd>/<kbd>↑</kbd>/<kbd>↓</kbd> · <kbd>Enter</kbd> · <kbd>Esc</kbd></p>
+        </div>
+        <div class="demo-grid">
+          <div class="demo-card">
+            <h3 class="demo-label">Work context menu</h3>
+            <div class="demo-row">
+              <button class="icon-button" type="button" data-menu-trigger aria-haspopup="menu" aria-expanded="false" aria-controls="menu-actions" aria-label="Open work actions menu" id="btn-menu-actions">
+                <svg class="md-icon" aria-hidden="true"><use href="#i-dots" /></svg>
+              </button>
+              <span class="muted">Progressive enhancement: light-dismiss, Esc, Arrow + j/k.</span>
+            </div>
+            <div class="rounded-menu" id="menu-actions" popover role="menu" aria-label="Work actions">
+              <p class="rounded-menu__label">Work</p>
+              <button class="menu-item" role="menuitem" type="button" data-value="open"><svg class="menu-item__icon" aria-hidden="true"><use href="#i-play" /></svg><span class="menu-item__text">Open work</span><span class="menu-item__shortcut">Enter</span></button>
+              <button class="menu-item" role="menuitem" type="button" data-value="collection"><svg class="menu-item__icon" aria-hidden="true"><use href="#i-bookmark" /></svg><span class="menu-item__text">Add to collection</span></button>
+              <button class="menu-item" role="menuitem" type="button" data-value="toc"><svg class="menu-item__icon" aria-hidden="true"><use href="#i-toc" /></svg><span class="menu-item__text">Table of contents</span></button>
+              <hr class="menu-divider" />
+              <button class="menu-item" role="menuitem" type="button" aria-disabled="true"><span class="menu-item__text">Remove from library</span></button>
+            </div>
+          </div>
+          <div class="demo-card">
+            <h3 class="demo-label">Keyboard navigation</h3>
+            <p class="muted">
+              Focus a menu trigger, press <kbd>j</kbd> to open, then <kbd>j</kbd>/<kbd>k</kbd>
+              to move, <kbd>Enter</kbd> to select and <kbd>Esc</kbd> to dismiss. Disabled
+              items (<code>aria-disabled="true"</code>) are skipped.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============================ Filter chips ======================= -->
+      <section class="section" id="chips" aria-labelledby="chips-title">
+        <div class="section__header">
+          <h2 class="section__title" id="chips-title">Filter chips</h2>
+          <p class="section__subtitle">8px radius · outline when resting · checkmark + tonal fill when selected</p>
+        </div>
+        <div class="demo-card">
+          <div class="chip-set" data-filter-group="single" role="group" aria-label="Media type">
+            <button class="filter-chip" type="button" data-filter-chip aria-pressed="true"><svg class="filter-chip__check" aria-hidden="true"><use href="#i-check" /></svg>All</button>
+            <button class="filter-chip" type="button" data-filter-chip aria-pressed="false"><svg class="filter-chip__check" aria-hidden="true"><use href="#i-check" /></svg>Mangas</button>
+            <button class="filter-chip" type="button" data-filter-chip aria-pressed="false"><svg class="filter-chip__check" aria-hidden="true"><use href="#i-check" /></svg>Novels</button>
+            <button class="filter-chip" type="button" data-filter-chip aria-pressed="false"><svg class="filter-chip__check" aria-hidden="true"><use href="#i-check" /></svg>Books</button>
+          </div>
+          <div class="chip-set" data-filter-group="multi" role="group" aria-label="Reading status">
+            <button class="filter-chip" type="button" data-filter-chip aria-pressed="false"><svg class="filter-chip__check" aria-hidden="true"><use href="#i-check" /></svg>Unread</button>
+            <button class="filter-chip" type="button" data-filter-chip aria-pressed="true"><svg class="filter-chip__check" aria-hidden="true"><use href="#i-check" /></svg>In Progress</button>
+            <button class="filter-chip" type="button" data-filter-chip aria-pressed="false"><svg class="filter-chip__check" aria-hidden="true"><use href="#i-check" /></svg>Completed</button>
+          </div>
+          <div class="chip-set" data-filter-group="multi" role="group" aria-label="Format">
+            <button class="filter-chip" type="button" data-filter-chip aria-pressed="true"><svg class="filter-chip__check" aria-hidden="true"><use href="#i-check" /></svg>EPUB</button>
+            <button class="filter-chip" type="button" data-filter-chip aria-pressed="false"><svg class="filter-chip__check" aria-hidden="true"><use href="#i-check" /></svg>PDF</button>
+            <button class="filter-chip" type="button" data-filter-chip aria-pressed="false"><svg class="filter-chip__check" aria-hidden="true"><use href="#i-check" /></svg>CBZ</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ======================== Sheets & dialogs ======================= -->
+      <section class="section" id="sheets" aria-labelledby="sheets-title">
+        <div class="section__header">
+          <h2 class="section__title" id="sheets-title">Adaptive sheets &amp; dialogs</h2>
+          <p class="section__subtitle">Bottom sheet &lt; 840px ↔ 360px trailing side sheet · &lt;dialog&gt; modals</p>
+        </div>
+        <div class="demo-grid">
+          <div class="demo-card">
+            <h3 class="demo-label">Adaptive sheet</h3>
+            <button class="button button--filled" type="button" id="btn-sheet-open" data-dialog-open="sheet-toc" aria-expanded="false">Open table of contents</button>
+            <p class="muted">Drag handle + 28px top radius on Compact; flush 360px trailing panel on Expanded+.</p>
+          </div>
+          <div class="demo-card">
+            <h3 class="demo-label">Modal dialog</h3>
+            <button class="button button--filled" type="button" id="btn-dialog-open" data-dialog-open="dialog-demo" aria-expanded="false">Open dialog</button>
+            <p class="muted">28px radius, scrim backdrop, focus trap and Esc close from the native element.</p>
+          </div>
+        </div>
+
+        <dialog class="sheet" id="sheet-toc" aria-labelledby="sheet-toc-title">
+          <span class="sheet__handle" aria-hidden="true"></span>
+          <div class="sheet__header">
+            <h2 class="sheet__title" id="sheet-toc-title">Table of contents</h2>
+            <button class="icon-button" type="button" data-dialog-close aria-label="Close table of contents"><svg class="md-icon" aria-hidden="true"><use href="#i-close" /></svg></button>
+          </div>
+          <div class="sheet__body">
+            <button class="menu-item" type="button">Ch. 13 — Morning Rain <span class="menu-item__shortcut">18%</span></button>
+            <button class="menu-item" type="button">Ch. 14 — Rain <span class="menu-item__shortcut">Now</span></button>
+            <button class="menu-item" type="button">Ch. 15 — After the Storm</button>
+          </div>
+          <div class="sheet__actions">
+            <button class="button button--text" type="button" data-dialog-close>Close</button>
+          </div>
+        </dialog>
+
+        <dialog class="dialog" id="dialog-demo" aria-labelledby="dialog-demo-title">
+          <div class="dialog__header">
+            <h2 class="dialog__heading" id="dialog-demo-title">Scan library now?</h2>
+            <button class="icon-button" type="button" data-dialog-close aria-label="Close dialog"><svg class="md-icon" aria-hidden="true"><use href="#i-close" /></svg></button>
+          </div>
+          <div class="dialog__body">
+            <p>Luthesca will run an incremental <code>fd --print0</code> scan and refresh covers in the background. You can keep reading while it runs.</p>
+          </div>
+          <div class="dialog__actions">
+            <button class="button button--text" type="button" data-dialog-close>Cancel</button>
+            <button class="button button--filled" type="button" data-dialog-close>Start scan</button>
+          </div>
+        </dialog>
+      </section>
+
+      <!-- ============================ Snackbars ========================== -->
+      <section class="section" id="snackbars" aria-labelledby="snackbars-title">
+        <div class="section__header">
+          <h2 class="section__title" id="snackbars-title">Snackbars</h2>
+          <p class="section__subtitle">Queued one-at-a-time · inverse surface · 16px radius · aria-live</p>
+        </div>
+        <div class="demo-card">
+          <div class="demo-row">
+            <button class="button button--tonal" type="button" data-snackbar-demo="single">Show snackbar</button>
+            <button class="button button--tonal" type="button" data-snackbar-demo="action">Snackbar with action</button>
+            <button class="button button--outlined" type="button" data-snackbar-demo="queue">Queue three</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============================== Cards ============================ -->
+      <section class="section" id="cards" aria-labelledby="cards-title">
+        <div class="section__header">
+          <h2 class="section__title" id="cards-title">Work cards &amp; library grid</h2>
+          <p class="section__subtitle">2:3 covers · 12px radius · flat progress with stop dot · unread badge</p>
+        </div>
+        <div class="library-grid">
+          <article class="work-card">
+            <div class="work-card__cover"><div class="work-card__cover-art"></div><span class="work-card__badge">NEW</span></div>
+            <h3 class="work-card__title">The Quiet Library</h3>
+            <p class="work-card__meta">Hana Mori · Manga</p>
+            <div class="work-card__progress">
+              <div class="progress-linear" role="progressbar" aria-label="Reading progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="42" style="--progress: 42">
+                <div class="progress-linear__track"><span class="progress-linear__active"></span><span class="progress-linear__inactive"></span><span class="progress-linear__stop" aria-hidden="true"></span></div>
+              </div>
+            </div>
+          </article>
+          <article class="work-card">
+            <div class="work-card__cover"><div class="work-card__cover-art"></div></div>
+            <h3 class="work-card__title">Rain, Volume 2</h3>
+            <p class="work-card__meta">Aiko Sato · Novel</p>
+            <div class="work-card__progress">
+              <div class="progress-linear" role="progressbar" aria-label="Reading progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100" style="--progress: 100">
+                <div class="progress-linear__track"><span class="progress-linear__active"></span><span class="progress-linear__inactive"></span><span class="progress-linear__stop" aria-hidden="true"></span></div>
+              </div>
+            </div>
+          </article>
+          <article class="work-card">
+            <div class="work-card__cover"><div class="work-card__cover-art"></div><span class="work-card__badge">12 unread</span></div>
+            <h3 class="work-card__title">Deep Slate Diaries</h3>
+            <p class="work-card__meta">L. Moreau · Book</p>
+            <div class="work-card__progress">
+              <div class="progress-linear" role="progressbar" aria-label="Reading progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="8" style="--progress: 8">
+                <div class="progress-linear__track"><span class="progress-linear__active"></span><span class="progress-linear__inactive"></span><span class="progress-linear__stop" aria-hidden="true"></span></div>
+              </div>
+            </div>
+          </article>
+          <article class="work-card">
+            <div class="work-card__cover"><div class="work-card__cover-art"></div></div>
+            <h3 class="work-card__title">A Very Long Manga Title That Wraps Gracefully</h3>
+            <p class="work-card__meta">Collective · Manga</p>
+          </article>
+        </div>
+      </section>
+
+      <!-- ============================ Presets ============================ -->
+      <section class="section" id="reading" aria-labelledby="reading-title">
+        <div class="section__header">
+          <h2 class="section__title" id="reading-title">Reading presets</h2>
+          <p class="section__subtitle">Prose surface only — never cover-adaptive, never harsh black/white</p>
+        </div>
+        <div class="demo-card">
+          <div class="chip-set" data-preset-group role="group" aria-label="Reading preset">
+            <button class="filter-chip" type="button" data-preset="warm-paper" aria-pressed="true"><svg class="filter-chip__check" aria-hidden="true"><use href="#i-check" /></svg>Warm Paper</button>
+            <button class="filter-chip" type="button" data-preset="sepia" aria-pressed="false"><svg class="filter-chip__check" aria-hidden="true"><use href="#i-check" /></svg>Sepia</button>
+            <button class="filter-chip" type="button" data-preset="soft-sage" aria-pressed="false"><svg class="filter-chip__check" aria-hidden="true"><use href="#i-check" /></svg>Soft Sage</button>
+            <button class="filter-chip" type="button" data-preset="deep-slate" aria-pressed="false"><svg class="filter-chip__check" aria-hidden="true"><use href="#i-check" /></svg>Deep Slate</button>
+            <button class="filter-chip" type="button" data-preset="oled-black" aria-pressed="false"><svg class="filter-chip__check" aria-hidden="true"><use href="#i-check" /></svg>OLED Black</button>
+          </div>
+          <div class="reader-prose" id="reading-sample" data-reading-preset="warm-paper">
+            <h2>Chapter 14 — Rain</h2>
+            <p>The rain had been falling since morning, a soft grey hush against the library windows. She turned another page, and the old paper whispered back.</p>
+            <p>Somewhere in the stacks a bell chimed twice. The reading room emptied slowly, one coat at a time, until only the lamplight and the quiet remained.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============================= Colors ============================ -->
+      <section class="section" id="colors" aria-labelledby="colors-title">
+        <div class="section__header">
+          <h2 class="section__title" id="colors-title">Color roles</h2>
+          <p class="section__subtitle">Resting Dark #141218 · Resting Light #FAF8F5 — the 32 M3 roles live in tokens.css</p>
+        </div>
+        <div class="swatch-grid">
+          <div class="swatch"><div class="swatch__chip" style="background: var(--md-sys-color-primary)"></div><span class="swatch__name">primary</span></div>
+          <div class="swatch"><div class="swatch__chip" style="background: var(--md-sys-color-primary-container)"></div><span class="swatch__name">primary-container</span></div>
+          <div class="swatch"><div class="swatch__chip" style="background: var(--md-sys-color-secondary-container)"></div><span class="swatch__name">secondary-container</span></div>
+          <div class="swatch"><div class="swatch__chip" style="background: var(--md-sys-color-tertiary)"></div><span class="swatch__name">tertiary</span></div>
+          <div class="swatch"><div class="swatch__chip" style="background: var(--md-sys-color-error)"></div><span class="swatch__name">error</span></div>
+          <div class="swatch"><div class="swatch__chip" style="background: var(--md-sys-color-surface)"></div><span class="swatch__name">surface</span></div>
+          <div class="swatch"><div class="swatch__chip" style="background: var(--md-sys-color-surface-container)"></div><span class="swatch__name">surface-container</span></div>
+          <div class="swatch"><div class="swatch__chip" style="background: var(--md-sys-color-surface-container-high)"></div><span class="swatch__name">surface-high</span></div>
+          <div class="swatch"><div class="swatch__chip" style="background: var(--md-sys-color-on-surface)"></div><span class="swatch__name">on-surface</span></div>
+          <div class="swatch"><div class="swatch__chip" style="background: var(--md-sys-color-outline)"></div><span class="swatch__name">outline</span></div>
+        </div>
+      </section>
+
+      <footer class="gallery-footer">
+        <p>Luthesca T4.2 — zero-bundler Material 3 Expressive tokens &amp; components. No npm, no framework, no external requests.</p>
+      </footer>
+    </main>
+
+    <div class="snackbar-host" id="snackbar-host" role="status" aria-live="polite" aria-atomic="true"></div>
+
+    <script type="module">
+      import * as components from "./js/components.js";
+
+      components.init();
+      window.__luthescaComponents = components;
+
+      /* Window size class readout (M3 Compact / Medium / Expanded / Large). */
+      const indicator = document.getElementById("window-size-indicator");
+      const updateWindowSize = () => {
+        const width = window.innerWidth;
+        const label =
+          width < 600 ? "Compact" : width < 840 ? "Medium" : width < 1200 ? "Expanded" : "Large";
+        indicator.textContent = label;
+        document.documentElement.dataset.windowSizeClass = label.toLowerCase();
+      };
+      updateWindowSize();
+      window.addEventListener("resize", updateWindowSize);
+
+      /* Progress demo controls. */
+      const linear = document.getElementById("p-linear");
+      const wavy = document.getElementById("p-wavy");
+      for (const button of document.querySelectorAll("[data-progress-advance]")) {
+        button.addEventListener("click", () => {
+          const step = Number(button.getAttribute("data-progress-advance")) || 0;
+          for (const target of [linear, wavy]) {
+            const next = Math.min(100, (components.getProgress(target) ?? 0) + step);
+            components.setProgress(target, next);
+          }
+        });
+      }
+      for (const button of document.querySelectorAll("[data-progress-reset]")) {
+        button.addEventListener("click", () => {
+          components.setProgress(linear, 40);
+          components.setProgress(wavy, 58);
+        });
+      }
+
+      /* Snackbar demos (also exercised by web/tests/components-audit.mjs). */
+      for (const button of document.querySelectorAll("[data-snackbar-demo]")) {
+        button.addEventListener("click", () => {
+          const kind = button.getAttribute("data-snackbar-demo");
+          if (kind === "queue") {
+            components.showSnackbar({ message: "Scan queued — position 1", duration: 1200 });
+            components.showSnackbar({ message: "Covers will refresh next", duration: 1200 });
+            components.showSnackbar({ message: "Reading progress saved", duration: 1200 });
+            return;
+          }
+          components.showSnackbar({
+            message:
+              kind === "action"
+                ? "Chapter marked as read."
+                : "Library synced just now.",
+            actionLabel: kind === "action" ? "Undo" : null,
+            onAction: () => {
+              window.__snackbarUndone = (window.__snackbarUndone ?? 0) + 1;
+            },
+            duration: 4000,
+          });
+        });
+      }
+
+      /* Expose the reading sample for the audit script. */
+      window.__gallery = { linear, wavy };
+    </script>
+  </body>
+</html>
