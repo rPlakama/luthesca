@@ -1058,11 +1058,11 @@ lustheca/
 > 2. **Review (`[ ] Review`):** Run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, all task verification gates, and audit against `InitialIMPL.md` (zero `unwrap`, `SAFETY:` on every `unsafe`, zero secret leaks, strict scope hygiene).
 > 3. **Commit (`[ ] Commit`):** Mark `[x]` on all three checkboxes for the task in `InitialIMPL.md` and create a single atomic Git commit with the task's commit subject.
 
-#### Progress Overview (`8 / 21` Tasks Completed)
+#### Progress Overview (`9 / 21` Tasks Completed)
 | Segment | Title | Tasks | Completed |
 | :--- | :--- | :--- | :--- |
 | **M0** | Foundation, Nix & Linux Core | `T0.1` – `T0.3` (3) | `3 / 3` |
-| **M1** | Dual SQLite Engine & Batched `fsync` Durability | `T1.1` – `T1.2` (2) | `1 / 2` |
+| **M1** | Dual SQLite Engine & Batched `fsync` Durability | `T1.1` – `T1.2` (2) | `2 / 2` |
 | **M2** | OpenSSL Security, Multi-Account Auth & Middleware | `T2.1` – `T2.2` (2) | `1 / 2` |
 | **M3** | `fd` Scanner, Format Adapters, Covers, Colors & Hybrid Search | `T3.1` – `T3.6` (6) | `1 / 6` |
 | **M4** | WASM Core & Material 3 Expressive Web Shell (Desktop + Mobile) | `T4.1` – `T4.3` (3) | `1 / 3` |
@@ -1102,7 +1102,7 @@ lustheca/
 - **Commit Subject:** `feat(db): add dual SQLite schemas, pools, and Musika performance pragmas`
 
 ##### `T1.2` — `FsyncBatcher` (20s Checkpointer) & Graceful `SIGTERM` WAL Truncation
-- **Status:** `[ ] Impl`  `[ ] Review`  `[ ] Commit`
+- **Status:** `[x] Impl`  `[x] Review`  `[x] Commit`
 - **Scope & Files:** `crates/luthesca-server/src/fsync_batcher.rs`, signal lifecycle in `main.rs` (`SIGTERM`/`SIGINT`/`SIGHUP`). Implements 20s periodic `PRAGMA wal_checkpoint(PASSIVE)`, `write_epoch` idle-skip, `max_wal_mib` `RESTART` escalation, and shutdown drain + `PRAGMA wal_checkpoint(TRUNCATE)` + `PRAGMA optimize` + pool close.
 - **Review Gate:** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, unit tests for idle-skip and WAL high-water escalation, plus **integration test spawning a real process, writing mutations, sending `SIGTERM`, asserting `-wal` is 0 bytes on exit, and restarting with 0 lost writes**.
 - **Commit Subject:** `feat(db): implement 20s FsyncBatcher and graceful SIGTERM WAL truncation`
