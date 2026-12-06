@@ -56,9 +56,11 @@ pub mod catalog;
 pub mod events;
 pub mod media;
 pub mod middleware;
+pub mod services;
 pub mod user_state;
 
 pub use auth::{Account, Admin, Authenticated, Role, SessionContext, can_read_library};
+pub use services::Services;
 
 use crate::config::Config;
 use crate::crypto::{PasswordHasher, SecretKey, SessionPepper};
@@ -155,6 +157,13 @@ pub enum ApiError {
     /// Sliding-window login limit exceeded; `Retry-After` is set.
     #[error("too many requests")]
     TooManyRequests { retry_after_secs: u64 },
+    /// The requested resource does not exist (or is not visible to the account).
+    #[error("not found")]
+    NotFound,
+    /// The request conflicts with the current state (duplicate name, a scan
+    /// already running, removal of the last administrator, ...).
+    #[error("conflict")]
+    Conflict,
     /// Internal failure: logged in full, reported opaquely.
     #[error("internal server error")]
     Internal,
@@ -187,6 +196,8 @@ impl ApiError {
             Self::BadRequest(_) => "invalid_request",
             Self::SetupLocked => "setup_locked",
             Self::TooManyRequests { .. } => "rate_limited",
+            Self::NotFound => "not_found",
+            Self::Conflict => "conflict",
             Self::Internal => "internal_error",
         }
     }
@@ -202,6 +213,8 @@ impl ApiError {
             Self::BadRequest(_) => StatusCode::BAD_REQUEST,
             Self::SetupLocked => StatusCode::GONE,
             Self::TooManyRequests { .. } => StatusCode::TOO_MANY_REQUESTS,
+            Self::NotFound => StatusCode::NOT_FOUND,
+            Self::Conflict => StatusCode::CONFLICT,
             Self::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -250,6 +263,11 @@ pub fn api_router() -> Router<AppState> {
     Router::new()
         .route("/health", get(health))
         .merge(auth::router())
+        .merge(catalog::router())
+        .merge(media::router())
+        .merge(user_state::router())
+        .merge(admin::router())
+        .merge(events::router())
 }
 
 /// Complete application router: API routes + the T2.2 mutating-request guard.
@@ -259,12 +277,31 @@ pub fn api_router() -> Router<AppState> {
 /// `into_make_service_with_connect_info::<SocketAddr>()` so the login limiter
 /// can see the peer address.
 pub fn build_router(state: AppState) -> Router {
+    let services = services::Services::new(&state);
+    build_router_with_services(state, services)
+}
+
+/// Complete application router with integrator-supplied services.
+///
+/// `main` builds [`Services`] once so it can:
+///
+/// 1. attach the T1.2 `FsyncBatcherHandle` before serving
+///    (`Services::set_fsync`), which `/api/v1/admin/diagnostics` reports;
+/// 2. keep the `Arc<Services>` and publish the final shutdown event on
+///    `/api/v1/events` (`Services::events.publish_shutdown`) during the
+///    graceful-stop sequence.
+///
+/// Everything else is identical to [`build_router`]: the T2.2
+/// CSRF/Origin/`Sec-Fetch-Site` guard still wraps every mutating route because
+/// the extension layer is added *inside* the guard layer.
+pub fn build_router_with_services(state: AppState, services: std::sync::Arc<Services>) -> Router {
     let guard_state = state.clone();
     api_router()
         .layer(axum::middleware::from_fn_with_state(
             guard_state,
             middleware::guard_mutations,
         ))
+        .layer(axum::Extension(services))
         .with_state(state)
 }
 
@@ -304,6 +341,8 @@ mod tests {
                 StatusCode::TOO_MANY_REQUESTS,
                 "rate_limited",
             ),
+            (ApiError::NotFound, StatusCode::NOT_FOUND, "not_found"),
+            (ApiError::Conflict, StatusCode::CONFLICT, "conflict"),
             (
                 ApiError::Internal,
                 StatusCode::INTERNAL_SERVER_ERROR,

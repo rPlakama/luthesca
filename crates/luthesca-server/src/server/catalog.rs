@@ -1,1 +1,631 @@
-//! Placeholder module (implementation lands in a later task; see InitialIMPL.md §3.3).
+//! Catalog read API: libraries, works (keyset), work detail and hybrid search.
+//!
+//! InitialIMPL.md §3.2 (`/api/v1/libraries`, `/works`, `/works/{id}`,
+//! `/search`) and threat T5 (strict `account_library_access` scoping):
+//!
+//! * [`readable_library_ids`] resolves the account's permitted, enabled
+//!   library roots once per request; every catalog/media query is restricted
+//!   to that set (administrators bypass the ACL exactly as
+//!   [`crate::server::can_read_library`] specifies).
+//! * `GET /works` uses keyset pagination ([`keyset`]): `LIMIT 500` chunks with
+//!   a strict `(sort key, id)` comparison, never `OFFSET`.
+//! * `GET /works/{id}` returns metadata, chapters, the persisted M3 palette
+//!   (`cover_color.dark_json` / `light_json`) and the calling account's own
+//!   progress — never another account's state.
+//! * `GET /search` runs the T3.5 hybrid `nucleo` + FTS5 query and filters the
+//!   ranked hits through the same ACL, so search can never leak a title from an
+//!   unpermitted library.
+//!
+//! The media handlers (`/cover`, `/pages/{idx}`, `/chapters/{idx}`) live in
+//! [`super::media`]; they share [`load_work`] so scoping is implemented once.
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+
+use axum::Router;
+use axum::extract::{Query, State};
+use axum::response::Json;
+use axum::routing::get;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sqlx::AssertSqlSafe;
+use sqlx::sqlite::SqliteRow;
+
+use super::auth::{Account, Authenticated};
+use super::services::{decode, decode_opt, parse_pipeline};
+use super::{ApiError, AppState};
+
+mod detail;
+mod keyset;
+mod search;
+
+pub(crate) use detail::load_progress;
+
+use keyset::{
+    Bind, Sort, apply_binds, decode_cursor, encode_cursor, key_arity, keyset_clause, page_limit,
+};
+
+/// Bind parameters per `IN (...)` chunk (shared SQLite budget from `db.rs`).
+const IN_BATCH: usize = crate::db::IN_BATCH;
+
+/// The catalog read routes.
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/api/v1/libraries", get(list_libraries))
+        .route("/api/v1/works", get(list_works))
+        .route("/api/v1/works/{id}", get(detail::work_detail))
+        .route("/api/v1/search", get(search::search_works))
+}
+
+// ---------------------------------------------------------------------------
+// Account scoping helpers (shared with media/user_state)
+// ---------------------------------------------------------------------------
+
+/// Enabled library roots the account may read: all of them for an
+/// administrator, otherwise only explicit `can_read = 1` grants.
+pub(crate) async fn readable_library_ids(
+    state: &AppState,
+    account: &Account,
+) -> Result<Vec<String>, ApiError> {
+    let rows: Vec<SqliteRow> = if account.role.is_admin() {
+        sqlx::query(
+            "SELECT id FROM library_roots WHERE enabled = 1 ORDER BY name COLLATE NOCASE, id",
+        )
+        .fetch_all(&state.databases.library_read)
+        .await
+        .map_err(|error| ApiError::database("list permitted libraries for admin", error))?
+    } else {
+        sqlx::query(
+            "SELECT lr.id FROM library_roots lr \
+             JOIN account_library_access a ON a.library_id = lr.id \
+             WHERE a.account_id = ?1 AND a.can_read = 1 AND lr.enabled = 1 \
+             ORDER BY lr.name COLLATE NOCASE, lr.id",
+        )
+        .bind(&account.id)
+        .fetch_all(&state.databases.library_read)
+        .await
+        .map_err(|error| ApiError::database("list permitted libraries for account", error))?
+    };
+    let mut ids = Vec::with_capacity(rows.len());
+    for row in rows {
+        ids.push(decode(&row, "id")?);
+    }
+    Ok(ids)
+}
+
+/// Whether `library_id` exists, is enabled and is readable by `account`.
+pub(crate) async fn is_library_readable(
+    state: &AppState,
+    account: &Account,
+    library_id: &str,
+) -> Result<bool, ApiError> {
+    let enabled: Option<i64> =
+        sqlx::query_scalar("SELECT 1 FROM library_roots WHERE id = ?1 AND enabled = 1")
+            .bind(library_id)
+            .fetch_optional(&state.databases.library_read)
+            .await
+            .map_err(|error| ApiError::database("check library root", error))?;
+    if enabled.is_none() {
+        return Ok(false);
+    }
+    super::can_read_library(&state.databases, account, library_id).await
+}
+
+/// A work row resolved for a content/media request.
+#[derive(Debug, Clone)]
+pub(crate) struct WorkAccess {
+    /// `works.id`.
+    pub id: String,
+    /// `works.format`.
+    pub format: String,
+    /// `works.render_pipeline`.
+    pub pipeline: crate::formats::RenderPipeline,
+    /// `works.fs_path` as stored.
+    pub fs_path: PathBuf,
+    /// `works.page_count`.
+    pub page_count: u32,
+    /// `works.chapter_count`.
+    pub chapter_count: u32,
+    /// `works.cover_id`.
+    pub cover_id: Option<String>,
+}
+
+/// Loads one work and enforces per-account library scoping.
+///
+/// # Errors
+///
+/// `404 not_found` when the work does not exist, `403 forbidden` when the
+/// account cannot read its library (threat T5) and `500` on a database failure.
+pub(crate) async fn load_work(
+    state: &AppState,
+    account: &Account,
+    work_id: &str,
+) -> Result<WorkAccess, ApiError> {
+    let row = sqlx::query(
+        "SELECT id, library_id, format, render_pipeline, fs_path, page_count, chapter_count, \
+         cover_id, content_hash FROM works WHERE id = ?1",
+    )
+    .bind(work_id)
+    .fetch_optional(&state.databases.library_read)
+    .await
+    .map_err(|error| ApiError::database("load work", error))?
+    .ok_or(ApiError::NotFound)?;
+    let library_id: String = decode(&row, "library_id")?;
+    if !super::can_read_library(&state.databases, account, &library_id).await? {
+        return Err(ApiError::Forbidden);
+    }
+    let render_pipeline: String = decode(&row, "render_pipeline")?;
+    Ok(WorkAccess {
+        id: decode(&row, "id")?,
+        format: decode(&row, "format")?,
+        pipeline: parse_pipeline(&render_pipeline)?,
+        fs_path: PathBuf::from(decode::<String>(&row, "fs_path")?),
+        page_count: u32::try_from(decode::<i64>(&row, "page_count")?).unwrap_or(u32::MAX),
+        chapter_count: u32::try_from(decode::<i64>(&row, "chapter_count")?).unwrap_or(u32::MAX),
+        cover_id: decode_opt(&row, "cover_id")?,
+    })
+}
+
+/// Verifies every `work_id` exists and belongs to a library the account may
+/// read (bookmarks/collections writes).
+pub(crate) async fn ensure_works_readable(
+    state: &AppState,
+    account: &Account,
+    work_ids: &[String],
+) -> Result<(), ApiError> {
+    for chunk in work_ids.chunks(IN_BATCH) {
+        let mut sql = String::from("SELECT id, library_id FROM works WHERE id IN (");
+        push_placeholders(&mut sql, chunk.len());
+        sql.push(')');
+        let mut query = sqlx::query(AssertSqlSafe(sql));
+        for id in chunk {
+            query = query.bind(id);
+        }
+        let rows = query
+            .fetch_all(&state.databases.library_read)
+            .await
+            .map_err(|error| ApiError::database("verify works for account", error))?;
+        let mut found = HashSet::with_capacity(rows.len());
+        for row in &rows {
+            let id: String = decode(row, "id")?;
+            let library_id: String = decode(row, "library_id")?;
+            if !super::can_read_library(&state.databases, account, &library_id).await? {
+                return Err(ApiError::Forbidden);
+            }
+            found.insert(id);
+        }
+        if chunk.iter().any(|id| !found.contains(id)) {
+            return Err(ApiError::NotFound);
+        }
+    }
+    Ok(())
+}
+
+/// Appends `?,?,…` for `count` placeholders.
+pub(crate) fn push_placeholders(sql: &mut String, count: usize) {
+    for index in 0..count {
+        if index > 0 {
+            sql.push(',');
+        }
+        sql.push('?');
+    }
+}
+
+// ---------------------------------------------------------------------------
+// GET /api/v1/libraries
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Serialize)]
+struct LibrariesResponse {
+    libraries: Vec<LibraryView>,
+}
+
+#[derive(Debug, Serialize)]
+struct LibraryView {
+    id: String,
+    name: String,
+    media_type: String,
+    work_count: i64,
+    last_scan_at: Option<i64>,
+    last_scan_ms: Option<i64>,
+}
+
+/// `GET /api/v1/libraries`: permitted library roots for the current account.
+async fn list_libraries(
+    State(state): State<AppState>,
+    Authenticated(session): Authenticated,
+) -> Result<Json<LibrariesResponse>, ApiError> {
+    let account = &session.account;
+    let rows: Vec<SqliteRow> = if account.role.is_admin() {
+        sqlx::query(
+            "SELECT lr.id, lr.name, lr.media_type, lr.last_scan_at, lr.last_scan_ms, \
+             (SELECT COUNT(*) FROM works w WHERE w.library_id = lr.id) AS work_count \
+             FROM library_roots lr WHERE lr.enabled = 1 \
+             ORDER BY lr.name COLLATE NOCASE, lr.id",
+        )
+        .fetch_all(&state.databases.library_read)
+        .await
+        .map_err(|error| ApiError::database("list libraries for admin", error))?
+    } else {
+        sqlx::query(
+            "SELECT lr.id, lr.name, lr.media_type, lr.last_scan_at, lr.last_scan_ms, \
+             (SELECT COUNT(*) FROM works w WHERE w.library_id = lr.id) AS work_count \
+             FROM library_roots lr \
+             JOIN account_library_access a ON a.library_id = lr.id \
+             WHERE a.account_id = ?1 AND a.can_read = 1 AND lr.enabled = 1 \
+             ORDER BY lr.name COLLATE NOCASE, lr.id",
+        )
+        .bind(&account.id)
+        .fetch_all(&state.databases.library_read)
+        .await
+        .map_err(|error| ApiError::database("list libraries for account", error))?
+    };
+    let mut libraries = Vec::with_capacity(rows.len());
+    for row in rows {
+        libraries.push(LibraryView {
+            id: decode(&row, "id")?,
+            name: decode(&row, "name")?,
+            media_type: decode(&row, "media_type")?,
+            work_count: decode(&row, "work_count")?,
+            last_scan_at: decode_opt(&row, "last_scan_at")?,
+            last_scan_ms: decode_opt(&row, "last_scan_ms")?,
+        });
+    }
+    Ok(Json(LibrariesResponse { libraries }))
+}
+
+// ---------------------------------------------------------------------------
+// GET /api/v1/works
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Default, Deserialize)]
+struct WorksQuery {
+    library_id: Option<String>,
+    media_type: Option<String>,
+    tag: Option<String>,
+    status: Option<String>,
+    sort: Option<String>,
+    cursor: Option<String>,
+    limit: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+struct WorksResponse {
+    items: Vec<WorkSummary>,
+    next_cursor: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct WorkSummary {
+    id: String,
+    library_id: String,
+    series_id: Option<String>,
+    series_title: Option<String>,
+    series_order: Option<f64>,
+    media_type: String,
+    format: String,
+    render_pipeline: String,
+    title: String,
+    author: Option<String>,
+    summary: Option<String>,
+    language: Option<String>,
+    page_count: i64,
+    chapter_count: i64,
+    cover_id: Option<String>,
+    cover_url: Option<String>,
+    added_at: i64,
+    updated_at: i64,
+    tags: Vec<String>,
+    progress: Option<ProgressView>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct ProgressView {
+    pub chapter_idx: i64,
+    pub page_idx: i64,
+    pub block_idx: i64,
+    pub char_offset: i64,
+    pub pct: f64,
+    pub completed: bool,
+    pub updated_at: i64,
+}
+
+const LIST_SELECT: &str = "SELECT w.id, w.library_id, w.series_id, w.series_order, \
+     w.media_type, w.format, w.render_pipeline, w.title, w.sort_title, w.author, w.summary, \
+     w.language, w.page_count, w.chapter_count, w.cover_id, w.added_at, w.updated_at, \
+     s.title AS series_title, p.chapter_idx AS p_chapter_idx, p.page_idx AS p_page_idx, \
+     p.block_idx AS p_block_idx, p.char_offset AS p_char_offset, p.pct AS p_pct, \
+     p.completed AS p_completed, p.updated_at AS p_updated_at \
+     FROM works w \
+     LEFT JOIN series s ON s.id = w.series_id \
+     LEFT JOIN reading_progress p ON p.work_id = w.id AND p.account_id = ?";
+
+/// `GET /api/v1/works`: keyset-paginated, filtered catalog list.
+async fn list_works(
+    State(state): State<AppState>,
+    Authenticated(session): Authenticated,
+    Query(query): Query<WorksQuery>,
+) -> Result<Json<WorksResponse>, ApiError> {
+    let account = &session.account;
+    let sort = Sort::parse(query.sort.as_deref())?;
+    let limit = page_limit(query.limit);
+    let cursor = match query.cursor.as_deref().filter(|raw| !raw.is_empty()) {
+        Some(raw) => Some(decode_cursor(raw, sort, key_arity(sort))?),
+        None => None,
+    };
+    if let Some(library_id) = query.library_id.as_deref()
+        && !is_library_readable(&state, account, library_id).await?
+    {
+        return Err(ApiError::Forbidden);
+    }
+    let media_type = validate_choice(
+        query.media_type.as_deref(),
+        &["manga", "novel", "book"],
+        "media_type",
+    )?;
+    let status = validate_choice(
+        query.status.as_deref(),
+        &["unread", "reading", "completed"],
+        "status",
+    )?;
+    let allowed = readable_library_ids(&state, account).await?;
+    if allowed.is_empty() {
+        return Ok(Json(WorksResponse {
+            items: Vec::new(),
+            next_cursor: None,
+        }));
+    }
+
+    let mut sql = String::from(LIST_SELECT);
+    sql.push_str(" WHERE w.library_id IN (");
+    push_placeholders(&mut sql, allowed.len());
+    sql.push(')');
+    let mut binds: Vec<Bind> = Vec::new();
+    if let Some(library_id) = query.library_id {
+        sql.push_str(" AND w.library_id = ?");
+        binds.push(Bind::Text(library_id));
+    }
+    if let Some(media_type) = media_type {
+        sql.push_str(" AND w.media_type = ?");
+        binds.push(Bind::Text(media_type));
+    }
+    if let Some(tag) = query
+        .tag
+        .as_deref()
+        .map(str::trim)
+        .filter(|tag| !tag.is_empty())
+    {
+        sql.push_str(
+            " AND EXISTS (SELECT 1 FROM work_tags wt JOIN tags t ON t.id = wt.tag_id \
+             WHERE wt.work_id = w.id AND t.name = ? COLLATE NOCASE)",
+        );
+        binds.push(Bind::Text(tag.to_owned()));
+    }
+    match status.as_deref() {
+        Some("unread") => sql.push_str(" AND p.work_id IS NULL"),
+        Some("reading") => sql.push_str(" AND p.work_id IS NOT NULL AND p.completed = 0"),
+        Some("completed") => sql.push_str(" AND p.completed = 1"),
+        Some(_) => return Err(ApiError::BadRequest("invalid status")),
+        None => {}
+    }
+    let (keyset_sql, keyset_binds) = keyset_clause(sort, cursor.as_ref());
+    sql.push_str(&keyset_sql);
+    sql.push(' ');
+    sql.push_str(sort.order_by());
+    sql.push_str(" LIMIT ?");
+
+    let mut statement = sqlx::query(AssertSqlSafe(sql)).bind(&account.id);
+    for library_id in &allowed {
+        statement = statement.bind(library_id);
+    }
+    statement = apply_binds(statement, binds);
+    statement = apply_binds(statement, keyset_binds);
+    let rows = statement
+        .bind(limit + 1)
+        .fetch_all(&state.databases.library_read)
+        .await
+        .map_err(|error| ApiError::database("list works", error))?;
+
+    let mut page = rows;
+    let has_more = page.len() as i64 > limit;
+    if has_more {
+        page.truncate(limit as usize);
+    }
+    let next_cursor = if has_more {
+        page.last().map(|row| list_cursor(sort, row)).transpose()?
+    } else {
+        None
+    };
+    let items = build_summaries(&state, page).await?;
+    Ok(Json(WorksResponse { items, next_cursor }))
+}
+
+/// Builds the next-page cursor from the last row of a page.
+fn list_cursor(sort: Sort, row: &SqliteRow) -> Result<String, ApiError> {
+    let id: String = decode(row, "id")?;
+    let cursor = match sort {
+        Sort::Title => {
+            let key: String = decode(row, "sort_title")?;
+            keyset::Cursor::new(sort, vec![Value::String(key)], id)
+        }
+        Sort::Added => {
+            keyset::Cursor::new(sort, vec![Value::from(decode::<i64>(row, "added_at")?)], id)
+        }
+        Sort::Updated => keyset::Cursor::new(
+            sort,
+            vec![Value::from(decode::<i64>(row, "updated_at")?)],
+            id,
+        ),
+        Sort::Series => {
+            let title: Option<String> = decode_opt(row, "series_title")?;
+            let order: Option<f64> = decode_opt(row, "series_order")?;
+            keyset::Cursor::new(
+                sort,
+                vec![
+                    Value::String(title.unwrap_or_default()),
+                    Value::from(order.unwrap_or(1e18)),
+                ],
+                id,
+            )
+        }
+    };
+    Ok(encode_cursor(&cursor))
+}
+
+/// Maps list rows to summaries and batch-loads their tag names.
+async fn build_summaries(
+    state: &AppState,
+    rows: Vec<SqliteRow>,
+) -> Result<Vec<WorkSummary>, ApiError> {
+    let mut items = Vec::with_capacity(rows.len());
+    let mut ids = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let id: String = decode(row, "id")?;
+        ids.push(id.clone());
+        let progress = progress_from_list_row(row)?;
+        items.push(WorkSummary {
+            cover_url: cover_url(&id, decode_opt::<String>(row, "cover_id")?.as_deref()),
+            id,
+            library_id: decode(row, "library_id")?,
+            series_id: decode_opt(row, "series_id")?,
+            series_title: decode_opt(row, "series_title")?,
+            series_order: decode_opt(row, "series_order")?,
+            media_type: decode(row, "media_type")?,
+            format: decode(row, "format")?,
+            render_pipeline: decode(row, "render_pipeline")?,
+            title: decode(row, "title")?,
+            author: decode_opt(row, "author")?,
+            summary: decode_opt(row, "summary")?,
+            language: decode_opt(row, "language")?,
+            page_count: decode(row, "page_count")?,
+            chapter_count: decode(row, "chapter_count")?,
+            cover_id: decode_opt(row, "cover_id")?,
+            added_at: decode(row, "added_at")?,
+            updated_at: decode(row, "updated_at")?,
+            tags: Vec::new(),
+            progress,
+        });
+    }
+    let mut tags = load_tags(state, &ids).await?;
+    for item in &mut items {
+        if let Some(names) = tags.remove(&item.id) {
+            item.tags = names;
+        }
+    }
+    Ok(items)
+}
+
+fn progress_from_list_row(row: &SqliteRow) -> Result<Option<ProgressView>, ApiError> {
+    let Some(pct) = decode_opt::<f64>(row, "p_pct")? else {
+        return Ok(None);
+    };
+    Ok(Some(ProgressView {
+        chapter_idx: decode_opt(row, "p_chapter_idx")?.unwrap_or(1),
+        page_idx: decode_opt(row, "p_page_idx")?.unwrap_or(0),
+        block_idx: decode_opt(row, "p_block_idx")?.unwrap_or(0),
+        char_offset: decode_opt(row, "p_char_offset")?.unwrap_or(0),
+        pct,
+        completed: decode_opt::<i64>(row, "p_completed")?.unwrap_or(0) != 0,
+        updated_at: decode_opt(row, "p_updated_at")?.unwrap_or(0),
+    }))
+}
+
+/// Batch-loads tag names per work id.
+pub(super) async fn load_tags(
+    state: &AppState,
+    ids: &[String],
+) -> Result<HashMap<String, Vec<String>>, ApiError> {
+    let mut tags: HashMap<String, Vec<String>> = HashMap::new();
+    for chunk in ids.chunks(IN_BATCH) {
+        let mut sql = String::from(
+            "SELECT wt.work_id, t.name FROM work_tags wt JOIN tags t ON t.id = wt.tag_id \
+             WHERE wt.work_id IN (",
+        );
+        push_placeholders(&mut sql, chunk.len());
+        sql.push_str(") ORDER BY wt.work_id, t.name COLLATE NOCASE");
+        let mut query = sqlx::query(AssertSqlSafe(sql));
+        for id in chunk {
+            query = query.bind(id);
+        }
+        let rows = query
+            .fetch_all(&state.databases.library_read)
+            .await
+            .map_err(|error| ApiError::database("load work tags", error))?;
+        for row in rows {
+            let work_id: String = decode(&row, "work_id")?;
+            let name: String = decode(&row, "name")?;
+            tags.entry(work_id).or_default().push(name);
+        }
+    }
+    Ok(tags)
+}
+
+/// `?cover=` URL for a work's cover, when it has one.
+pub(crate) fn cover_url(work_id: &str, cover_id: Option<&str>) -> Option<String> {
+    cover_id?;
+    Some(format!("/api/v1/works/{work_id}/cover?size=thumb"))
+}
+
+/// Validates an optional enum-like query value.
+fn validate_choice(
+    raw: Option<&str>,
+    allowed: &[&'static str],
+    field: &'static str,
+) -> Result<Option<String>, ApiError> {
+    let Some(raw) = raw.map(str::trim).filter(|raw| !raw.is_empty()) else {
+        return Ok(None);
+    };
+    if allowed.contains(&raw) {
+        Ok(Some(raw.to_owned()))
+    } else {
+        tracing::debug!(field, "invalid filter value");
+        Err(ApiError::BadRequest("invalid filter value"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filter_validation_rejects_unknown_spellings() {
+        assert_eq!(
+            validate_choice(Some("manga"), &["manga", "novel", "book"], "media_type")
+                .expect("valid"),
+            Some("manga".to_owned())
+        );
+        assert!(validate_choice(Some("comic"), &["manga"], "media_type").is_err());
+        assert_eq!(
+            validate_choice(None, &["manga"], "media_type").expect("absent"),
+            None
+        );
+        assert_eq!(
+            validate_choice(Some("  "), &["manga"], "media_type").expect("blank"),
+            None
+        );
+    }
+
+    #[test]
+    fn cover_urls_require_a_cover() {
+        assert_eq!(cover_url("w1", None), None);
+        assert_eq!(
+            cover_url("w1", Some("hash")),
+            Some("/api/v1/works/w1/cover?size=thumb".to_owned())
+        );
+    }
+
+    #[test]
+    fn placeholders_grow_with_batch() {
+        let mut sql = String::new();
+        push_placeholders(&mut sql, 3);
+        assert_eq!(sql, "?,?,?");
+        let mut empty = String::new();
+        push_placeholders(&mut empty, 0);
+        assert!(empty.is_empty());
+    }
+
+    #[test]
+    fn default_limit_matches_blueprint() {
+        assert_eq!(keyset::DEFAULT_LIMIT, 50);
+    }
+}

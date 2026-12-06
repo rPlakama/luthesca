@@ -1,0 +1,325 @@
+//! Keyset (cursor) pagination for `GET /api/v1/works`.
+//!
+//! The catalog is ordered by a stable `(sort key, id)` pair and the next page
+//! is fetched with a strict `WHERE (key, id) > (?, ?)` comparison — never
+//! `OFFSET` — so page `N` costs the same as page 1 on a 100k-work library
+//! (InitialIMPL.md §A.1.3 "Keyset Pagination"). Cursors are opaque
+//! base64url-encoded JSON carrying the sort kind, the last row's sort key(s)
+//! and its id; a cursor minted for a different `sort` is rejected (400) instead
+//! of silently returning a mixed-up page.
+
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use serde_json::Value;
+
+use super::ApiError;
+
+/// Maximum rows per page (also the batch size the search rebuild uses).
+pub(crate) const PAGE_LIMIT: i64 = 500;
+
+/// Default page size when `?limit=` is absent.
+pub(crate) const DEFAULT_LIMIT: i64 = 50;
+
+/// The `?sort=` orderings of the catalog list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Sort {
+    /// `works.sort_title`, then id (default; the library grid order).
+    Title,
+    /// `works.added_at DESC`, then id.
+    Added,
+    /// `works.updated_at DESC`, then id.
+    Updated,
+    /// series title, series order, then id.
+    Series,
+}
+
+impl Sort {
+    /// Parses `?sort=`, defaulting to [`Sort::Title`].
+    pub(crate) fn parse(raw: Option<&str>) -> Result<Self, ApiError> {
+        match raw.map(str::trim).filter(|raw| !raw.is_empty()) {
+            None => Ok(Self::Title),
+            Some("title") => Ok(Self::Title),
+            Some("added") => Ok(Self::Added),
+            Some("updated") => Ok(Self::Updated),
+            Some("series") => Ok(Self::Series),
+            Some(_) => Err(ApiError::BadRequest(
+                "sort must be one of: title, added, updated, series",
+            )),
+        }
+    }
+
+    /// Wire spelling.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Title => "title",
+            Self::Added => "added",
+            Self::Updated => "updated",
+            Self::Series => "series",
+        }
+    }
+
+    /// The `ORDER BY` clause (always ends with a unique tie-break).
+    pub(crate) fn order_by(self) -> &'static str {
+        match self {
+            Self::Title => "ORDER BY w.sort_title ASC, w.id ASC",
+            Self::Added => "ORDER BY w.added_at DESC, w.id DESC",
+            Self::Updated => "ORDER BY w.updated_at DESC, w.id DESC",
+            Self::Series => {
+                "ORDER BY COALESCE(s.title, '') ASC, \
+                 COALESCE(w.series_order, 1e18) ASC, w.id ASC"
+            }
+        }
+    }
+}
+
+/// One bound SQL value used by the keyset predicate.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Bind {
+    /// Text sort key.
+    Text(String),
+    /// Integer sort key.
+    Int(i64),
+    /// Floating-point series position.
+    Float(f64),
+}
+
+/// The position of the last row of a page.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Cursor {
+    /// Sort the cursor belongs to.
+    pub(crate) sort: Sort,
+    /// The last row's sort key values (1 for title/added/updated, 2 for series).
+    pub(crate) key: Vec<Value>,
+    /// The last row's `works.id`.
+    pub(crate) id: String,
+}
+
+impl Cursor {
+    /// Builds a cursor from the last row's sort key and id.
+    pub(crate) fn new(sort: Sort, key: Vec<Value>, id: impl Into<String>) -> Self {
+        Self {
+            sort,
+            key,
+            id: id.into(),
+        }
+    }
+}
+
+/// Encodes a cursor as opaque base64url (no padding).
+pub(crate) fn encode_cursor(cursor: &Cursor) -> String {
+    let value = serde_json::json!({
+        "s": cursor.sort.as_str(),
+        "k": cursor.key,
+        "i": cursor.id,
+    });
+    URL_SAFE_NO_PAD.encode(value.to_string().as_bytes())
+}
+
+/// Decodes and validates a cursor for the requested sort and key arity.
+///
+/// # Errors
+///
+/// Returns [`ApiError::BadRequest`] for malformed, foreign-sort or wrong-shape
+/// cursors; the message never echoes the cursor value.
+pub(crate) fn decode_cursor(
+    raw: &str,
+    expected_sort: Sort,
+    expected_keys: usize,
+) -> Result<Cursor, ApiError> {
+    if raw.len() > 2048 {
+        return Err(ApiError::BadRequest("invalid cursor"));
+    }
+    let bytes = URL_SAFE_NO_PAD
+        .decode(raw.trim())
+        .map_err(|_| ApiError::BadRequest("invalid cursor"))?;
+    let value: Value =
+        serde_json::from_slice(&bytes).map_err(|_| ApiError::BadRequest("invalid cursor"))?;
+    let sort = value
+        .get("s")
+        .and_then(Value::as_str)
+        .ok_or(ApiError::BadRequest("invalid cursor"))?;
+    if sort != expected_sort.as_str() {
+        return Err(ApiError::BadRequest(
+            "cursor does not match the requested sort",
+        ));
+    }
+    let key = value
+        .get("k")
+        .and_then(Value::as_array)
+        .ok_or(ApiError::BadRequest("invalid cursor"))?
+        .clone();
+    if key.len() != expected_keys {
+        return Err(ApiError::BadRequest("invalid cursor"));
+    }
+    let id = value
+        .get("i")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .ok_or(ApiError::BadRequest("invalid cursor"))?;
+    Ok(Cursor {
+        sort: expected_sort,
+        key,
+        id: id.to_owned(),
+    })
+}
+
+/// Number of sort-key columns each ordering uses.
+pub(crate) fn key_arity(sort: Sort) -> usize {
+    match sort {
+        Sort::Title | Sort::Added | Sort::Updated => 1,
+        Sort::Series => 2,
+    }
+}
+
+/// Renders the keyset predicate (always "strictly after `cursor`") and its
+/// binds, in SQL placeholder order.
+pub(crate) fn keyset_clause(sort: Sort, cursor: Option<&Cursor>) -> (String, Vec<Bind>) {
+    let Some(cursor) = cursor else {
+        return (String::new(), Vec::new());
+    };
+    match sort {
+        Sort::Title => {
+            let (Some(Value::String(key)), Some(id)) = (cursor.key.first(), Some(&cursor.id))
+            else {
+                return (String::new(), Vec::new());
+            };
+            (
+                " AND (w.sort_title > ? OR (w.sort_title = ? AND w.id > ?))".to_owned(),
+                vec![
+                    Bind::Text(key.clone()),
+                    Bind::Text(key.clone()),
+                    Bind::Text(id.clone()),
+                ],
+            )
+        }
+        Sort::Added | Sort::Updated => {
+            let (Some(literal), Some(id)) = (cursor.key.first(), Some(&cursor.id)) else {
+                return (String::new(), Vec::new());
+            };
+            let Some(timestamp) = literal.as_i64() else {
+                return (String::new(), Vec::new());
+            };
+            let column = if sort == Sort::Added {
+                "w.added_at"
+            } else {
+                "w.updated_at"
+            };
+            (
+                format!(" AND ({column} < ? OR ({column} = ? AND w.id < ?))"),
+                vec![
+                    Bind::Int(timestamp),
+                    Bind::Int(timestamp),
+                    Bind::Text(id.clone()),
+                ],
+            )
+        }
+        Sort::Series => {
+            let (Some(Value::String(title)), Some(position), Some(id)) =
+                (cursor.key.first(), cursor.key.get(1), Some(&cursor.id))
+            else {
+                return (String::new(), Vec::new());
+            };
+            let Some(position) = position.as_f64() else {
+                return (String::new(), Vec::new());
+            };
+            (
+                " AND (COALESCE(s.title, '') > ? \
+                 OR (COALESCE(s.title, '') = ? \
+                     AND (COALESCE(w.series_order, 1e18) > ? \
+                          OR (COALESCE(w.series_order, 1e18) = ? AND w.id > ?))))"
+                    .to_owned(),
+                vec![
+                    Bind::Text(title.clone()),
+                    Bind::Text(title.clone()),
+                    Bind::Float(position),
+                    Bind::Float(position),
+                    Bind::Text(id.clone()),
+                ],
+            )
+        }
+    }
+}
+
+/// Applies bind values to a query, preserving placeholder order.
+pub(crate) fn apply_binds<'q>(
+    mut query: sqlx::query::Query<'q, sqlx::Sqlite, sqlx::sqlite::SqliteArguments>,
+    binds: impl IntoIterator<Item = Bind>,
+) -> sqlx::query::Query<'q, sqlx::Sqlite, sqlx::sqlite::SqliteArguments> {
+    for value in binds {
+        query = match value {
+            Bind::Text(text) => query.bind(text),
+            Bind::Int(number) => query.bind(number),
+            Bind::Float(number) => query.bind(number),
+        };
+    }
+    query
+}
+
+/// Normalizes `?limit=` to `1..=PAGE_LIMIT`.
+pub(crate) fn page_limit(raw: Option<i64>) -> i64 {
+    raw.unwrap_or(DEFAULT_LIMIT).clamp(1, PAGE_LIMIT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cursor_round_trip_and_validation() {
+        let cursor = Cursor::new(Sort::Title, vec![Value::String("frieren".into())], "work-2");
+        let encoded = encode_cursor(&cursor);
+        let decoded = decode_cursor(&encoded, Sort::Title, 1).expect("cursor decodes");
+        assert_eq!(decoded.id, "work-2");
+        assert_eq!(decoded.sort, Sort::Title);
+        assert_eq!(decoded.key, cursor.key);
+
+        assert!(
+            decode_cursor(&encoded, Sort::Added, 1).is_err(),
+            "sort mismatch"
+        );
+        assert!(
+            decode_cursor(&encoded, Sort::Series, 2).is_err(),
+            "arity mismatch"
+        );
+        assert!(decode_cursor("not base64!!", Sort::Title, 1).is_err());
+        assert!(decode_cursor(&"A".repeat(4096), Sort::Title, 1).is_err());
+    }
+
+    #[test]
+    fn keyset_clauses_strictly_advance() {
+        let title = Cursor::new(Sort::Title, vec![Value::String("b".into())], "w2");
+        let (clause, binds) = keyset_clause(Sort::Title, Some(&title));
+        assert!(clause.contains("w.sort_title > ?"));
+        assert_eq!(binds.len(), 3);
+
+        let added = Cursor::new(Sort::Added, vec![Value::from(10_i64)], "w2");
+        let (clause, binds) = keyset_clause(Sort::Added, Some(&added));
+        assert!(clause.contains("w.added_at < ?"));
+        assert_eq!(binds.len(), 3);
+
+        let series = Cursor::new(
+            Sort::Series,
+            vec![Value::String("frieren".into()), Value::from(2.0_f64)],
+            "w2",
+        );
+        let (clause, binds) = keyset_clause(Sort::Series, Some(&series));
+        assert!(clause.contains("COALESCE(w.series_order, 1e18) > ?"));
+        assert_eq!(binds.len(), 5);
+
+        assert_eq!(
+            keyset_clause(Sort::Title, None),
+            (String::new(), Vec::new())
+        );
+    }
+
+    #[test]
+    fn limits_and_sorts_are_normalized() {
+        assert_eq!(page_limit(None), DEFAULT_LIMIT);
+        assert_eq!(page_limit(Some(0)), 1);
+        assert_eq!(page_limit(Some(-5)), 1);
+        assert_eq!(page_limit(Some(501)), PAGE_LIMIT);
+        assert_eq!(Sort::parse(None).expect("default"), Sort::Title);
+        assert_eq!(Sort::parse(Some("series")).expect("series"), Sort::Series);
+        assert!(Sort::parse(Some("author")).is_err());
+    }
+}
