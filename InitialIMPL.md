@@ -1058,7 +1058,7 @@ lustheca/
 > 2. **Review (`[ ] Review`):** Run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, all task verification gates, and audit against `InitialIMPL.md` (zero `unwrap`, `SAFETY:` on every `unsafe`, zero secret leaks, strict scope hygiene).
 > 3. **Commit (`[ ] Commit`):** Mark `[x]` on all three checkboxes for the task in `InitialIMPL.md` and create a single atomic Git commit with the task's commit subject.
 
-#### Progress Overview (`17 / 21` Tasks Completed)
+#### Progress Overview (`18 / 21` Tasks Completed)
 | Segment | Title | Tasks | Completed |
 | :--- | :--- | :--- | :--- |
 | **M0** | Foundation, Nix & Linux Core | `T0.1` – `T0.3` (3) | `3 / 3` |
@@ -1066,7 +1066,7 @@ lustheca/
 | **M2** | OpenSSL Security, Multi-Account Auth & Middleware | `T2.1` – `T2.2` (2) | `2 / 2` |
 | **M3** | `fd` Scanner, Format Adapters, Covers, Colors & Hybrid Search | `T3.1` – `T3.6` (6) | `6 / 6` |
 | **M4** | WASM Core & Material 3 Expressive Web Shell (Desktop + Mobile) | `T4.1` – `T4.3` (3) | `2 / 3` |
-| **M5** | High-Speed WASM Readers & Client Text-Only Cache | `T5.1` – `T5.3` (3) | `2 / 3` |
+| **M5** | High-Speed WASM Readers & Client Text-Only Cache | `T5.1` – `T5.3` (3) | `3 / 3` |
 | **M6** | NixOS Hardening, End-to-End Gates & Release Polish | `T6.1` – `T6.2` (2) | `0 / 2` |
 
 ---
@@ -1202,7 +1202,7 @@ lustheca/
 - **Commit Subject:** `feat(reader): add WASM ImageBitmap fixed-page manga and PDF reader`
 
 ##### `T5.3` — WASM Reflowable Novel & Book Reader with Stable Anchors
-- **Status:** `[ ] Impl`  `[ ] Review`  `[ ] Commit`
+- **Status:** `[x] Impl`  `[x] Review`  `[x] Commit`
 - **Scope & Files:** `crates/luthesca-wasm/src/novel.rs`, `web/js/reader_novel.js`, `web/css/reader.css`. Implements deterministic `(chapter_idx, block_idx, char_offset)` block tokenizer (`ao3instance` parity), Continuous Scroll & Column Paginated modes, in-chapter `/` search (`[i/N]`), Reading Presets (Warm Paper, Sepia, Soft Sage, Deep Slate, OLED Black) & font/measure controls, `text_cache.js` hook, and debounced progress + `pagehide` `sendBeacon`.
 - **Review Gate:** `cargo test -p luthesca-wasm` anchor round-trip tests, in-chapter `/` search tests, and headless browser test verifying exact scroll/block restore across tab close & reopen.
 - **Commit Subject:** `feat(reader): add WASM reflowable novel and book reader with stable anchors`
