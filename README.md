@@ -2,7 +2,7 @@
 
 Luthesca is a selfhosted Library, it's designed for multi-account access, to be light and a reliable reader. It contains many technologies already used by other Projects (Musika and ao3instance). (Mangas, Novels and Books)
 
-**Status:** Initial implementation complete — all 21 tracker tasks (M0–M6) are implemented and committed (one task = one commit), and the release gates are green. See [`InitialIMPL.md`](InitialIMPL.md) for the tracker and [`docs/operator.md`](docs/operator.md) for running, configuring, backing up and troubleshooting an instance.
+**Status:** Initial implementation complete — all 21 tracker tasks (M0–M6) are implemented and committed (one task = one commit), the release gates are green, and the Material 3 UI has been deep-audited against the official Material You 3 / M3 Expressive guidance (see [`docs/ui-audit/report.md`](docs/ui-audit/report.md)). See [`InitialIMPL.md`](InitialIMPL.md) for the tracker and [`docs/operator.md`](docs/operator.md) for running, configuring, backing up and troubleshooting an instance.
 
 The project is Linux-only and Nix-first: the flake pins the Rust toolchain, the WASM pipeline (`wasm32-unknown-unknown` + wasm-bindgen + `wasm-opt`), `fd`, OpenSSL, SQLite and the book/archive format libraries. The server is a single self-contained executable with the HTML/CSS/ES-module/WebAssembly UI embedded.
 
@@ -147,6 +147,27 @@ Musika follows a material you like design, having soothing colors and rounded me
 ### (Future) C.1 External Connections
 
 Luthesca is designed to be able to receive contents from other places; initially, ao3instance (where it didn't have impl yet, just keep it for the future).
+
+## Material 3 UI conformance audit
+
+The UI was deep-audited against the official **Material You 3 / Material 3
+Expressive** guidance: 113 cited checklist items sourced from 180 official
+Google pages, five independent audits (color/tokens, typography/shape/elevation,
+components, adaptive layout, motion/accessibility), and **real niri Wayland
+window screenshots** captured with the demo harness. The report, findings,
+source checklist and before/after screenshot matrices live in
+[`docs/ui-audit/`](docs/ui-audit/report.md):
+
+- [`docs/ui-audit/report.md`](docs/ui-audit/report.md) — summary, fixed
+  defects, verification and the needs-decision register.
+- [`docs/ui-audit/m3-checklist.md`](docs/ui-audit/m3-checklist.md) — the
+  authoritative audit checklist with source URLs per item.
+- [`docs/ui-audit/findings-*.md`](docs/ui-audit/) — the five audit reports.
+- [`docs/ui-audit/screenshots/`](docs/ui-audit/screenshots/) — post-fix niri
+  capture matrix; [`screenshots-before/`](docs/ui-audit/screenshots-before/)
+  holds the pre-fix set for comparison.
+- [`scripts/ui-audit/`](scripts/ui-audit/) — reproducible demo deployment +
+  niri screenshot harness (`demo.sh`, `capture.sh`).
 
 ## Documentation
 

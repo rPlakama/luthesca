@@ -1,0 +1,1262 @@
+[
+ {
+  "url": "https://m3.material.io/static/angular/main.d44ee95e48da4bf9.js",
+  "title": "m3.material.io Angular bundle (embedded public route table for content JSON)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "direct HTTP fetch (static page/file)"
+ },
+ {
+  "url": "https://m3.material.io/_dsm/content/m3/2026-12-01_23-50-07/e31df68a-59d4-41dc-8743-8c48b476d4f8.json",
+  "title": "m3.material.io public page-content JSON (official SPA content source; Buttons example)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "official content JSON used by m3.material.io SPA"
+ },
+ {
+  "url": "https://m3.material.io/_dsm/data/dsdb-m3/2026-12-01_23-50-07",
+  "title": "m3.material.io internal data endpoint (probe; unreachable)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 404,
+  "method": "direct HTTP fetch (static page/file)"
+ },
+ {
+  "url": "https://m3.material.io/styles/color/system/overview",
+  "title": "Color system — Overview (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/styles/color/system/how-the-system-works",
+  "title": "Color system — How the System Works (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/styles/color/roles",
+  "title": "Color roles (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/styles/color/choosing-a-scheme",
+  "title": "Choosing a scheme (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/styles/color/dynamic/choosing-a-source",
+  "title": "Dynamic — Choosing a Source (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/styles/color/static/baseline",
+  "title": "Static — Baseline (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "direct HTTP fetch (static page/file)"
+ },
+ {
+  "url": "https://m3.material.io/styles/color/advanced/overview",
+  "title": "Advanced customizations — Overview (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/foundations/designing/color-contrast",
+  "title": "Designing — Color Contrast (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://github.com/material-components/material-web/blob/main/tokens/versions/v0_192/_md-sys-color.scss",
+  "title": "Material Web token file _md-sys-color.scss (v0.192 baseline M3)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "direct HTTP fetch (static page/file)"
+ },
+ {
+  "url": "https://github.com/material-components/material-web/blob/main/tokens/versions/v0_192/_md-ref-palette.scss",
+  "title": "Material Web token file _md-ref-palette.scss (v0.192 baseline M3)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "direct HTTP fetch (static page/file)"
+ },
+ {
+  "url": "https://m3.material.io/styles/elevation/tokens",
+  "title": "Elevation — Tokens (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://github.com/material-foundation/material-color-utilities",
+  "title": "Material Color Utilities (official HCT/dynamic-color library) — material-foundation",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "direct HTTP fetch (static page/file)"
+ },
+ {
+  "url": "https://m3.material.io/components/lists/accessibility",
+  "title": "Lists — Accessibility (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/components/segmented-buttons/accessibility",
+  "title": "Segmented buttons — Accessibility (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/foundations/design-tokens/overview",
+  "title": "Design tokens — Overview (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/blog/building-with-m3-expressive",
+  "title": "Start building with Material 3 Expressive (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/foundations/interaction/states/state-layers",
+  "title": "States — State Layers (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/styles/typography/overview",
+  "title": "Typography — Overview (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/styles/typography/fonts",
+  "title": "Typography — Fonts (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/styles/typography/type-scale-tokens",
+  "title": "Typography — Type Scale Tokens (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/styles/typography/applying-type",
+  "title": "Typography — Applying Type (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/styles/typography/editorial-treatments",
+  "title": "Typography — Editorial Treatments (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://github.com/material-components/material-web/blob/main/tokens/versions/v0_192/_md-sys-typescale.scss",
+  "title": "Material Web token file _md-sys-typescale.scss (v0.192 baseline M3)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "direct HTTP fetch (static page/file)"
+ },
+ {
+  "url": "https://github.com/material-components/material-web/blob/main/tokens/versions/v0_192/_md-ref-typeface.scss",
+  "title": "Material Web token file _md-ref-typeface.scss (v0.192 baseline M3)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "direct HTTP fetch (static page/file)"
+ },
+ {
+  "url": "https://m3.material.io/foundations/layout/breakpoints/overview",
+  "title": "Breakpoints — Overview (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/styles/spacing/tokens",
+  "title": "Spacing — Tokens (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/styles/shape/overview-principles",
+  "title": "Shape — Overview Principles (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/styles/shape/corner-radius-scale",
+  "title": "Shape — Corner Radius Scale (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/styles/shape/shape-morph",
+  "title": "Shape — Shape Morph (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://github.com/material-components/material-web/blob/main/tokens/versions/v0_192/_md-sys-shape.scss",
+  "title": "Material Web token file _md-sys-shape.scss (v0.192 baseline M3)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "direct HTTP fetch (static page/file)"
+ },
+ {
+  "url": "https://m3.material.io/components/buttons/specs",
+  "title": "Buttons — Specs (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/components/cards/specs",
+  "title": "Cards — Specs (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/components/dialogs/specs",
+  "title": "Dialogs — Specs (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/components/menus/specs",
+  "title": "Menus — Specs (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/components/snackbar/specs",
+  "title": "Snackbar — Specs (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/components/chips/guidelines",
+  "title": "Chips — Guidelines (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/styles/motion/transitions/applying-transitions",
+  "title": "Transitions — Applying Transitions (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/styles/elevation/overview",
+  "title": "Elevation — Overview (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/styles/elevation/applying-elevation",
+  "title": "Elevation — Applying Elevation (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/foundations/interaction/states/overview",
+  "title": "States — Overview (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/foundations/interaction/states/applying-states",
+  "title": "States — Applying States (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://github.com/material-components/material-web/blob/main/tokens/versions/v0_192/_md-sys-elevation.scss",
+  "title": "Material Web token file _md-sys-elevation.scss (v0.192 baseline M3)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "direct HTTP fetch (static page/file)"
+ },
+ {
+  "url": "https://github.com/material-components/material-web/blob/main/tokens/versions/v0_192/_md-sys-state.scss",
+  "title": "Material Web token file _md-sys-state.scss (v0.192 baseline M3)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "direct HTTP fetch (static page/file)"
+ },
+ {
+  "url": "https://github.com/material-components/material-web/blob/main/tokens/_md-comp-focus-ring.scss",
+  "title": "Material Web (official M3 web components)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "direct HTTP fetch (static page/file)"
+ },
+ {
+  "url": "https://github.com/material-components/material-web/blob/main/docs/components/elevation.md",
+  "title": "Material Web component documentation index (22 component docs)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "direct HTTP fetch (static page/file)"
+ },
+ {
+  "url": "https://github.com/material-components/material-web/blob/main/tokens/versions/v0_192/_md-comp-filled-button.scss",
+  "title": "Material Web token file _md-comp-filled-button.scss (v0.192 baseline M3)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "direct HTTP fetch (static page/file)"
+ },
+ {
+  "url": "https://m3.material.io/styles/motion/overview/how-it-works",
+  "title": "Motion physics system — How It Works (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/styles/motion/overview/specs",
+  "title": "Motion physics system — Specs (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/styles/motion/easing-and-duration/applying-easing-and-duration",
+  "title": "Easing and duration — Applying Easing and Duration (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/styles/motion/easing-and-duration/tokens-specs",
+  "title": "Easing and duration — Tokens Specs (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/styles/motion/transitions/transition-patterns",
+  "title": "Transitions — Transition Patterns (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://github.com/material-components/material-web/blob/main/tokens/versions/v0_192/_md-sys-motion.scss",
+  "title": "Material Web token file _md-sys-motion.scss (v0.192 baseline M3)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "direct HTTP fetch (static page/file)"
+ },
+ {
+  "url": "https://m3.material.io/blog/m3-expressive-motion-theming",
+  "title": "Adding Motion Physics with Jetpack Compose (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/components/carousel/accessibility",
+  "title": "Carousel — Accessibility (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/components/buttons/accessibility",
+  "title": "Buttons — Accessibility (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/foundations/layout/layout-overview/overview",
+  "title": "Overview — Overview (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/foundations/layout/layout-overview/adaptive-design",
+  "title": "Overview — Adaptive Design (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/foundations/layout/breakpoints/compact",
+  "title": "Breakpoints — Compact (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/foundations/layout/breakpoints/medium",
+  "title": "Breakpoints — Medium (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/foundations/layout/breakpoints/expanded",
+  "title": "Breakpoints — Expanded (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/foundations/layout/breakpoints/large-extra-large",
+  "title": "Breakpoints — Large Extra Large (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/foundations/layout/grids-spacing/grids",
+  "title": "Grids &amp; spacing — Grids (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/styles/spacing/overview",
+  "title": "Spacing — Overview (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/foundations/layout/scaffold/overview",
+  "title": "Scaffold — Overview (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/foundations/layout/layout-overview/parts-of-layout",
+  "title": "Overview — Parts of Layout (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/components/navigation-bar/guidelines",
+  "title": "Navigation bar — Guidelines (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/components/navigation-rail/guidelines",
+  "title": "Navigation rail — Guidelines (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/components/navigation-drawer/guidelines",
+  "title": "Navigation drawer — Guidelines (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/foundations/layout/grids-spacing/density",
+  "title": "Grids &amp; spacing — Density (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/foundations/designing/elements",
+  "title": "Designing — Elements (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/foundations/layout/bidirectionality-rtl",
+  "title": "Foundations — Layout — Bidirectionality RTL (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/components/segmented-buttons/specs",
+  "title": "Segmented buttons — Specs (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://github.com/material-components/material-web/tree/main/tokens/versions/v0_192",
+  "title": "Material Web v0.192 design tokens (Platform: Web)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "direct HTTP fetch (static page/file)"
+ },
+ {
+  "url": "https://m3.material.io/components/all-buttons",
+  "title": "All buttons (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/components/buttons/guidelines",
+  "title": "Buttons — Guidelines (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/components/buttons/overview",
+  "title": "Buttons — Overview (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/components/split-button/specs",
+  "title": "Split buttons — Specs (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/components/split-button/accessibility",
+  "title": "Split buttons — Accessibility (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/components/floating-action-button/overview",
+  "title": "FABs — Overview (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://github.com/material-components/material-web/blob/main/tokens/versions/v0_192/_md-comp-fab-primary.scss",
+  "title": "Material Web token file _md-comp-fab-primary.scss (v0.192 baseline M3)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "direct HTTP fetch (static page/file)"
+ },
+ {
+  "url": "https://github.com/material-components/material-web/blob/main/tokens/versions/v0_192/_md-comp-fab-primary-large.scss",
+  "title": "Material Web token file _md-comp-fab-primary-large.scss (v0.192 baseline M3)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "direct HTTP fetch (static page/file)"
+ },
+ {
+  "url": "https://m3.material.io/components/extended-fab/overview",
+  "title": "Extended FABs — Overview (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/components/floating-action-button/accessibility",
+  "title": "FABs — Accessibility (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/components/extended-fab/specs",
+  "title": "Extended FABs — Specs (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/components/icon-buttons/overview",
+  "title": "Icon buttons — Overview (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/components/icon-buttons/accessibility",
+  "title": "Icon buttons — Accessibility (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://github.com/material-components/material-web/blob/main/tokens/versions/v0_192/_md-comp-icon-button.scss",
+  "title": "Material Web token file _md-comp-icon-button.scss (v0.192 baseline M3)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "direct HTTP fetch (static page/file)"
+ },
+ {
+  "url": "https://m3.material.io/components/button-groups/overview",
+  "title": "Button groups — Overview (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/components/cards/accessibility",
+  "title": "Cards — Accessibility (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/components/cards/overview",
+  "title": "Cards — Overview (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/components/chips/accessibility",
+  "title": "Chips — Accessibility (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://github.com/material-components/material-web/blob/main/tokens/versions/v0_192/_md-comp-assist-chip.scss",
+  "title": "Material Web token file _md-comp-assist-chip.scss (v0.192 baseline M3)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "direct HTTP fetch (static page/file)"
+ },
+ {
+  "url": "https://github.com/material-components/material-web/blob/main/tokens/versions/v0_192/_md-comp-dialog.scss",
+  "title": "Material Web token file _md-comp-dialog.scss (v0.192 baseline M3)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "direct HTTP fetch (static page/file)"
+ },
+ {
+  "url": "https://github.com/material-components/material-web/blob/main/tokens/versions/v0_192/_md-comp-scrim.scss",
+  "title": "Material Web token file _md-comp-scrim.scss (v0.192 baseline M3)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "direct HTTP fetch (static page/file)"
+ },
+ {
+  "url": "https://m3.material.io/components/dialogs/guidelines",
+  "title": "Dialogs — Guidelines (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/components/dialogs/accessibility",
+  "title": "Dialogs — Accessibility (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/components/bottom-sheets/overview",
+  "title": "Bottom sheets — Overview (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/components/bottom-sheets/specs",
+  "title": "Bottom sheets — Specs (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/components/side-sheets/overview",
+  "title": "Side sheets — Overview (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/components/side-sheets/specs",
+  "title": "Side sheets — Specs (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/components/side-sheets/accessibility",
+  "title": "Side sheets — Accessibility (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://github.com/material-components/material-web/blob/main/tokens/versions/v0_192/_md-comp-sheet-side.scss",
+  "title": "Material Web token file _md-comp-sheet-side.scss (v0.192 baseline M3)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "direct HTTP fetch (static page/file)"
+ },
+ {
+  "url": "https://m3.material.io/components/menus/accessibility",
+  "title": "Menus — Accessibility (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/components/menus/overview",
+  "title": "Menus — Overview (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/components/navigation-bar/specs",
+  "title": "Navigation bar — Specs (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/components/navigation-bar/accessibility",
+  "title": "Navigation bar — Accessibility (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://github.com/material-components/material-web/blob/main/tokens/versions/v0_192/_md-comp-navigation-bar.scss",
+  "title": "Material Web token file _md-comp-navigation-bar.scss (v0.192 baseline M3)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "direct HTTP fetch (static page/file)"
+ },
+ {
+  "url": "https://m3.material.io/components/navigation-rail/specs",
+  "title": "Navigation rail — Specs (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://github.com/material-components/material-web/blob/main/tokens/versions/v0_192/_md-comp-navigation-rail.scss",
+  "title": "Material Web token file _md-comp-navigation-rail.scss (v0.192 baseline M3)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "direct HTTP fetch (static page/file)"
+ },
+ {
+  "url": "https://m3.material.io/components/navigation-drawer/overview",
+  "title": "Navigation drawer — Overview (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/components/navigation-drawer/specs",
+  "title": "Navigation drawer — Specs (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://github.com/material-components/material-web/blob/main/tokens/versions/v0_192/_md-comp-navigation-drawer.scss",
+  "title": "Material Web token file _md-comp-navigation-drawer.scss (v0.192 baseline M3)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "direct HTTP fetch (static page/file)"
+ },
+ {
+  "url": "https://m3.material.io/components/app-bars/specs",
+  "title": "App bars — Specs (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/components/app-bars/overview",
+  "title": "App bars — Overview (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/components/app-bars/guidelines",
+  "title": "App bars — Guidelines (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://github.com/material-components/material-web/blob/main/tokens/versions/v0_192/_md-comp-top-app-bar-small.scss",
+  "title": "Material Web token file _md-comp-top-app-bar-small.scss (v0.192 baseline M3)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "direct HTTP fetch (static page/file)"
+ },
+ {
+  "url": "https://github.com/material-components/material-web/blob/main/tokens/versions/v0_192/_md-comp-top-app-bar-medium.scss",
+  "title": "Material Web token file _md-comp-top-app-bar-medium.scss (v0.192 baseline M3)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "direct HTTP fetch (static page/file)"
+ },
+ {
+  "url": "https://m3.material.io/components/search/specs",
+  "title": "Search — Specs (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/components/search/overview",
+  "title": "Search — Overview (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/components/search/accessibility",
+  "title": "Search — Accessibility (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://github.com/material-components/material-web/blob/main/tokens/versions/v0_192/_md-comp-search-bar.scss",
+  "title": "Material Web token file _md-comp-search-bar.scss (v0.192 baseline M3)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "direct HTTP fetch (static page/file)"
+ },
+ {
+  "url": "https://m3.material.io/components/toolbars/specs",
+  "title": "Toolbars — Specs (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/components/toolbars/guidelines",
+  "title": "Toolbars — Guidelines (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/components/toolbars/accessibility",
+  "title": "Toolbars — Accessibility (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/components/progress-indicators/overview",
+  "title": "Progress indicators — Overview (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/components/progress-indicators/specs",
+  "title": "Progress indicators — Specs (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/components/progress-indicators/guidelines",
+  "title": "Progress indicators — Guidelines (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://github.com/material-components/material-web/blob/main/tokens/versions/v0_192/_md-comp-linear-progress-indicator.scss",
+  "title": "Material Web token file _md-comp-linear-progress-indicator.scss (v0.192 baseline M3)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "direct HTTP fetch (static page/file)"
+ },
+ {
+  "url": "https://m3.material.io/components/snackbar/overview",
+  "title": "Snackbar — Overview (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/components/snackbar/accessibility",
+  "title": "Snackbar — Accessibility (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://github.com/material-components/material-web/blob/main/tokens/versions/v0_192/_md-comp-snackbar.scss",
+  "title": "Material Web token file _md-comp-snackbar.scss (v0.192 baseline M3)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "direct HTTP fetch (static page/file)"
+ },
+ {
+  "url": "https://m3.material.io/components/badges/specs",
+  "title": "Badges — Specs (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://github.com/material-components/material-web/blob/main/tokens/versions/v0_192/_md-comp-badge.scss",
+  "title": "Material Web token file _md-comp-badge.scss (v0.192 baseline M3)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "direct HTTP fetch (static page/file)"
+ },
+ {
+  "url": "https://m3.material.io/components/badges/overview",
+  "title": "Badges — Overview (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/components/lists/specs",
+  "title": "Lists — Specs (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/components/lists/guidelines",
+  "title": "Lists — Guidelines (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://github.com/material-components/material-web/blob/main/tokens/versions/v0_192/_md-comp-list.scss",
+  "title": "Material Web token file _md-comp-list.scss (v0.192 baseline M3)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "direct HTTP fetch (static page/file)"
+ },
+ {
+  "url": "https://m3.material.io/components/tooltips/specs",
+  "title": "Tooltips — Specs (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/components/tooltips/guidelines",
+  "title": "Tooltips — Guidelines (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/components/tooltips/accessibility",
+  "title": "Tooltips — Accessibility (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/components/divider/specs",
+  "title": "Divider — Specs (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/components/divider/accessibility",
+  "title": "Divider — Accessibility (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/components/divider/guidelines",
+  "title": "Divider — Guidelines (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://github.com/material-components/material-web/blob/main/tokens/versions/v0_192/_md-comp-divider.scss",
+  "title": "Material Web token file _md-comp-divider.scss (v0.192 baseline M3)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "direct HTTP fetch (static page/file)"
+ },
+ {
+  "url": "https://m3.material.io/components/loading-indicator/overview",
+  "title": "Loading indicator — Overview (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/components/loading-indicator/accessibility",
+  "title": "Loading indicator — Accessibility (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/foundations/overview/principles",
+  "title": "Overview — Principles (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/foundations/overview/assistive-technology",
+  "title": "Overview — Assistive Technology (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://developer.android.com/develop/ui/compose/accessibility",
+  "title": "Accessibility in Jetpack Compose — Android Developers",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "direct HTTP fetch (static page/file)"
+ },
+ {
+  "url": "https://m3.material.io/components/fab-menu/accessibility",
+  "title": "FAB menu — Accessibility (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/components/extended-fab/accessibility",
+  "title": "Extended FABs — Accessibility (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/components/tabs/accessibility",
+  "title": "Tabs — Accessibility (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://m3.material.io/foundations/designing/overview",
+  "title": "Designing — Overview (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://github.com/material-components/material-web/blob/main/README.md",
+  "title": "Material Web README (official M3 web components; maintenance-mode notice)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "direct HTTP fetch (static page/file)"
+ },
+ {
+  "url": "https://github.com/material-components/material-web/tree/main/docs/components",
+  "title": "Material Web component documentation index (22 component docs)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "direct HTTP fetch (static page/file)"
+ },
+ {
+  "url": "https://firebasestorage.googleapis.com/v0/b/design-spec/o/projects%2Fgoogle-material-3%2Fimages%2Fly2ms4t2-1.png?alt=media",
+  "title": "Official M3 reference image asset (design-spec bucket)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "official M3 image asset URL referenced by fetched M3 page"
+ },
+ {
+  "url": "https://firebasestorage.googleapis.com/v0/b/design-spec/o/projects%2Fm3%2Fimages%2Fmacb26zl-1.png?alt=media",
+  "title": "Official M3 reference image asset (design-spec bucket)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "official M3 image asset URL referenced by fetched M3 page"
+ },
+ {
+  "url": "https://firebasestorage.googleapis.com/v0/b/design-spec/o/projects%2Fgoogle-material-3%2Fimages%2Fm0c881mj-1.png?alt=media",
+  "title": "Official M3 reference image asset (design-spec bucket)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "official M3 image asset URL referenced by fetched M3 page"
+ },
+ {
+  "url": "https://firebasestorage.googleapis.com/v0/b/design-spec/o/projects%2Fgoogle-material-3%2Fimages%2Fmx54rmau-01.png?alt=media",
+  "title": "Official M3 reference image asset (design-spec bucket)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "official M3 image asset URL referenced by fetched M3 page"
+ },
+ {
+  "url": "https://firebasestorage.googleapis.com/v0/b/design-spec/o/projects%2Fgoogle-material-3%2Fimages%2Fm4kdl8gi-1.png?alt=media",
+  "title": "Official M3 reference image asset (design-spec bucket)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "official M3 image asset URL referenced by fetched M3 page"
+ },
+ {
+  "url": "https://firebasestorage.googleapis.com/v0/b/design-spec/o/projects%2Fm3%2Fimages%2Fmmnf0bsj-17-3P.png?alt=media",
+  "title": "Official M3 reference image asset (design-spec bucket)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "official M3 image asset URL referenced by fetched M3 page"
+ },
+ {
+  "url": "https://firebasestorage.googleapis.com/v0/b/design-spec/o/projects%2Fm3%2Fimages%2Fmmnf14u5-19-3P.png?alt=media",
+  "title": "Official M3 reference image asset (design-spec bucket)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "official M3 image asset URL referenced by fetched M3 page"
+ },
+ {
+  "url": "https://firebasestorage.googleapis.com/v0/b/design-spec/o/projects%2Fgoogle-material-3%2Fimages%2Fm8or28vc-5.png?alt=media",
+  "title": "Official M3 reference image asset (design-spec bucket)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "official M3 image asset URL referenced by fetched M3 page"
+ },
+ {
+  "url": "https://m3.material.io/components/navigation-bar/overview",
+  "title": "Navigation bar — Overview (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://firebasestorage.googleapis.com/v0/b/design-spec/o/projects%2Fgoogle-material-3%2Fimages%2Fm0fodjau-01.png?alt=media",
+  "title": "Official M3 reference image asset (design-spec bucket)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "official M3 image asset URL referenced by fetched M3 page"
+ },
+ {
+  "url": "https://m3.material.io/components/navigation-rail/overview",
+  "title": "Navigation rail — Overview (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://firebasestorage.googleapis.com/v0/b/design-spec/o/projects%2Fgoogle-material-3%2Fimages%2Fm0fsz2c4-2.png?alt=media",
+  "title": "Official M3 reference image asset (design-spec bucket)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "official M3 image asset URL referenced by fetched M3 page"
+ },
+ {
+  "url": "https://firebasestorage.googleapis.com/v0/b/design-spec/o/projects%2Fm3%2Fimages%2Fmi5nwcqt-17-3P.png?alt=media",
+  "title": "Official M3 reference image asset (design-spec bucket)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "official M3 image asset URL referenced by fetched M3 page"
+ },
+ {
+  "url": "https://firebasestorage.googleapis.com/v0/b/design-spec/o/projects%2Fm3%2Fimages%2Fmsgi2yv8-21-3P.png?alt=media",
+  "title": "Official M3 reference image asset (design-spec bucket)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "official M3 image asset URL referenced by fetched M3 page"
+ },
+ {
+  "url": "https://firebasestorage.googleapis.com/v0/b/design-spec/o/projects%2Fm3%2Fimages%2Flz9eqf8f-badge_layout-correct.png?alt=media",
+  "title": "Official M3 reference image asset (design-spec bucket)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "official M3 image asset URL referenced by fetched M3 page"
+ },
+ {
+  "url": "https://m3.material.io/components/dialogs/overview",
+  "title": "Dialogs — Overview (m3.material.io)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "m3.material.io page; text via official content JSON + headless Chromium render"
+ },
+ {
+  "url": "https://firebasestorage.googleapis.com/v0/b/design-spec/o/projects%2Fm3%2Fimages%2Fml9yk7iw-01.png?alt=media",
+  "title": "Official M3 reference image asset (design-spec bucket)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "official M3 image asset URL referenced by fetched M3 page"
+ },
+ {
+  "url": "https://developer.android.com/develop/ui/compose/designsystems/material3",
+  "title": "Material Design 3 in Compose — Android Developers",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "direct HTTP fetch (static page/file)"
+ },
+ {
+  "url": "https://design.google/library/expressive-material-design-google-research",
+  "title": "Expressive Design: Google’s UX Research — Google Design",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "direct HTTP fetch (static page/file)"
+ },
+ {
+  "url": "https://raw.githubusercontent.com/material-foundation/material-color-utilities/main/README.md",
+  "title": "Material Color Utilities README — material-foundation",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "direct HTTP fetch (static page/file)"
+ },
+ {
+  "url": "https://m3.material.io/sitemap.xml",
+  "title": "m3.material.io sitemap (official canonical URL inventory)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 200,
+  "method": "direct HTTP fetch (static page/file)"
+ },
+ {
+  "url": "https://github.com/material-components/material-color-utilities",
+  "title": "material-color-utilities (wrong org; repo is material-foundation/material-color-utilities)",
+  "fetched_at": "2026-12-06T05:30:00Z",
+  "status": 404,
+  "method": "direct HTTP fetch (static page/file)"
+ }
+]

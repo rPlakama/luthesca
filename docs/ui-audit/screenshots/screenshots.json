@@ -1,0 +1,1638 @@
+{
+  "schema": 1,
+  "tool": "luthesca-ui-audit-capture",
+  "generated_at": "2026-12-06T07:38:54+00:00",
+  "base_url": "http://127.0.0.1:8900",
+  "demo": {
+    "state_file": "/home/rplakama/Projects/lustheca/.nix-state/ui-audit/state.json",
+    "works_count": 13,
+    "seeded_at": "2026-12-06T03:32:21-0300",
+    "pick": {
+      "pages_work_id": "01a249db-e260-743d-bc6b-68d1227f520b",
+      "pages_work_title": "The Lantern Sea Vol. 1",
+      "text_work_id": "01a249db-e279-745f-baf0-6ca88ef2ddc1",
+      "text_work_title": "Ash and Petal",
+      "series_work_id": "01a249db-e26d-75df-bcb6-bfaae8cd0cf2",
+      "series_work_title": "The Lantern Sea Vol. 2",
+      "detail_work_id": "01a249db-e246-73bf-b96e-c5b71621ca50",
+      "detail_work_title": "Skybound Vol. 1",
+      "search_query": "lantern"
+    }
+  },
+  "environment": {
+    "wayland_compositor": "niri",
+    "output": "eDP-1 1536x960 logical @ scale 1.25",
+    "capture_method": "niri msg action screenshot-window -> Wayland clipboard (wl-paste) -> crop to the opaque window content (pngcheck.py)",
+    "device_scale_factor": 1.25,
+    "chromium": "chromium",
+    "notes": "PNG dimensions are logical viewport x 1.25 (Wayland buffer scale); the logical viewport is recorded per entry."
+  },
+  "count": 27,
+  "entries": [
+    {
+      "file": "desktop-1440x900-light-login.png",
+      "route": "/login",
+      "url_path": "/login",
+      "viewport": {
+        "name": "desktop",
+        "width": 1440,
+        "height": 900,
+        "logical": "1440x900"
+      },
+      "theme": "light",
+      "palette": "resting",
+      "description": "Pre-auth sign-in screen (desktop, light)",
+      "taken_at": "2026-12-06T07:35:50+00:00",
+      "png": {
+        "width": 1800,
+        "height": 1125,
+        "device_scale_factor": 1.25,
+        "bytes": 54038,
+        "sha256": "7852beb2b43f1a31e37c8e693b3347cd3b6a9dd062f9e729d83f4ca99951c82b"
+      },
+      "window": {
+        "raw_capture_size": [
+          1800,
+          1125
+        ],
+        "content_rect": [
+          0,
+          0,
+          1800,
+          1125
+        ]
+      },
+      "verification": {
+        "document_title": "Sign in \u00b7 Luthesca",
+        "pathname": "/login",
+        "theme_attr": "light",
+        "signed_in": false,
+        "palette_applied": false,
+        "adaptive_ok": null,
+        "body_background": "rgb(250, 248, 245)",
+        "expected_background": "rgb(250, 248, 245)",
+        "background_ok": true,
+        "theme_asserted": true,
+        "reader_pipeline": null,
+        "device_pixel_ratio": 1.25,
+        "overlays": [],
+        "mismatches": []
+      },
+      "quality": {
+        "sampled_pixels": 56400,
+        "unique_colors": 147,
+        "luma_mean": 242.19,
+        "luma_stddev": 20.95,
+        "very_dark_ratio": 0.0,
+        "very_light_ratio": 0.839
+      },
+      "capture_method": "niri msg action screenshot-window (Wayland clipboard, cropped to opaque window content)"
+    },
+    {
+      "file": "desktop-1440x900-light-home.png",
+      "route": "/",
+      "url_path": "/",
+      "viewport": {
+        "name": "desktop",
+        "width": 1440,
+        "height": 900,
+        "logical": "1440x900"
+      },
+      "theme": "light",
+      "palette": "resting",
+      "description": "Home dashboard: continue reading + recent additions (desktop, light)",
+      "taken_at": "2026-12-06T07:35:53+00:00",
+      "png": {
+        "width": 1800,
+        "height": 1125,
+        "device_scale_factor": 1.25,
+        "bytes": 392608,
+        "sha256": "ea01a8385900a248eb81fefa5870cde1328a32a265393af060df3ebc8ee2ad0e"
+      },
+      "window": {
+        "raw_capture_size": [
+          1800,
+          1125
+        ],
+        "content_rect": [
+          0,
+          0,
+          1800,
+          1125
+        ]
+      },
+      "verification": {
+        "document_title": "Home \u00b7 Luthesca",
+        "pathname": "/",
+        "theme_attr": "light",
+        "signed_in": true,
+        "palette_applied": false,
+        "adaptive_ok": null,
+        "body_background": "rgb(250, 248, 245)",
+        "expected_background": "rgb(250, 248, 245)",
+        "background_ok": true,
+        "theme_asserted": true,
+        "reader_pipeline": null,
+        "device_pixel_ratio": 1.25,
+        "overlays": [],
+        "mismatches": []
+      },
+      "quality": {
+        "sampled_pixels": 56400,
+        "unique_colors": 1017,
+        "luma_mean": 186.47,
+        "luma_stddev": 85.99,
+        "very_dark_ratio": 0.033,
+        "very_light_ratio": 0.484
+      },
+      "capture_method": "niri msg action screenshot-window (Wayland clipboard, cropped to opaque window content)"
+    },
+    {
+      "file": "desktop-1440x900-light-library.png",
+      "route": "/library",
+      "url_path": "/library",
+      "viewport": {
+        "name": "desktop",
+        "width": 1440,
+        "height": 900,
+        "logical": "1440x900"
+      },
+      "theme": "light",
+      "palette": "resting",
+      "description": "Virtualized library grid with media-type filter chips (desktop, light)",
+      "taken_at": "2026-12-06T07:35:55+00:00",
+      "png": {
+        "width": 1800,
+        "height": 1125,
+        "device_scale_factor": 1.25,
+        "bytes": 360304,
+        "sha256": "192714afa3b559f1d3ff2e67e643e7425892c4b35f3f80b03939feb7d28889b3"
+      },
+      "window": {
+        "raw_capture_size": [
+          1800,
+          1125
+        ],
+        "content_rect": [
+          0,
+          0,
+          1800,
+          1125
+        ]
+      },
+      "verification": {
+        "document_title": "Library \u00b7 Luthesca",
+        "pathname": "/library",
+        "theme_attr": "light",
+        "signed_in": true,
+        "palette_applied": false,
+        "adaptive_ok": null,
+        "body_background": "rgb(250, 248, 245)",
+        "expected_background": "rgb(250, 248, 245)",
+        "background_ok": true,
+        "theme_asserted": true,
+        "reader_pipeline": null,
+        "device_pixel_ratio": 1.25,
+        "overlays": [],
+        "mismatches": []
+      },
+      "quality": {
+        "sampled_pixels": 56400,
+        "unique_colors": 1850,
+        "luma_mean": 214.86,
+        "luma_stddev": 62.08,
+        "very_dark_ratio": 0.005,
+        "very_light_ratio": 0.622
+      },
+      "capture_method": "niri msg action screenshot-window (Wayland clipboard, cropped to opaque window content)"
+    },
+    {
+      "file": "desktop-1440x900-light-work.png",
+      "route": "/works/01a249db-e246-73bf-b96e-c5b71621ca50",
+      "url_path": "/works/01a249db-e246-73bf-b96e-c5b71621ca50",
+      "viewport": {
+        "name": "desktop",
+        "width": 1440,
+        "height": 900,
+        "logical": "1440x900"
+      },
+      "theme": "light",
+      "palette": "resting",
+      "description": "Work detail (2-pane split): Skybound Vol. 1 (desktop, light)",
+      "taken_at": "2026-12-06T07:35:58+00:00",
+      "png": {
+        "width": 1800,
+        "height": 1125,
+        "device_scale_factor": 1.25,
+        "bytes": 128180,
+        "sha256": "949d17972a64d2aa36e66905ba43b5c4ceb065a93f55344e425d45c526a3950f"
+      },
+      "window": {
+        "raw_capture_size": [
+          1800,
+          1125
+        ],
+        "content_rect": [
+          0,
+          0,
+          1800,
+          1125
+        ]
+      },
+      "verification": {
+        "document_title": "Title \u00b7 Luthesca",
+        "pathname": "/works/01a249db-e246-73bf-b96e-c5b71621ca50",
+        "theme_attr": "light",
+        "signed_in": true,
+        "palette_applied": true,
+        "adaptive_ok": null,
+        "body_background": "rgb(255, 244, 242)",
+        "expected_background": "rgb(250, 248, 245)",
+        "background_ok": true,
+        "theme_asserted": true,
+        "reader_pipeline": null,
+        "device_pixel_ratio": 1.25,
+        "overlays": [],
+        "mismatches": []
+      },
+      "quality": {
+        "sampled_pixels": 56400,
+        "unique_colors": 534,
+        "luma_mean": 233.0,
+        "luma_stddev": 42.11,
+        "very_dark_ratio": 0.0,
+        "very_light_ratio": 0.881
+      },
+      "capture_method": "niri msg action screenshot-window (Wayland clipboard, cropped to opaque window content)"
+    },
+    {
+      "file": "desktop-1440x900-light-series.png",
+      "route": "/series/01a249db-e26d-75df-bcb6-bfaae8cd0cf2",
+      "url_path": "/series/01a249db-e26d-75df-bcb6-bfaae8cd0cf2",
+      "viewport": {
+        "name": "desktop",
+        "width": 1440,
+        "height": 900,
+        "logical": "1440x900"
+      },
+      "theme": "light",
+      "palette": "resting",
+      "description": "Series/work detail: The Lantern Sea Vol. 2 (desktop, light)",
+      "taken_at": "2026-12-06T07:36:01+00:00",
+      "png": {
+        "width": 1800,
+        "height": 1125,
+        "device_scale_factor": 1.25,
+        "bytes": 122098,
+        "sha256": "fba2ac41e25a1de4a8ff36edc7d4a1078a20650b2f534a1cc515a95d1b12e981"
+      },
+      "window": {
+        "raw_capture_size": [
+          1800,
+          1125
+        ],
+        "content_rect": [
+          0,
+          0,
+          1800,
+          1125
+        ]
+      },
+      "verification": {
+        "document_title": "Title \u00b7 Luthesca",
+        "pathname": "/series/01a249db-e26d-75df-bcb6-bfaae8cd0cf2",
+        "theme_attr": "light",
+        "signed_in": true,
+        "palette_applied": true,
+        "adaptive_ok": null,
+        "body_background": "rgb(243, 247, 247)",
+        "expected_background": "rgb(250, 248, 245)",
+        "background_ok": true,
+        "theme_asserted": true,
+        "reader_pipeline": null,
+        "device_pixel_ratio": 1.25,
+        "overlays": [],
+        "mismatches": []
+      },
+      "quality": {
+        "sampled_pixels": 56400,
+        "unique_colors": 381,
+        "luma_mean": 233.13,
+        "luma_stddev": 41.57,
+        "very_dark_ratio": 0.0,
+        "very_light_ratio": 0.881
+      },
+      "capture_method": "niri msg action screenshot-window (Wayland clipboard, cropped to opaque window content)"
+    },
+    {
+      "file": "desktop-1440x900-light-reader-text.png",
+      "route": "/reader/01a249db-e279-745f-baf0-6ca88ef2ddc1",
+      "url_path": "/reader/01a249db-e279-745f-baf0-6ca88ef2ddc1",
+      "viewport": {
+        "name": "desktop",
+        "width": 1440,
+        "height": 900,
+        "logical": "1440x900"
+      },
+      "theme": "light",
+      "palette": "resting",
+      "description": "Reflowable novel reader: Ash and Petal chapter 2 (desktop, light)",
+      "taken_at": "2026-12-06T07:36:03+00:00",
+      "png": {
+        "width": 1800,
+        "height": 1125,
+        "device_scale_factor": 1.25,
+        "bytes": 72885,
+        "sha256": "b97d1b771a45deadd9cd9416403833e9e6e79d349941d765bfd44ee15ff873f1"
+      },
+      "window": {
+        "raw_capture_size": [
+          1800,
+          1125
+        ],
+        "content_rect": [
+          0,
+          0,
+          1800,
+          1125
+        ]
+      },
+      "verification": {
+        "document_title": "Ash and Petal \u00b7 Luthesca",
+        "pathname": "/reader/01a249db-e279-745f-baf0-6ca88ef2ddc1",
+        "theme_attr": "light",
+        "signed_in": true,
+        "palette_applied": false,
+        "adaptive_ok": null,
+        "body_background": "rgb(250, 248, 245)",
+        "expected_background": "rgb(250, 248, 245)",
+        "background_ok": true,
+        "theme_asserted": true,
+        "reader_pipeline": "text",
+        "device_pixel_ratio": 1.25,
+        "overlays": [],
+        "mismatches": []
+      },
+      "quality": {
+        "sampled_pixels": 56400,
+        "unique_colors": 224,
+        "luma_mean": 244.37,
+        "luma_stddev": 16.35,
+        "very_dark_ratio": 0.0,
+        "very_light_ratio": 0.93
+      },
+      "capture_method": "niri msg action screenshot-window (Wayland clipboard, cropped to opaque window content)"
+    },
+    {
+      "file": "desktop-1440x900-light-reader-pages.png",
+      "route": "/reader/01a249db-e260-743d-bc6b-68d1227f520b",
+      "url_path": "/reader/01a249db-e260-743d-bc6b-68d1227f520b",
+      "viewport": {
+        "name": "desktop",
+        "width": 1440,
+        "height": 900,
+        "logical": "1440x900"
+      },
+      "theme": "light",
+      "palette": "resting",
+      "description": "Fixed-page manga reader: The Lantern Sea Vol. 1 (desktop, light)",
+      "taken_at": "2026-12-06T07:36:05+00:00",
+      "png": {
+        "width": 1800,
+        "height": 1125,
+        "device_scale_factor": 1.25,
+        "bytes": 101951,
+        "sha256": "ab8faf1125703ecd475378c52f7608919d240d94a91efa39f83d4e863281fdc0"
+      },
+      "window": {
+        "raw_capture_size": [
+          1800,
+          1125
+        ],
+        "content_rect": [
+          0,
+          0,
+          1800,
+          1125
+        ]
+      },
+      "verification": {
+        "document_title": "The Lantern Sea Vol. 1 \u00b7 Luthesca",
+        "pathname": "/reader/01a249db-e260-743d-bc6b-68d1227f520b",
+        "theme_attr": "light",
+        "signed_in": true,
+        "palette_applied": false,
+        "adaptive_ok": null,
+        "body_background": "rgb(250, 248, 245)",
+        "expected_background": "rgb(250, 248, 245)",
+        "background_ok": true,
+        "theme_asserted": true,
+        "reader_pipeline": "pages",
+        "device_pixel_ratio": 1.25,
+        "overlays": [],
+        "mismatches": []
+      },
+      "quality": {
+        "sampled_pixels": 56400,
+        "unique_colors": 409,
+        "luma_mean": 108.97,
+        "luma_stddev": 91.13,
+        "very_dark_ratio": 0.358,
+        "very_light_ratio": 0.208
+      },
+      "capture_method": "niri msg action screenshot-window (Wayland clipboard, cropped to opaque window content)",
+      "note": "Reader page stage is intentionally dark (fixed-page image viewer), regardless of app theme."
+    },
+    {
+      "file": "desktop-1440x900-light-collections.png",
+      "route": "/collections",
+      "url_path": "/collections",
+      "viewport": {
+        "name": "desktop",
+        "width": 1440,
+        "height": 900,
+        "logical": "1440x900"
+      },
+      "theme": "light",
+      "palette": "resting",
+      "description": "Collections index with seeded collections (desktop, light)",
+      "taken_at": "2026-12-06T07:36:07+00:00",
+      "png": {
+        "width": 1800,
+        "height": 1125,
+        "device_scale_factor": 1.25,
+        "bytes": 72423,
+        "sha256": "8eca6f77c1aeae22f5356643c1086974d2cd620d411867b4d0b1cd1a8eceee2e"
+      },
+      "window": {
+        "raw_capture_size": [
+          1800,
+          1125
+        ],
+        "content_rect": [
+          0,
+          0,
+          1800,
+          1125
+        ]
+      },
+      "verification": {
+        "document_title": "Collections \u00b7 Luthesca",
+        "pathname": "/collections",
+        "theme_attr": "light",
+        "signed_in": true,
+        "palette_applied": false,
+        "adaptive_ok": null,
+        "body_background": "rgb(250, 248, 245)",
+        "expected_background": "rgb(250, 248, 245)",
+        "background_ok": true,
+        "theme_asserted": true,
+        "reader_pipeline": null,
+        "device_pixel_ratio": 1.25,
+        "overlays": [],
+        "mismatches": []
+      },
+      "quality": {
+        "sampled_pixels": 56400,
+        "unique_colors": 222,
+        "luma_mean": 242.54,
+        "luma_stddev": 19.67,
+        "very_dark_ratio": 0.0,
+        "very_light_ratio": 0.85
+      },
+      "capture_method": "niri msg action screenshot-window (Wayland clipboard, cropped to opaque window content)"
+    },
+    {
+      "file": "desktop-1440x900-light-history.png",
+      "route": "/history",
+      "url_path": "/history",
+      "viewport": {
+        "name": "desktop",
+        "width": 1440,
+        "height": 900,
+        "logical": "1440x900"
+      },
+      "theme": "light",
+      "palette": "resting",
+      "description": "Reading history from seeded progress (desktop, light)",
+      "taken_at": "2026-12-06T07:36:09+00:00",
+      "png": {
+        "width": 1800,
+        "height": 1125,
+        "device_scale_factor": 1.25,
+        "bytes": 83075,
+        "sha256": "449f411cee9f9116e40ce7fdd925c38cf8482bb28ec0a69b9c920d2441a8e097"
+      },
+      "window": {
+        "raw_capture_size": [
+          1800,
+          1125
+        ],
+        "content_rect": [
+          0,
+          0,
+          1800,
+          1125
+        ]
+      },
+      "verification": {
+        "document_title": "History \u00b7 Luthesca",
+        "pathname": "/history",
+        "theme_attr": "light",
+        "signed_in": true,
+        "palette_applied": false,
+        "adaptive_ok": null,
+        "body_background": "rgb(250, 248, 245)",
+        "expected_background": "rgb(250, 248, 245)",
+        "background_ok": true,
+        "theme_asserted": true,
+        "reader_pipeline": null,
+        "device_pixel_ratio": 1.25,
+        "overlays": [],
+        "mismatches": []
+      },
+      "quality": {
+        "sampled_pixels": 56400,
+        "unique_colors": 250,
+        "luma_mean": 235.16,
+        "luma_stddev": 19.63,
+        "very_dark_ratio": 0.0,
+        "very_light_ratio": 0.348
+      },
+      "capture_method": "niri msg action screenshot-window (Wayland clipboard, cropped to opaque window content)"
+    },
+    {
+      "file": "desktop-1440x900-light-admin.png",
+      "route": "/admin",
+      "url_path": "/admin",
+      "viewport": {
+        "name": "desktop",
+        "width": 1440,
+        "height": 900,
+        "logical": "1440x900"
+      },
+      "theme": "light",
+      "palette": "resting",
+      "description": "Admin console: accounts/libraries/scan/diagnostics tabs (desktop, light)",
+      "taken_at": "2026-12-06T07:36:55+00:00",
+      "png": {
+        "width": 1800,
+        "height": 1125,
+        "device_scale_factor": 1.25,
+        "bytes": 153484,
+        "sha256": "1678bc9fe30b7552e7ed998a83f7f32f96c83300207425c87f084bb0b1f05f5f"
+      },
+      "window": {
+        "raw_capture_size": [
+          1800,
+          1125
+        ],
+        "content_rect": [
+          0,
+          0,
+          1800,
+          1125
+        ]
+      },
+      "verification": {
+        "document_title": "Admin console \u00b7 Luthesca",
+        "pathname": "/admin",
+        "theme_attr": "light",
+        "signed_in": true,
+        "palette_applied": false,
+        "adaptive_ok": null,
+        "body_background": "rgb(250, 248, 245)",
+        "expected_background": "rgb(250, 248, 245)",
+        "background_ok": true,
+        "theme_asserted": true,
+        "reader_pipeline": null,
+        "device_pixel_ratio": 1.25,
+        "overlays": [],
+        "mismatches": []
+      },
+      "quality": {
+        "sampled_pixels": 56400,
+        "unique_colors": 305,
+        "luma_mean": 241.03,
+        "luma_stddev": 25.66,
+        "very_dark_ratio": 0.0,
+        "very_light_ratio": 0.874
+      },
+      "capture_method": "niri msg action screenshot-window (Wayland clipboard, cropped to opaque window content)"
+    },
+    {
+      "file": "desktop-1440x900-light-settings.png",
+      "route": "/settings",
+      "url_path": "/settings",
+      "viewport": {
+        "name": "desktop",
+        "width": 1440,
+        "height": 900,
+        "logical": "1440x900"
+      },
+      "theme": "light",
+      "palette": "resting",
+      "description": "Settings: appearance, M3 palette knobs, reading presets, cache (desktop, light)",
+      "taken_at": "2026-12-06T07:36:58+00:00",
+      "png": {
+        "width": 1800,
+        "height": 1125,
+        "device_scale_factor": 1.25,
+        "bytes": 193701,
+        "sha256": "b7901d57b73d06dce44ec187dd75a80f7a92ab7b69a36c20ec6472543d413f7f"
+      },
+      "window": {
+        "raw_capture_size": [
+          1800,
+          1125
+        ],
+        "content_rect": [
+          0,
+          0,
+          1800,
+          1125
+        ]
+      },
+      "verification": {
+        "document_title": "Settings \u00b7 Luthesca",
+        "pathname": "/settings",
+        "theme_attr": "light",
+        "signed_in": true,
+        "palette_applied": false,
+        "adaptive_ok": null,
+        "body_background": "rgb(250, 248, 245)",
+        "expected_background": "rgb(250, 248, 245)",
+        "background_ok": true,
+        "theme_asserted": true,
+        "reader_pipeline": null,
+        "device_pixel_ratio": 1.25,
+        "overlays": [],
+        "mismatches": []
+      },
+      "quality": {
+        "sampled_pixels": 56400,
+        "unique_colors": 399,
+        "luma_mean": 234.04,
+        "luma_stddev": 33.88,
+        "very_dark_ratio": 0.005,
+        "very_light_ratio": 0.543
+      },
+      "capture_method": "niri msg action screenshot-window (Wayland clipboard, cropped to opaque window content)"
+    },
+    {
+      "file": "desktop-1440x900-light-search.png",
+      "route": "/",
+      "url_path": "/",
+      "viewport": {
+        "name": "desktop",
+        "width": 1440,
+        "height": 900,
+        "logical": "1440x900"
+      },
+      "theme": "light",
+      "palette": "resting",
+      "description": "Search overlay open with hybrid search results (desktop, light)",
+      "taken_at": "2026-12-06T07:37:07+00:00",
+      "png": {
+        "width": 1800,
+        "height": 1125,
+        "device_scale_factor": 1.25,
+        "bytes": 244216,
+        "sha256": "e0a566f05c6509ab50e7ba28779d3899a830c3da70a1a66d7e8424911f54ca81"
+      },
+      "window": {
+        "raw_capture_size": [
+          1800,
+          1125
+        ],
+        "content_rect": [
+          0,
+          0,
+          1800,
+          1125
+        ]
+      },
+      "verification": {
+        "document_title": "Home \u00b7 Luthesca",
+        "pathname": "/",
+        "theme_attr": "light",
+        "signed_in": true,
+        "palette_applied": false,
+        "adaptive_ok": null,
+        "body_background": "rgb(250, 248, 245)",
+        "expected_background": "rgb(250, 248, 245)",
+        "background_ok": true,
+        "theme_asserted": true,
+        "reader_pipeline": null,
+        "device_pixel_ratio": 1.25,
+        "overlays": [
+          "search-dialog"
+        ],
+        "mismatches": []
+      },
+      "quality": {
+        "sampled_pixels": 56400,
+        "unique_colors": 691,
+        "luma_mean": 156.0,
+        "luma_stddev": 59.21,
+        "very_dark_ratio": 0.049,
+        "very_light_ratio": 0.005
+      },
+      "capture_method": "niri msg action screenshot-window (Wayland clipboard, cropped to opaque window content)"
+    },
+    {
+      "file": "desktop-1440x900-light-account-menu.png",
+      "route": "/",
+      "url_path": "/",
+      "viewport": {
+        "name": "desktop",
+        "width": 1440,
+        "height": 900,
+        "logical": "1440x900"
+      },
+      "theme": "light",
+      "palette": "resting",
+      "description": "Account switcher rounded menu open (desktop, light)",
+      "taken_at": "2026-12-06T07:37:10+00:00",
+      "png": {
+        "width": 1800,
+        "height": 1125,
+        "device_scale_factor": 1.25,
+        "bytes": 384850,
+        "sha256": "afbd79990e9a39ee5dc9efccafd8961cb11587dce968c34ff5279cfe7c057e4d"
+      },
+      "window": {
+        "raw_capture_size": [
+          1800,
+          1125
+        ],
+        "content_rect": [
+          0,
+          0,
+          1800,
+          1125
+        ]
+      },
+      "verification": {
+        "document_title": "Home \u00b7 Luthesca",
+        "pathname": "/",
+        "theme_attr": "light",
+        "signed_in": true,
+        "palette_applied": false,
+        "adaptive_ok": null,
+        "body_background": "rgb(250, 248, 245)",
+        "expected_background": "rgb(250, 248, 245)",
+        "background_ok": true,
+        "theme_asserted": true,
+        "reader_pipeline": null,
+        "device_pixel_ratio": 1.25,
+        "overlays": [
+          "menu-account"
+        ],
+        "mismatches": []
+      },
+      "quality": {
+        "sampled_pixels": 56400,
+        "unique_colors": 938,
+        "luma_mean": 192.53,
+        "luma_stddev": 80.73,
+        "very_dark_ratio": 0.028,
+        "very_light_ratio": 0.454
+      },
+      "capture_method": "niri msg action screenshot-window (Wayland clipboard, cropped to opaque window content)"
+    },
+    {
+      "file": "desktop-1440x900-light-dialog.png",
+      "route": "/",
+      "url_path": "/",
+      "viewport": {
+        "name": "desktop",
+        "width": 1440,
+        "height": 900,
+        "logical": "1440x900"
+      },
+      "theme": "light",
+      "palette": "resting",
+      "description": "Account switcher <dialog> open (desktop, light)",
+      "taken_at": "2026-12-06T07:37:12+00:00",
+      "png": {
+        "width": 1800,
+        "height": 1125,
+        "device_scale_factor": 1.25,
+        "bytes": 286489,
+        "sha256": "2475edef51e0278810cea296faea0d9d0f1526511d9982715f2e926256033e80"
+      },
+      "window": {
+        "raw_capture_size": [
+          1800,
+          1125
+        ],
+        "content_rect": [
+          0,
+          0,
+          1800,
+          1125
+        ]
+      },
+      "verification": {
+        "document_title": "Home \u00b7 Luthesca",
+        "pathname": "/",
+        "theme_attr": "light",
+        "signed_in": true,
+        "palette_applied": false,
+        "adaptive_ok": null,
+        "body_background": "rgb(250, 248, 245)",
+        "expected_background": "rgb(250, 248, 245)",
+        "background_ok": true,
+        "theme_asserted": true,
+        "reader_pipeline": null,
+        "device_pixel_ratio": 1.25,
+        "overlays": [
+          "account-switch-dialog"
+        ],
+        "mismatches": []
+      },
+      "quality": {
+        "sampled_pixels": 56400,
+        "unique_colors": 721,
+        "luma_mean": 143.25,
+        "luma_stddev": 60.18,
+        "very_dark_ratio": 0.058,
+        "very_light_ratio": 0.005
+      },
+      "capture_method": "niri msg action screenshot-window (Wayland clipboard, cropped to opaque window content)"
+    },
+    {
+      "file": "desktop-1440x900-light-series-adaptive.png",
+      "route": "/series/01a249db-e26d-75df-bcb6-bfaae8cd0cf2",
+      "url_path": "/series/01a249db-e26d-75df-bcb6-bfaae8cd0cf2",
+      "viewport": {
+        "name": "desktop",
+        "width": 1440,
+        "height": 900,
+        "logical": "1440x900"
+      },
+      "theme": "light",
+      "palette": "cover-adaptive",
+      "description": "Cover-adaptive M3 palette on a series detail page (light resting base)",
+      "taken_at": "2026-12-06T07:37:15+00:00",
+      "png": {
+        "width": 1800,
+        "height": 1125,
+        "device_scale_factor": 1.25,
+        "bytes": 122098,
+        "sha256": "fba2ac41e25a1de4a8ff36edc7d4a1078a20650b2f534a1cc515a95d1b12e981"
+      },
+      "window": {
+        "raw_capture_size": [
+          1800,
+          1125
+        ],
+        "content_rect": [
+          0,
+          0,
+          1800,
+          1125
+        ]
+      },
+      "verification": {
+        "document_title": "Title \u00b7 Luthesca",
+        "pathname": "/series/01a249db-e26d-75df-bcb6-bfaae8cd0cf2",
+        "theme_attr": "light",
+        "signed_in": true,
+        "palette_applied": true,
+        "adaptive_ok": true,
+        "body_background": "rgb(243, 247, 247)",
+        "expected_background": "rgb(250, 248, 245)",
+        "background_ok": true,
+        "theme_asserted": true,
+        "reader_pipeline": null,
+        "device_pixel_ratio": 1.25,
+        "overlays": [],
+        "mismatches": []
+      },
+      "quality": {
+        "sampled_pixels": 56400,
+        "unique_colors": 381,
+        "luma_mean": 233.13,
+        "luma_stddev": 41.57,
+        "very_dark_ratio": 0.0,
+        "very_light_ratio": 0.881
+      },
+      "capture_method": "niri msg action screenshot-window (Wayland clipboard, cropped to opaque window content)"
+    },
+    {
+      "file": "desktop-1440x900-dark-home.png",
+      "route": "/",
+      "url_path": "/",
+      "viewport": {
+        "name": "desktop",
+        "width": 1440,
+        "height": 900,
+        "logical": "1440x900"
+      },
+      "theme": "dark",
+      "palette": "resting",
+      "description": "Home dashboard (desktop, dark theme)",
+      "taken_at": "2026-12-06T07:37:17+00:00",
+      "png": {
+        "width": 1800,
+        "height": 1125,
+        "device_scale_factor": 1.25,
+        "bytes": 404114,
+        "sha256": "26326f598db3b7086aaa7661847d70673260567e44b0d8062855d70d3e791e16"
+      },
+      "window": {
+        "raw_capture_size": [
+          1800,
+          1125
+        ],
+        "content_rect": [
+          0,
+          0,
+          1800,
+          1125
+        ]
+      },
+      "verification": {
+        "document_title": "Home \u00b7 Luthesca",
+        "pathname": "/",
+        "theme_attr": "dark",
+        "signed_in": true,
+        "palette_applied": false,
+        "adaptive_ok": null,
+        "body_background": "rgb(20, 18, 24)",
+        "expected_background": "rgb(20, 18, 24)",
+        "background_ok": true,
+        "theme_asserted": true,
+        "reader_pipeline": null,
+        "device_pixel_ratio": 1.25,
+        "overlays": [],
+        "mismatches": []
+      },
+      "quality": {
+        "sampled_pixels": 56400,
+        "unique_colors": 1025,
+        "luma_mean": 38.99,
+        "luma_stddev": 29.93,
+        "very_dark_ratio": 0.361,
+        "very_light_ratio": 0.0
+      },
+      "capture_method": "niri msg action screenshot-window (Wayland clipboard, cropped to opaque window content)"
+    },
+    {
+      "file": "desktop-1440x900-dark-library.png",
+      "route": "/library",
+      "url_path": "/library",
+      "viewport": {
+        "name": "desktop",
+        "width": 1440,
+        "height": 900,
+        "logical": "1440x900"
+      },
+      "theme": "dark",
+      "palette": "resting",
+      "description": "Library grid (desktop, dark theme)",
+      "taken_at": "2026-12-06T07:37:58+00:00",
+      "png": {
+        "width": 1800,
+        "height": 1125,
+        "device_scale_factor": 1.25,
+        "bytes": 364303,
+        "sha256": "70d647770260b66a371071c3ce3d1d6b2549d4e13b14c1a9ec7ad4ee07f61ae7"
+      },
+      "window": {
+        "raw_capture_size": [
+          1800,
+          1125
+        ],
+        "content_rect": [
+          0,
+          0,
+          1800,
+          1125
+        ]
+      },
+      "verification": {
+        "document_title": "Library \u00b7 Luthesca",
+        "pathname": "/library",
+        "theme_attr": "dark",
+        "signed_in": true,
+        "palette_applied": false,
+        "adaptive_ok": null,
+        "body_background": "rgb(20, 18, 24)",
+        "expected_background": "rgb(20, 18, 24)",
+        "background_ok": true,
+        "theme_asserted": true,
+        "reader_pipeline": null,
+        "device_pixel_ratio": 1.25,
+        "overlays": [],
+        "mismatches": []
+      },
+      "quality": {
+        "sampled_pixels": 56400,
+        "unique_colors": 1853,
+        "luma_mean": 38.49,
+        "luma_stddev": 34.98,
+        "very_dark_ratio": 0.466,
+        "very_light_ratio": 0.0
+      },
+      "capture_method": "niri msg action screenshot-window (Wayland clipboard, cropped to opaque window content)"
+    },
+    {
+      "file": "desktop-1440x900-dark-series-adaptive.png",
+      "route": "/series/01a249db-e26d-75df-bcb6-bfaae8cd0cf2",
+      "url_path": "/series/01a249db-e26d-75df-bcb6-bfaae8cd0cf2",
+      "viewport": {
+        "name": "desktop",
+        "width": 1440,
+        "height": 900,
+        "logical": "1440x900"
+      },
+      "theme": "dark",
+      "palette": "cover-adaptive",
+      "description": "Cover-adaptive M3 palette on a series detail page (dark base)",
+      "taken_at": "2026-12-06T07:38:31+00:00",
+      "png": {
+        "width": 1800,
+        "height": 1125,
+        "device_scale_factor": 1.25,
+        "bytes": 118388,
+        "sha256": "8d8c693433bbce27aeb67a20880b57a858aac3b93dedb5cc6b39ba985b0f6d87"
+      },
+      "window": {
+        "raw_capture_size": [
+          1800,
+          1125
+        ],
+        "content_rect": [
+          0,
+          0,
+          1800,
+          1125
+        ]
+      },
+      "verification": {
+        "document_title": "Title \u00b7 Luthesca",
+        "pathname": "/series/01a249db-e26d-75df-bcb6-bfaae8cd0cf2",
+        "theme_attr": "dark",
+        "signed_in": true,
+        "palette_applied": true,
+        "adaptive_ok": true,
+        "body_background": "rgb(10, 15, 15)",
+        "expected_background": "rgb(20, 18, 24)",
+        "background_ok": true,
+        "theme_asserted": true,
+        "reader_pipeline": null,
+        "device_pixel_ratio": 1.25,
+        "overlays": [],
+        "mismatches": []
+      },
+      "quality": {
+        "sampled_pixels": 56400,
+        "unique_colors": 375,
+        "luma_mean": 23.12,
+        "luma_stddev": 32.61,
+        "very_dark_ratio": 0.886,
+        "very_light_ratio": 0.001
+      },
+      "capture_method": "niri msg action screenshot-window (Wayland clipboard, cropped to opaque window content)"
+    },
+    {
+      "file": "full-1536x960-light-library.png",
+      "route": "/library",
+      "url_path": "/library",
+      "viewport": {
+        "name": "full",
+        "width": 1536,
+        "height": 960,
+        "logical": "1536x960"
+      },
+      "theme": "light",
+      "palette": "resting",
+      "description": "Library grid at the full 1536x960 logical output size (light)",
+      "taken_at": "2026-12-06T07:38:36+00:00",
+      "png": {
+        "width": 1920,
+        "height": 1200,
+        "device_scale_factor": 1.25,
+        "bytes": 388923,
+        "sha256": "7cfc83ad84ca9124f866dd1de0da8f69dcd75f0cbea6ee758d337b858aadb6d4"
+      },
+      "window": {
+        "raw_capture_size": [
+          1920,
+          1200
+        ],
+        "content_rect": [
+          0,
+          0,
+          1920,
+          1200
+        ]
+      },
+      "verification": {
+        "document_title": "Library \u00b7 Luthesca",
+        "pathname": "/library",
+        "theme_attr": "light",
+        "signed_in": true,
+        "palette_applied": false,
+        "adaptive_ok": null,
+        "body_background": "rgb(250, 248, 245)",
+        "expected_background": "rgb(250, 248, 245)",
+        "background_ok": true,
+        "theme_asserted": true,
+        "reader_pipeline": null,
+        "device_pixel_ratio": 1.25,
+        "overlays": [],
+        "mismatches": []
+      },
+      "quality": {
+        "sampled_pixels": 64000,
+        "unique_colors": 1998,
+        "luma_mean": 213.0,
+        "luma_stddev": 63.64,
+        "very_dark_ratio": 0.005,
+        "very_light_ratio": 0.607
+      },
+      "capture_method": "niri msg action screenshot-window (Wayland clipboard, cropped to opaque window content)"
+    },
+    {
+      "file": "full-1536x960-dark-home.png",
+      "route": "/",
+      "url_path": "/",
+      "viewport": {
+        "name": "full",
+        "width": 1536,
+        "height": 960,
+        "logical": "1536x960"
+      },
+      "theme": "dark",
+      "palette": "resting",
+      "description": "Home dashboard at the full 1536x960 logical output size (dark)",
+      "taken_at": "2026-12-06T07:38:39+00:00",
+      "png": {
+        "width": 1920,
+        "height": 1200,
+        "device_scale_factor": 1.25,
+        "bytes": 513562,
+        "sha256": "e263ad1a04a5d042a84bf6ba28e85c7b018287ca56844e9e09e17505d48db40e"
+      },
+      "window": {
+        "raw_capture_size": [
+          1920,
+          1200
+        ],
+        "content_rect": [
+          0,
+          0,
+          1920,
+          1200
+        ]
+      },
+      "verification": {
+        "document_title": "Home \u00b7 Luthesca",
+        "pathname": "/",
+        "theme_attr": "dark",
+        "signed_in": true,
+        "palette_applied": false,
+        "adaptive_ok": null,
+        "body_background": "rgb(20, 18, 24)",
+        "expected_background": "rgb(20, 18, 24)",
+        "background_ok": true,
+        "theme_asserted": true,
+        "reader_pipeline": null,
+        "device_pixel_ratio": 1.25,
+        "overlays": [],
+        "mismatches": []
+      },
+      "quality": {
+        "sampled_pixels": 64000,
+        "unique_colors": 1278,
+        "luma_mean": 38.93,
+        "luma_stddev": 30.85,
+        "very_dark_ratio": 0.412,
+        "very_light_ratio": 0.0
+      },
+      "capture_method": "niri msg action screenshot-window (Wayland clipboard, cropped to opaque window content)"
+    },
+    {
+      "file": "mobile-390x844-light-home.png",
+      "route": "/",
+      "url_path": "/",
+      "viewport": {
+        "name": "mobile",
+        "width": 390,
+        "height": 844,
+        "logical": "390x844"
+      },
+      "theme": "light",
+      "palette": "resting",
+      "description": "Home dashboard at 390x844 (compact/navigation-bar layout, light)",
+      "taken_at": "2026-12-06T07:38:43+00:00",
+      "png": {
+        "width": 488,
+        "height": 1055,
+        "device_scale_factor": 1.25,
+        "bytes": 168984,
+        "sha256": "bbef56821a2107beef0919a3a3e8bf0a8dddec9e043bd95d008d6466a33b0ff4"
+      },
+      "window": {
+        "raw_capture_size": [
+          488,
+          1055
+        ],
+        "content_rect": [
+          0,
+          0,
+          488,
+          1055
+        ]
+      },
+      "verification": {
+        "document_title": "Home \u00b7 Luthesca",
+        "pathname": "/",
+        "theme_attr": "light",
+        "signed_in": true,
+        "palette_applied": false,
+        "adaptive_ok": null,
+        "body_background": "rgb(250, 248, 245)",
+        "expected_background": "rgb(250, 248, 245)",
+        "background_ok": true,
+        "theme_asserted": true,
+        "reader_pipeline": null,
+        "device_pixel_ratio": 1.25,
+        "overlays": [],
+        "mismatches": []
+      },
+      "quality": {
+        "sampled_pixels": 128832,
+        "unique_colors": 513,
+        "luma_mean": 223.99,
+        "luma_stddev": 28.04,
+        "very_dark_ratio": 0.0,
+        "very_light_ratio": 0.361
+      },
+      "capture_method": "niri msg action screenshot-window (Wayland clipboard, cropped to opaque window content)"
+    },
+    {
+      "file": "mobile-390x844-light-library.png",
+      "route": "/library",
+      "url_path": "/library",
+      "viewport": {
+        "name": "mobile",
+        "width": 390,
+        "height": 844,
+        "logical": "390x844"
+      },
+      "theme": "light",
+      "palette": "resting",
+      "description": "Library grid at 390x844 (compact, light)",
+      "taken_at": "2026-12-06T07:38:45+00:00",
+      "png": {
+        "width": 488,
+        "height": 1055,
+        "device_scale_factor": 1.25,
+        "bytes": 145223,
+        "sha256": "3ae48f6412752efab3d98c902346c78aea597d116cca7225472681285428bf22"
+      },
+      "window": {
+        "raw_capture_size": [
+          488,
+          1055
+        ],
+        "content_rect": [
+          0,
+          0,
+          488,
+          1055
+        ]
+      },
+      "verification": {
+        "document_title": "Library \u00b7 Luthesca",
+        "pathname": "/library",
+        "theme_attr": "light",
+        "signed_in": true,
+        "palette_applied": false,
+        "adaptive_ok": null,
+        "body_background": "rgb(250, 248, 245)",
+        "expected_background": "rgb(250, 248, 245)",
+        "background_ok": true,
+        "theme_asserted": true,
+        "reader_pipeline": null,
+        "device_pixel_ratio": 1.25,
+        "overlays": [],
+        "mismatches": []
+      },
+      "quality": {
+        "sampled_pixels": 128832,
+        "unique_colors": 1069,
+        "luma_mean": 199.84,
+        "luma_stddev": 71.1,
+        "very_dark_ratio": 0.024,
+        "very_light_ratio": 0.359
+      },
+      "capture_method": "niri msg action screenshot-window (Wayland clipboard, cropped to opaque window content)"
+    },
+    {
+      "file": "mobile-390x844-light-series.png",
+      "route": "/series/01a249db-e26d-75df-bcb6-bfaae8cd0cf2",
+      "url_path": "/series/01a249db-e26d-75df-bcb6-bfaae8cd0cf2",
+      "viewport": {
+        "name": "mobile",
+        "width": 390,
+        "height": 844,
+        "logical": "390x844"
+      },
+      "theme": "light",
+      "palette": "resting",
+      "description": "Series detail stacked layout at 390x844: The Lantern Sea Vol. 2",
+      "taken_at": "2026-12-06T07:38:46+00:00",
+      "png": {
+        "width": 488,
+        "height": 1055,
+        "device_scale_factor": 1.25,
+        "bytes": 71322,
+        "sha256": "d070022e173883f9b0ebdbd62ba2777bf4861ae0fd43dba2dc13c56933854901"
+      },
+      "window": {
+        "raw_capture_size": [
+          488,
+          1055
+        ],
+        "content_rect": [
+          0,
+          0,
+          488,
+          1055
+        ]
+      },
+      "verification": {
+        "document_title": "Title \u00b7 Luthesca",
+        "pathname": "/series/01a249db-e26d-75df-bcb6-bfaae8cd0cf2",
+        "theme_attr": "light",
+        "signed_in": true,
+        "palette_applied": true,
+        "adaptive_ok": null,
+        "body_background": "rgb(243, 247, 247)",
+        "expected_background": "rgb(250, 248, 245)",
+        "background_ok": true,
+        "theme_asserted": true,
+        "reader_pipeline": null,
+        "device_pixel_ratio": 1.25,
+        "overlays": [],
+        "mismatches": []
+      },
+      "quality": {
+        "sampled_pixels": 128832,
+        "unique_colors": 715,
+        "luma_mean": 203.02,
+        "luma_stddev": 70.52,
+        "very_dark_ratio": 0.0,
+        "very_light_ratio": 0.596
+      },
+      "capture_method": "niri msg action screenshot-window (Wayland clipboard, cropped to opaque window content)"
+    },
+    {
+      "file": "mobile-390x844-light-reader-pages.png",
+      "route": "/reader/01a249db-e260-743d-bc6b-68d1227f520b",
+      "url_path": "/reader/01a249db-e260-743d-bc6b-68d1227f520b",
+      "viewport": {
+        "name": "mobile",
+        "width": 390,
+        "height": 844,
+        "logical": "390x844"
+      },
+      "theme": "light",
+      "palette": "resting",
+      "description": "Fixed-page manga reader at 390x844 (mobile tap-zone HUD)",
+      "taken_at": "2026-12-06T07:38:48+00:00",
+      "png": {
+        "width": 488,
+        "height": 1055,
+        "device_scale_factor": 1.25,
+        "bytes": 39518,
+        "sha256": "fa4ed1e6b8f44449016207172b528266d6d73e6abff0874a28d366651d3af1c4"
+      },
+      "window": {
+        "raw_capture_size": [
+          488,
+          1055
+        ],
+        "content_rect": [
+          0,
+          0,
+          488,
+          1055
+        ]
+      },
+      "verification": {
+        "document_title": "The Lantern Sea Vol. 1 \u00b7 Luthesca",
+        "pathname": "/reader/01a249db-e260-743d-bc6b-68d1227f520b",
+        "theme_attr": "light",
+        "signed_in": true,
+        "palette_applied": false,
+        "adaptive_ok": null,
+        "body_background": "rgb(250, 248, 245)",
+        "expected_background": "rgb(250, 248, 245)",
+        "background_ok": true,
+        "theme_asserted": true,
+        "reader_pipeline": "pages",
+        "device_pixel_ratio": 1.25,
+        "overlays": [],
+        "mismatches": []
+      },
+      "quality": {
+        "sampled_pixels": 128832,
+        "unique_colors": 576,
+        "luma_mean": 129.88,
+        "luma_stddev": 75.2,
+        "very_dark_ratio": 0.052,
+        "very_light_ratio": 0.09
+      },
+      "capture_method": "niri msg action screenshot-window (Wayland clipboard, cropped to opaque window content)",
+      "note": "Reader page stage is intentionally dark (fixed-page image viewer), regardless of app theme."
+    },
+    {
+      "file": "mobile-390x844-light-search.png",
+      "route": "/",
+      "url_path": "/",
+      "viewport": {
+        "name": "mobile",
+        "width": 390,
+        "height": 844,
+        "logical": "390x844"
+      },
+      "theme": "light",
+      "palette": "resting",
+      "description": "Search overlay open (mobile full-screen dialog, light)",
+      "taken_at": "2026-12-06T07:38:50+00:00",
+      "png": {
+        "width": 488,
+        "height": 1055,
+        "device_scale_factor": 1.25,
+        "bytes": 76628,
+        "sha256": "4ec9b763b9854d4937999dd24abc0ad57c8d1f09e732dae2a43aed141a9aad5e"
+      },
+      "window": {
+        "raw_capture_size": [
+          488,
+          1055
+        ],
+        "content_rect": [
+          0,
+          0,
+          488,
+          1055
+        ]
+      },
+      "verification": {
+        "document_title": "Home \u00b7 Luthesca",
+        "pathname": "/",
+        "theme_attr": "light",
+        "signed_in": true,
+        "palette_applied": false,
+        "adaptive_ok": null,
+        "body_background": "rgb(250, 248, 245)",
+        "expected_background": "rgb(250, 248, 245)",
+        "background_ok": true,
+        "theme_asserted": true,
+        "reader_pipeline": null,
+        "device_pixel_ratio": 1.25,
+        "overlays": [
+          "search-dialog"
+        ],
+        "mismatches": []
+      },
+      "quality": {
+        "sampled_pixels": 128832,
+        "unique_colors": 882,
+        "luma_mean": 181.18,
+        "luma_stddev": 41.01,
+        "very_dark_ratio": 0.005,
+        "very_light_ratio": 0.023
+      },
+      "capture_method": "niri msg action screenshot-window (Wayland clipboard, cropped to opaque window content)"
+    },
+    {
+      "file": "mobile-390x844-light-dialog.png",
+      "route": "/",
+      "url_path": "/",
+      "viewport": {
+        "name": "mobile",
+        "width": 390,
+        "height": 844,
+        "logical": "390x844"
+      },
+      "theme": "light",
+      "palette": "resting",
+      "description": "Account switcher dialog (adaptive bottom sheet on compact width, light)",
+      "taken_at": "2026-12-06T07:38:51+00:00",
+      "png": {
+        "width": 488,
+        "height": 1055,
+        "device_scale_factor": 1.25,
+        "bytes": 69106,
+        "sha256": "f2a7b670f415b71642c660dafc78bc46277ede213d6c0e54b11c6e702baec36d"
+      },
+      "window": {
+        "raw_capture_size": [
+          488,
+          1055
+        ],
+        "content_rect": [
+          0,
+          0,
+          488,
+          1055
+        ]
+      },
+      "verification": {
+        "document_title": "Home \u00b7 Luthesca",
+        "pathname": "/",
+        "theme_attr": "light",
+        "signed_in": true,
+        "palette_applied": false,
+        "adaptive_ok": null,
+        "body_background": "rgb(250, 248, 245)",
+        "expected_background": "rgb(250, 248, 245)",
+        "background_ok": true,
+        "theme_asserted": true,
+        "reader_pipeline": null,
+        "device_pixel_ratio": 1.25,
+        "overlays": [
+          "account-switch-dialog"
+        ],
+        "mismatches": []
+      },
+      "quality": {
+        "sampled_pixels": 128832,
+        "unique_colors": 538,
+        "luma_mean": 178.27,
+        "luma_stddev": 40.21,
+        "very_dark_ratio": 0.004,
+        "very_light_ratio": 0.024
+      },
+      "capture_method": "niri msg action screenshot-window (Wayland clipboard, cropped to opaque window content)"
+    },
+    {
+      "file": "mobile-390x844-dark-home.png",
+      "route": "/",
+      "url_path": "/",
+      "viewport": {
+        "name": "mobile",
+        "width": 390,
+        "height": 844,
+        "logical": "390x844"
+      },
+      "theme": "dark",
+      "palette": "resting",
+      "description": "Home dashboard at 390x844 (compact, dark theme)",
+      "taken_at": "2026-12-06T07:38:53+00:00",
+      "png": {
+        "width": 488,
+        "height": 1055,
+        "device_scale_factor": 1.25,
+        "bytes": 186982,
+        "sha256": "8dae1d5c51247d89bd335c700325620c54f599f81d8007eb465c67350dea4ab1"
+      },
+      "window": {
+        "raw_capture_size": [
+          488,
+          1055
+        ],
+        "content_rect": [
+          0,
+          0,
+          488,
+          1055
+        ]
+      },
+      "verification": {
+        "document_title": "Home \u00b7 Luthesca",
+        "pathname": "/",
+        "theme_attr": "dark",
+        "signed_in": true,
+        "palette_applied": false,
+        "adaptive_ok": null,
+        "body_background": "rgb(20, 18, 24)",
+        "expected_background": "rgb(20, 18, 24)",
+        "background_ok": true,
+        "theme_asserted": true,
+        "reader_pipeline": null,
+        "device_pixel_ratio": 1.25,
+        "overlays": [],
+        "mismatches": []
+      },
+      "quality": {
+        "sampled_pixels": 128832,
+        "unique_colors": 562,
+        "luma_mean": 50.5,
+        "luma_stddev": 33.43,
+        "very_dark_ratio": 0.36,
+        "very_light_ratio": 0.0
+      },
+      "capture_method": "niri msg action screenshot-window (Wayland clipboard, cropped to opaque window content)"
+    }
+  ]
+}
