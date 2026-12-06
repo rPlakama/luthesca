@@ -29,8 +29,9 @@
 import { TextCache, TextCacheOfflineError } from "./text_cache.js";
 import {
   CSRF_HEADER, DEFAULT_TYPOGRAPHY, NOVEL_MODES, READING_FAMILIES, READING_PRESETS,
-  TEXT_CACHE_AUTO_PREFETCH, TIMINGS, TYPOGRAPHY_LIMITS, clamp, debounceFrame, nextFrame,
-  normalizeOptions, progressAnchorOf, typographyFromPrefs,
+  TEXT_CACHE_AUTO_PREFETCH, TIMINGS, TYPOGRAPHY_LIMITS, chapterCountOf, chapterMetaOf, chapterNavigation,
+  clamp, debounceFrame, nextFrame, normalizeOptions, progressAnchorOf,
+  resolveChapterTarget, resolveOpeningChapter, typographyFromPrefs,
 } from "./reader_novel_config.js";
 import {
   byteOffsetsToUnits, createSession, loadNovelEngine, rangeBetween, scalarToUnit,
@@ -87,6 +88,7 @@ class NovelReader {
     await this.attachCache();
     try {
       await this.loadWork();
+      this.chapterIdx = resolveOpeningChapter(this.work, this.chapterIdx, this.opts.progress);
       await this.loadChapter(this.chapterIdx, { restore: true });
     } catch (error) {
       this.setStatus(this.errorText(error), { error: true });
@@ -105,6 +107,9 @@ class NovelReader {
     }
     this.ready = true;
     this.updateHud();
+    const requestedChapter = Math.min(Math.max(1, this.opts.chapterIdx), this.chapterCount());
+    // Blank/image-only front/back matter is skipped by the resolver; announce it.
+    if (this.chapterIdx !== requestedChapter) this.setStatus(`No readable text in the requested chapter — opened chapter ${this.chapterIdx}.`);
   }
 
   progressBelongsToChapter() {
@@ -319,16 +324,9 @@ class NovelReader {
     return { body: await this.fetchChapterBody(chapterIdx), source: "network-uncached", offline: false };
   }
 
-  chapterCount() {
-    const chapters = this.work?.chapters;
-    if (Array.isArray(chapters) && chapters.length > 0) return chapters.length;
-    return Math.max(1, Number(this.work?.chapter_count ?? this.work?.chapterCount ?? 1) || 1);
-  }
+  chapterCount() { return chapterCountOf(this.work); }
 
-  chapterMeta(chapterIdx = this.chapterIdx) {
-    const chapters = Array.isArray(this.work?.chapters) ? this.work.chapters : [];
-    return chapters.find((chapter) => Number(chapter.idx ?? chapter.chapter_idx ?? chapter.chapterIdx) === chapterIdx) ?? null;
-  }
+  chapterMeta(chapterIdx = this.chapterIdx) { return chapterMetaOf(this.work, chapterIdx); }
 
   async loadChapter(chapterIdx, { restore = false } = {}) {
     this.chapterIdx = clamp(Math.floor(chapterIdx), 1, this.chapterCount());
@@ -742,8 +740,8 @@ class NovelReader {
   }
 
   async setChapter(chapterIdx) {
-    const index = clamp(Math.floor(chapterIdx), 1, this.chapterCount());
-    if (index === this.chapterIdx) return this.chapterIdx;
+    const index = resolveChapterTarget(this.work, chapterIdx, chapterIdx < this.chapterIdx ? -1 : 1);
+    if (index === null || index === this.chapterIdx) return this.chapterIdx;
     const previous = this.currentPayload();
     if (previous && !this.restoring) { this.lastPayload = previous; this.sendBeacon(previous); }
     window.scrollTo({ top: 0, behavior: "instant" });
@@ -757,9 +755,11 @@ class NovelReader {
 
   updateChrome() {
     const meta = this.chapterMeta();
+    const navigation = chapterNavigation(this.work, this.chapterIdx);
     syncHeader(this.chromeRefs, {
       title: this.work?.title ?? this.opts.workId, chapterIdx: this.chapterIdx,
       chapterCount: this.chapterCount(), chapterTitle: meta?.title ?? `Chapter ${this.chapterIdx}`,
+      previousChapterIdx: navigation.previous, nextChapterIdx: navigation.next,
     });
     this.shell.dataset.chapter = String(this.chapterIdx);
   }

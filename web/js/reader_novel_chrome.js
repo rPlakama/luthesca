@@ -10,7 +10,10 @@
  * and motion variables); no inline styles, no inline handlers.
  */
 
+import { chapterMatterKind } from "./reader_novel_config.js";
+
 const SVG_NS = "http://www.w3.org/2000/svg";
+const MATTER_LABELS = Object.freeze({ front: "Front matter", blank: "Blank", back: "Back matter" });
 const ICON_PATHS = {
   scroll: ["M4 6h16", "M4 12h16", "M4 18h10"],
   pages: ["M6 4h9l4 4v12H6z", "M15 4v4h4"],
@@ -179,13 +182,31 @@ export function createTocDialog(onSelect) {
     dialog, list, closeButton,
     render(chapters, currentIdx) {
       clearNode(list);
-      for (const chapter of chapters) {
-        const idx = Number(chapter.idx ?? chapter.chapter_idx ?? chapter.chapterIdx);
-        const button = element("button", {
-          class: "novel-toc__entry", type: "button", attrs: { "aria-current": idx === currentIdx ? "true" : "false" },
-          on: { click: () => { dialog.close(); onSelect(idx); } },
-        }, element("span", { class: "novel-toc__idx", text: String(idx) }), element("span", { text: String(chapter.title ?? `Chapter ${idx}`) }));
-        list.append(element("li", {}, button));
+      for (const [position, chapter] of chapters.entries()) {
+        const idx = Number(chapter.idx ?? chapter.chapter_idx ?? chapter.chapterIdx) || position + 1;
+        // Blank/image-only front/back-matter rows stay visible but are not a
+        // navigation target; the text badge is the non-colour cue (M3 + a11y).
+        const matter = chapterMatterKind(chapters, idx);
+        const label = matter ? MATTER_LABELS[matter] : null;
+        const current = idx === currentIdx ? "true" : "false";
+        const content = [
+          element("span", { class: "novel-toc__idx", text: String(idx) }),
+          element("span", { class: "novel-toc__title", text: String(chapter.title ?? `Chapter ${idx}`) }),
+        ];
+        if (label) content.push(element("span", { class: "novel-toc__badge", attrs: { "aria-hidden": "true" }, text: label }));
+        if (!matter) {
+          const button = element("button", {
+            class: "novel-toc__entry", type: "button", attrs: { "aria-current": current },
+            on: { click: () => { dialog.close(); onSelect(idx); } },
+          }, ...content);
+          list.append(element("li", {}, button));
+          continue;
+        }
+        const title = String(chapter.title ?? `Chapter ${idx}`);
+        list.append(element("li", {}, element("span", {
+          class: "novel-toc__entry novel-toc__entry--blank", dataset: { blank: "true" },
+          attrs: { "aria-current": current, "aria-label": `${title}: ${String(label).toLowerCase()}, no readable text` },
+        }, ...content)));
       }
       if (chapters.length === 0) list.append(element("li", { class: "novel-toc__empty", text: "No chapter list available." }));
     },
@@ -240,12 +261,16 @@ function clampPercent(value) {
 }
 
 /** Reflects chapter context into the reader header + chapter navigation. */
-export function syncHeader(refs, { title, chapterIdx, chapterCount, chapterTitle }) {
+export function syncHeader(refs, { title, chapterIdx, chapterCount, chapterTitle, previousChapterIdx, nextChapterIdx }) {
   refs.kicker.textContent = `Chapter ${chapterIdx} of ${chapterCount}`;
   refs.title.textContent = String(title);
   refs.chapterTitle.textContent = String(chapterTitle);
-  refs.prevChapterButton.disabled = chapterIdx <= 1;
-  refs.nextChapterButton.disabled = chapterIdx >= chapterCount;
+  // Blank front/back-matter rows are skipped: enable each button only while a
+  // readable target exists in that direction (`null` from chapterNavigation).
+  const hasPrevious = previousChapterIdx === undefined ? chapterIdx > 1 : previousChapterIdx !== null;
+  const hasNext = nextChapterIdx === undefined ? chapterIdx < chapterCount : nextChapterIdx !== null;
+  refs.prevChapterButton.disabled = !hasPrevious;
+  refs.nextChapterButton.disabled = !hasNext;
 }
 
 /**

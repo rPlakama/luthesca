@@ -70,6 +70,155 @@ export function progressAnchorOf(progress) {
   };
 }
 
+/* ----------------------- chapter readability model ------------------------ */
+/* The API exposes `idx`, `title`, `page_count` and `word_count` for every
+ * materialized chapter row (reflowable pipeline). Image-only/blank spine items
+ * (EPUB front/back matter, covers) remain in the chapter list with
+ * `word_count: 0`, but they are never a reading target: open skips to the first
+ * readable row, next/prev skip blank rows and a blank saved position falls back
+ * to a readable chapter. The helpers are pure and accept either a work object or
+ * a raw chapters array, so the reader and the chapter-list chrome share one
+ * source of truth. */
+
+function rowIdxOf(row, position) {
+  const value = Number(row?.idx ?? row?.chapter_idx ?? row?.chapterIdx);
+  return Number.isFinite(value) && value >= 1 ? Math.floor(value) : position + 1;
+}
+
+function rowsOf(source) {
+  if (Array.isArray(source)) return source.filter((row) => row && typeof row === "object");
+  return Array.isArray(source?.chapters) ? source.chapters.filter((row) => row && typeof row === "object") : [];
+}
+
+function positionOf(rows, chapterIdx) {
+  const declared = rows.findIndex((row, position) => rowIdxOf(row, position) === chapterIdx);
+  if (declared >= 0) return declared;
+  const fallback = Math.floor(Number(chapterIdx));
+  return Number.isFinite(fallback) && fallback >= 1 && fallback <= rows.length ? fallback - 1 : -1;
+}
+
+/** Declared word count for a chapter row, or `null` when the field is absent. */
+export function chapterWordCount(row) {
+  const raw = row?.wordCount ?? row?.word_count;
+  if (raw === undefined || raw === null || raw === "") return null;
+  const value = Number(raw);
+  return Number.isFinite(value) ? Math.max(0, value) : null;
+}
+
+/** Only an explicit `word_count === 0` marks a row as blank (unknown = readable). */
+export function isReadableChapter(row) {
+  const words = chapterWordCount(row);
+  return words === null ? true : words > 0;
+}
+
+/* A work only opts into blank-row skipping when at least one row reports a
+ * positive word count; a chapter list whose counts are all absent/zero (older
+ * server build, minimal fixture) keeps the legacy "every row is readable"
+ * behavior instead of hiding the whole book. */
+function hasReadableEvidence(rows) {
+  return rows.some((row) => (chapterWordCount(row) ?? 0) > 0);
+}
+
+/** Materialized chapter-row count (falls back to the raw `chapter_count`). */
+export function chapterCountOf(work) {
+  const rows = rowsOf(work);
+  if (rows.length > 0) return rows.length;
+  return Math.max(1, Number(work?.chapter_count ?? work?.chapterCount ?? 1) || 1);
+}
+
+export function chapterMetaOf(work, chapterIdx) {
+  const rows = rowsOf(work);
+  const position = positionOf(rows, chapterIdx);
+  return position < 0 ? null : rows[position];
+}
+
+export function isReadableChapterAt(source, chapterIdx) {
+  const rows = rowsOf(source);
+  if (rows.length === 0 || !hasReadableEvidence(rows)) return true;
+  const position = positionOf(rows, chapterIdx);
+  return position < 0 ? false : isReadableChapter(rows[position]);
+}
+
+/** First readable chapter idx (1-based), or `null` when every row is blank. */
+export function firstReadableChapter(source) {
+  const rows = rowsOf(source);
+  if (rows.length > 0 && !hasReadableEvidence(rows)) return rowIdxOf(rows[0], 0);
+  for (let position = 0; position < rows.length; position += 1) {
+    if (isReadableChapter(rows[position])) return rowIdxOf(rows[position], position);
+  }
+  return null;
+}
+
+/** "front" | "blank" | "back" for a blank row, or `null` for a readable row. */
+export function chapterMatterKind(source, chapterIdx) {
+  const rows = rowsOf(source);
+  const position = positionOf(rows, chapterIdx);
+  if (rows.length === 0 || position < 0 || isReadableChapter(rows[position])) return null;
+  if (!hasReadableEvidence(rows)) return null;
+  let readableBefore = false;
+  let readableAfter = false;
+  for (let index = 0; index < rows.length; index += 1) {
+    if (!isReadableChapter(rows[index])) continue;
+    if (index < position) readableBefore = true;
+    else readableAfter = true;
+  }
+  if (!readableBefore) return "front";
+  if (!readableAfter) return "back";
+  return "blank";
+}
+
+/** Nearest readable row in `direction`, or `null` at that end of the work. */
+export function adjacentReadableChapter(source, chapterIdx, direction) {
+  const rows = rowsOf(source);
+  const position = positionOf(rows, chapterIdx);
+  if (position < 0) return null;
+  const step = direction < 0 ? -1 : 1;
+  if (!hasReadableEvidence(rows)) {
+    const neighbor = position + step;
+    return neighbor >= 0 && neighbor < rows.length ? rowIdxOf(rows[neighbor], neighbor) : null;
+  }
+  for (let index = position + step; index >= 0 && index < rows.length; index += step) {
+    if (isReadableChapter(rows[index])) return rowIdxOf(rows[index], index);
+  }
+  return null;
+}
+
+/** Readable previous/next targets for the chapter navigation bar (`null` = end). */
+export function chapterNavigation(source, chapterIdx) {
+  const rows = rowsOf(source);
+  if (rows.length === 0) {
+    const count = chapterCountOf(source);
+    return { previous: chapterIdx > 1 ? chapterIdx - 1 : null, next: chapterIdx < count ? chapterIdx + 1 : null };
+  }
+  return { previous: adjacentReadableChapter(source, chapterIdx, -1), next: adjacentReadableChapter(source, chapterIdx, 1) };
+}
+
+/** Opening target: readable request, else readable saved row, else first readable. */
+export function resolveOpeningChapter(source, requested, progress) {
+  const rows = rowsOf(source);
+  const wanted = Math.max(1, Math.floor(Number(requested) || 1));
+  if (rows.length === 0) return wanted;
+  const clamped = Math.min(wanted, rows.length);
+  const savedRaw = Number(progress?.chapterIdx ?? progress?.chapter_idx);
+  const saved = Number.isFinite(savedRaw) && savedRaw >= 1 ? Math.floor(savedRaw) : null;
+  if (isReadableChapterAt(source, clamped)) return clamped;
+  if (saved !== null && isReadableChapterAt(source, saved)) return saved;
+  return firstReadableChapter(source) ?? clamped;
+}
+
+/** Jump/step target: skips blank rows in the travel direction (null = no target). */
+export function resolveChapterTarget(source, requested, direction = 1) {
+  const rows = rowsOf(source);
+  const wanted = Math.max(1, Math.floor(Number(requested) || 1));
+  if (rows.length === 0) return Math.min(wanted, chapterCountOf(source));
+  const clamped = Math.min(wanted, rows.length);
+  if (isReadableChapterAt(source, clamped)) return clamped;
+  const step = direction < 0 ? -1 : 1;
+  const ahead = adjacentReadableChapter(source, clamped, step);
+  if (ahead !== null) return ahead;
+  return adjacentReadableChapter(source, clamped, -step);
+}
+
 const CSRF_HEADER = "X-Luthesca-CSRF";
 const PROGRESS_DEBOUNCE_MS = 700;
 const PREFS_DEBOUNCE_MS = 600;

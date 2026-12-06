@@ -40,6 +40,8 @@ import { fileURLToPath } from "node:url";
 import {
   CdpSession, HELPERS_EXPRESSION, PageDriver, SCREENSHOT_DIR, STATE_ROOT, sleep,
 } from "./audit-support.mjs";
+import { phaseBlankFrontMatter, BLANK_WORK_ID, blankChapterPayload, blankWorkDetail } from "./reader_novel_blank_front_matter.mjs";
+import { phaseChapterEnvelope } from "./reader_novel_envelope_phase.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WEB_ROOT = path.resolve(HERE, "..");
@@ -180,7 +182,7 @@ function workDetail(workId = WORK_ID) {
     id: workId, title: second ? "Second Lantern" : "The Lantern Sea", author: "E2E Fixture", format: "epub",
     media_type: "novel", render_pipeline: "text", chapter_count: CHAPTER_TITLES.length,
     chapters: CHAPTER_TITLES.map((title, offset) => ({ idx: offset + 1, title: `Chapter ${offset + 1}: ${title}` })),
-    progress: fixture.state.progress.get(WORK_ID) ?? null,
+    progress: fixture.state.progress.get(workId) ?? null,
   };
 }
 async function serveStatic(response, pathname) {
@@ -206,10 +208,17 @@ function startFixtureServer() {
       const workMatch = pathname.match(/^\/api\/v1\/works\/([\w-]+)$/);
       if (workMatch) {
         fixture.state.workGets.push(workMatch[1]);
-        return json(response, 200, workDetail(workMatch[1]));
+        const detail = workMatch[1] === BLANK_WORK_ID ? blankWorkDetail(fixture.state.progress.get(BLANK_WORK_ID) ?? null) : workDetail(workMatch[1]);
+        return json(response, 200, detail);
       }
       const chapterMatch = pathname.match(/^\/api\/v1\/works\/([\w-]+)\/chapters\/(\d+)$/);
       if (chapterMatch) {
+        if (chapterMatch[1] === BLANK_WORK_ID) {
+          const blankPayload = blankChapterPayload(Number(chapterMatch[2]));
+          if (!blankPayload) return json(response, 404, { error: "chapter_not_found" });
+          fixture.state.chapterGets.push({ work_id: chapterMatch[1], chapter_idx: blankPayload.chapter_idx, at: Date.now() });
+          return json(response, 200, blankPayload);
+        }
         const chapter = CHAPTERS.get(Number(chapterMatch[2]));
         if (!chapter) return json(response, 404, { error: "chapter_not_found" });
         fixture.state.chapterGets.push({ work_id: chapterMatch[1], chapter_idx: chapter.chapter_idx, at: Date.now() });
@@ -647,18 +656,6 @@ async function phasePreferences() {
   await sleep(500);
 }
 
-async function phaseChapterEnvelope() {
-  await page.evaluate("window.__novelHarness.init({ workId: 'novel-2', chapterIdx: 1, networkOnly: true })");
-  await sleep(350);
-  const state = await stateOf();
-  const proseText = await page.evaluate("document.getElementById('novel-prose').textContent");
-  const expectedText = CHAPTERS.get(1).html.replace(/<[^>]*>/g, "");
-  const jsonMarkers = ['"chapter"', '"html"', "chapter_idx", '"blocks"'].some((marker) => proseText.includes(marker));
-  check("direct-fetch fallback unwraps the {chapter:{html}} envelope (exact prose, no JSON)", state !== null && state.blockCount === CHAPTERS.get(1).blocks.length && state.workTitle === "Second Lantern" && proseText === expectedText && !jsonMarkers, `${state?.blockCount ?? 0} blocks, prose ${proseText.length}/${expectedText.length} chars, jsonMarkers=${jsonMarkers}`);
-  await page.evaluate("window.__novelHarness.init({})");
-  await sleep(350);
-}
-
 async function phaseOfflineCache() {
   const stats = await page.evaluate("window.__cache().stats()");
   check("TextCache cached the opened chapter", stats.chapters >= 1, `${stats.chapters} chapters`);
@@ -754,8 +751,9 @@ async function main() {
   await phasePaginated();
   await phaseSearch();
   await phasePreferences();
-  await phaseChapterEnvelope();
+  await phaseChapterEnvelope({ page, check, stateOf, sleep, chapters: CHAPTERS, workId: SECOND_WORK_ID, expectedTitle: "Second Lantern" });
   await phaseOfflineCache();
+  await phaseBlankFrontMatter({ page, check, fixture, stateOf, waitForNode, sleep, $text, reloadHarness });
   check("fixture served work/chapter/progress/prefs API traffic", fixture.state.workGets.length > 0 && fixture.state.chapterGets.length > 0 && fixture.state.progressPuts.length > 0 && fixture.state.prefsPatches.length > 0, JSON.stringify({ work: fixture.state.workGets.length, chapters: fixture.state.chapterGets.length, progress: fixture.state.progressPuts.length, prefs: fixture.state.prefsPatches.length }));
   check("zero console errors", consoleErrors.length === 0, consoleErrors.slice(0, 4).join(" | "));
   check("zero page errors (uncaught exceptions)", pageErrors.length === 0, pageErrors.slice(0, 4).join(" | "));

@@ -538,6 +538,7 @@
 
 .novel-settings__header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -546,6 +547,8 @@
 
 .novel-settings__header h2 {
   margin: 0;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
   font: var(--md-sys-typescale-title-large, 400 22px/28px system-ui, sans-serif);
   letter-spacing: var(--md-sys-typescale-title-large-tracking, 0);
 }
@@ -700,6 +703,38 @@
 .novel-toc__empty {
   padding: 12px 8px;
   color: var(--md-sys-color-on-surface-variant, #cac4d0);
+}
+
+/* W2-READER: blank/image-only front/back-matter rows stay listed but are not a
+   reading target. The badge text is the non-colour cue (M3 tonal chip); rows
+   keep the 48 dp height and wrap their label instead of overflowing. */
+.novel-toc__title {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.novel-toc__entry--blank {
+  flex-wrap: wrap;
+  cursor: default;
+  color: var(--md-sys-color-on-surface-variant, #cac4d0);
+}
+
+.novel-toc__entry--blank:hover {
+  background: transparent;
+}
+
+.novel-toc__badge {
+  flex: 0 0 auto;
+  margin-inline-start: auto;
+  padding: 2px 10px;
+  border: 1px solid var(--md-sys-color-outline-variant, #49454f);
+  border-radius: var(--md-sys-shape-full, 9999px);
+  background: var(--md-sys-color-surface-container-highest, #36343b);
+  color: var(--md-sys-color-on-surface-variant, #cac4d0);
+  font: var(--md-sys-typescale-label-small, 500 11px/16px system-ui, sans-serif);
+  letter-spacing: var(--md-sys-typescale-label-small-tracking, 0.03125rem);
+  white-space: nowrap;
 }
 
 /* ==========================================================================
