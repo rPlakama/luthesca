@@ -1,25 +1,34 @@
-//! Luthesca server entry point and graceful-shutdown lifecycle (T1.2).
+//! Luthesca server entry point and graceful-shutdown lifecycle.
 //!
 //! The binary stays a thin shell around the library: it initialises tracing and
 //! the Linux kernel primitives, resolves exactly one immutable
 //! [`luthesca_server::config::Config`], opens both SQLite databases, starts the
-//! [`FsyncBatcher`] durability engine, and then waits for `SIGTERM` / `SIGINT` /
-//! `SIGHUP` (InitialIMPL.md §A.1.4). On a signal it performs the ordered
-//! shutdown drain:
+//! [`FsyncBatcher`] durability engine, builds the shared Axum state, binds the
+//! configured listener and serves the assembled application until `SIGTERM` /
+//! `SIGINT` / `SIGHUP` (InitialIMPL.md §A.1.4, §A.1.5). On a signal it performs
+//! the ordered shutdown drain:
 //!
-//! 1. `sd_notify("STOPPING=1")` (best effort; no-op without systemd);
-//! 2. [`FsyncBatcherHandle::shutdown`] waits for any in-flight checkpoint,
-//!    runs `PRAGMA wal_checkpoint(TRUNCATE)` on `library.db` and `media.db`
-//!    (both `-wal` files end at 0 bytes) and caches its metrics;
-//! 3. bounded `PRAGMA optimize` on the write pools;
-//! 4. all five SQLite pools close in the blueprint order
+//! 1. stop accepting connections (`axum::serve` graceful shutdown, bounded by
+//!    `server.shutdown_drain_secs`) and publish the SSE `shutdown` event;
+//! 2. `sd_notify("STOPPING=1")` (best effort; no-op without systemd);
+//! 3. [`FsyncBatcher::shutdown`] waits for any in-flight checkpoint, runs
+//!    `PRAGMA wal_checkpoint(TRUNCATE)` on `library.db` and `media.db` (both
+//!    `-wal` files end at 0 bytes) and caches its metrics;
+//! 4. bounded `PRAGMA optimize` on the write pools;
+//! 5. all five SQLite pools close in the blueprint order
 //!    (`search`, `media`, `scan_write`, `library_read`, `library_write`);
-//! 5. glibc trims released heap pages and the process exits `0`.
+//! 6. glibc trims released heap pages, `sd_notify("STOPPED=1")` is sent and the
+//!    process exits `0`.
 //!
-//! The Axum HTTP router (T2.2) is not wired in yet, so between startup and the
-//! signal the process simply parks. Everything else — the config, the dual
-//! engine, the write-epoch durability loop and the shutdown sequence — is the
-//! real production path the router will later run inside.
+//! # HTTP assembly
+//!
+//! [`build_router_with_services`] owns the state-bearing API tree and the T2.2
+//! mutating-request guard; this binary merges the stateless T4.1 asset routes
+//! and the SPA fallback on top, then serves the result with
+//! `into_make_service_with_connect_info::<SocketAddr>()` so the login rate
+//! limiter can see the peer address. The T3.6 [`services::Services`] bundle is
+//! constructed here (picture the process exactly once) and shares the T1.2
+//! [`FsyncBatcherHandle`] for `/admin/diagnostics`.
 //!
 //! ## Hidden integration-test hooks (debug builds only)
 //!
@@ -31,10 +40,11 @@
 //!   through `library_write` (+ one `covers` row through `media`), bumping the
 //!   shared write epoch, then write the marker file
 //!   `<storage.data_dir>/luthesca-test-write-ready` and continue into the
-//!   normal signal loop;
+//!   normal HTTP + signal loop;
 //! * `--test-count`: print the number of `test-write-*` rows visible after a
 //!   restart to `<storage.data_dir>/luthesca-test-count`, then perform the
-//!   normal graceful shutdown and exit `0`.
+//!   normal graceful shutdown and exit `0`. It does not bind the HTTP listener,
+//!   so the count phase can never collide with the first phase's port.
 //!
 //! Neither hook is reachable through `env.yaml` and neither exists in release
 //! builds; they only exist to let the integration test exercise the real
@@ -46,12 +56,18 @@
 compile_error!("luthesca-server only supports target_os = \"linux\"");
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
+use axum::Router;
 use luthesca_server::config::Config;
+use luthesca_server::crypto::SecretKey;
 use luthesca_server::db::{Databases, DbPaths, Durability};
 use luthesca_server::fsync_batcher::{FsyncBatcher, FsyncBatcherConfig, FsyncBatcherHandle};
 use luthesca_server::linux;
+use luthesca_server::server::services::{self, Services};
+use luthesca_server::server::{AppState, assets, build_router_with_services};
+use tokio::net::TcpListener;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 
 /// Startup entry point: install process-level primitives, initialise logging,
@@ -76,13 +92,14 @@ async fn main() -> std::process::ExitCode {
     }
 }
 
-/// Full startup + signal lifecycle.
+/// Full startup, HTTP serving and signal lifecycle.
 async fn run() -> Result<()> {
     let config = Arc::new(Config::load().context("failed to load env.yaml")?);
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
         bind = %config.server.bind,
         port = config.server.port,
+        base_url = %config.server.base_url,
         data_dir = %config.storage.data_dir.display(),
         fsync_interval_secs = config.write_batch.fsync_interval_secs,
         max_wal_mib = config.write_batch.max_wal_mib,
@@ -95,21 +112,11 @@ async fn run() -> Result<()> {
         .context("failed to open the SQLite databases")?;
     databases.warm_startup().await;
 
-    let batcher_config = FsyncBatcherConfig::from_write_batch(&config.write_batch);
-    tracing::info!(
-        enabled = batcher_config.enabled,
-        interval_secs = batcher_config.interval.as_secs(),
-        max_wal_bytes = batcher_config.max_wal_bytes,
-        checkpoint_on_shutdown = batcher_config.checkpoint_on_shutdown,
-        idle_skip_checkpoint = batcher_config.idle_skip_checkpoint,
-        "fsync batcher configured"
-    );
-    let batcher = Arc::new(FsyncBatcher::new(batcher_config, databases.clone()));
-    let handle = batcher.start();
+    let (batcher, handle) = start_fsync_batcher(&config, &databases);
 
     // Installed before any test-hook write, so a signal sent immediately after
     // the readiness marker can never fall through to the default disposition.
-    let mut signals = ShutdownSignals::install()?;
+    let signals = ShutdownSignals::install()?;
 
     #[cfg(debug_assertions)]
     let mut count_only = false;
@@ -128,23 +135,181 @@ async fn run() -> Result<()> {
         }
     }
 
-    if !count_only {
-        // The Axum router arrives in T2.2; until then the durability engine is
-        // the whole service and this select is how the process stays alive.
-        let signal = signals.wait().await;
-        tracing::info!(signal, "shutdown signal received");
+    if count_only {
+        // The count hook only proves WAL durability through the real shutdown
+        // path; binding the listener here would race the previous phase's port.
+        return graceful_shutdown(&databases, &batcher).await;
     }
 
-    graceful_shutdown(&databases, handle).await
+    let state = build_state(&config, &databases)?;
+    services::sync_configured_libraries(&state)
+        .await
+        .context("failed to synchronise the configured libraries")?;
+
+    // The T3.6 integration services are process-wide (format registry, cover
+    // cache, SSE broadcast bus, single-flight scan slot); the T1.2 checkpointer
+    // handle is attached so `/admin/diagnostics` can report WAL metrics.
+    let services = Services::new(&state);
+    services.set_fsync(Arc::new(handle));
+
+    if let Err(missing) = assets::validate() {
+        tracing::warn!(
+            missing = %missing,
+            "embedded web client is incomplete; SPA routes answer 503 until it is built"
+        );
+    } else {
+        tracing::info!(
+            assets = assets::assets().len(),
+            "embedded web client and WASM package staged"
+        );
+    }
+
+    let listener = bind_listener(&config).await?;
+    let address = listener
+        .local_addr()
+        .context("failed to read the bound listener address")?;
+    let app = application_router(state, Arc::clone(&services));
+
+    linux::notify_ready();
+    tracing::info!(%address, base_url = %config.server.base_url, "HTTP server listening");
+
+    let signal = serve_until_shutdown(
+        listener,
+        app,
+        signals,
+        Arc::clone(&services),
+        config.server.shutdown_drain_secs,
+    )
+    .await;
+
+    // A failed accept loop still gets the ordered durability drain; the error
+    // is propagated after the WAL/pool cleanup so no committed write is lost.
+    let reason = match &signal {
+        Ok(signal) => *signal,
+        Err(_) => "HTTP server error",
+    };
+    let shutdown = graceful_shutdown_with_reason(&databases, &batcher, reason).await;
+    signal?;
+    shutdown
+}
+
+/// Builds the shared T2.2 application state (AES key, session pepper, limiter).
+fn build_state(config: &Arc<Config>, databases: &Databases) -> Result<AppState> {
+    let secret_key = SecretKey::load_or_create(&config.storage.key_file).with_context(|| {
+        format!(
+            "failed to load or create the secret key {}",
+            config.storage.key_file.display()
+        )
+    })?;
+    AppState::new(Arc::clone(config), databases.clone(), secret_key)
+        .context("failed to build the application state")
+}
+
+/// Starts the T1.2 durability loop and returns its owning handle.
+fn start_fsync_batcher(
+    config: &Config,
+    databases: &Databases,
+) -> (Arc<FsyncBatcher>, FsyncBatcherHandle) {
+    let batcher_config = FsyncBatcherConfig::from_write_batch(&config.write_batch);
+    tracing::info!(
+        enabled = batcher_config.enabled,
+        interval_secs = batcher_config.interval.as_secs(),
+        max_wal_bytes = batcher_config.max_wal_bytes,
+        checkpoint_on_shutdown = batcher_config.checkpoint_on_shutdown,
+        idle_skip_checkpoint = batcher_config.idle_skip_checkpoint,
+        "fsync batcher configured"
+    );
+    let batcher = Arc::new(FsyncBatcher::new(batcher_config, databases.clone()));
+    let handle = batcher.start();
+    (batcher, handle)
+}
+
+/// Binds the configured `server.bind`/`server.port` listener.
+async fn bind_listener(config: &Config) -> Result<TcpListener> {
+    let bind = config.server.bind.as_str();
+    let port = config.server.port;
+    TcpListener::bind((bind, port))
+        .await
+        .with_context(|| format!("failed to bind the HTTP listener on {bind}:{port}"))
+}
+
+/// Merges the state-bearing API router with the stateless T4.1 assets + SPA.
+fn application_router(state: AppState, services: Arc<Services>) -> Router {
+    build_router_with_services(state, services)
+        .merge(assets::router())
+        .fallback(assets::serve_spa)
+}
+
+/// Serves the assembled application until a termination signal arrives, then
+/// lets in-flight requests drain for at most `drain_secs`.
+///
+/// The SSE `shutdown` event is published as soon as the signal is observed, so
+/// already-connected browser tabs show the "server stopping" state while the
+/// drain runs. Connections that outlive the drain bound (for example a
+/// long-lived SSE stream) are closed by dropping the server future.
+async fn serve_until_shutdown(
+    listener: TcpListener,
+    app: Router,
+    mut signals: ShutdownSignals,
+    services: Arc<Services>,
+    drain_secs: u64,
+) -> Result<&'static str> {
+    // `watch` carries the signal name out of the shutdown future: the server
+    // future owns the receiver, this task keeps the sender for the final read.
+    let (signal_tx, mut signal_rx) = tokio::sync::watch::channel::<Option<&'static str>>(None);
+    let publisher = signal_tx.clone();
+    let events = services.events.clone();
+    drop(tokio::spawn(async move {
+        let signal = signals.wait().await;
+        tracing::info!(signal, "shutdown signal received");
+        events.publish_shutdown(signal);
+        if let Err(error) = publisher.send(Some(signal)) {
+            tracing::debug!(%error, "shutdown watcher dropped before the signal was delivered");
+        }
+    }));
+
+    let shutdown = async move {
+        if let Err(error) = signal_rx.wait_for(Option::is_some).await {
+            tracing::debug!(%error, "shutdown watcher sender dropped before the signal");
+        }
+    };
+    let server = axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown);
+    let drain_timeout = Duration::from_secs(drain_secs.max(1));
+
+    match tokio::time::timeout(drain_timeout, server).await {
+        Ok(Ok(())) => tracing::info!(drain_secs, "HTTP connections drained"),
+        Ok(Err(error)) => return Err(error).context("the HTTP server failed"),
+        Err(_) => tracing::warn!(
+            drain_secs,
+            "HTTP drain timed out; closing the remaining connections"
+        ),
+    }
+
+    Ok((*signal_tx.borrow()).unwrap_or("shutdown signal"))
 }
 
 /// Runs `PRAGMA wal_checkpoint(TRUNCATE)`, then `PRAGMA optimize`, then closes
 /// every pool in the blueprint order (§A.1.4 step 5).
-async fn graceful_shutdown(databases: &Databases, handle: FsyncBatcherHandle) -> Result<()> {
+async fn graceful_shutdown(databases: &Databases, batcher: &FsyncBatcher) -> Result<()> {
+    graceful_shutdown_with_reason(databases, batcher, "test-count").await
+}
+
+/// Graceful drain with the signal name in the logs.
+async fn graceful_shutdown_with_reason(
+    databases: &Databases,
+    batcher: &FsyncBatcher,
+    reason: &'static str,
+) -> Result<()> {
+    tracing::info!(reason, "beginning graceful shutdown");
+
     // systemd: announce the ordered stop before the potentially slow drain.
     linux::notify_stopping();
 
-    let report = handle.shutdown().await;
+    let report = batcher.shutdown().await;
     tracing::info!(
         mode = ?report.mode,
         library = ?report.library,
@@ -163,6 +328,12 @@ async fn graceful_shutdown(databases: &Databases, handle: FsyncBatcherHandle) ->
         last_synced_epoch = report.metrics.last_synced_epoch,
         "graceful shutdown complete"
     );
+
+    // `notify_stopping` already reported STOPPING; STOPPED closes the sd_notify
+    // lifecycle the way systemd expects for `Type=notify` services.
+    if let Err(error) = linux::sd_notify("STOPPED=1") {
+        tracing::debug!(%error, "sd_notify STOPPED=1 failed");
+    }
     Ok(())
 }
 
