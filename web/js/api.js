@@ -409,37 +409,43 @@ export function normalizeSearchResults(payload) {
   };
 }
 
-
 export const auth = {
-  /** GET /api/v1/setup — `{ needs_setup }` or 404/410 when locked. */
+  /** GET /api/v1/setup — `{ needs_setup, registration_enabled }` or 404/410 when locked. */
   async setupStatus(options = {}) {
     try {
       const data = await requestData("/setup", options);
       const needsSetup = data?.needs_setup ?? data?.needsSetup ?? data?.required ?? true;
-      return { needsSetup: Boolean(needsSetup), locked: false, data };
+      // REG-FE: registration_enabled = setup complete + operator enabled it.
+      const registrationEnabled = Boolean(data?.registration_enabled ?? data?.registrationEnabled);
+      return { needsSetup: Boolean(needsSetup), locked: false, registrationEnabled, data };
     } catch (error) {
-      if (error.status === 404 || error.status === 410) return { needsSetup: false, locked: true };
+      if (error.status === 404 || error.status === 410) return { needsSetup: false, locked: true, registrationEnabled: false };
       throw error;
     }
   },
 
   /** POST /api/v1/setup — one-time admin creation. */
   async setup({ username, displayName, password }, options = {}) {
-    const data = await requestData("/setup", {
-      ...options,
-      method: "POST",
-      body: { username, display_name: displayName ?? username, password },
-    });
+    const body = { username, display_name: displayName ?? username, password };
+    const data = await requestData("/setup", { ...options, method: "POST", body });
     return { account: normalizeAccount(data?.account ?? data), data };
   },
 
   /** POST /api/v1/auth/login — sets the session cookie + CSRF token. */
   async login({ username, password }, options = {}) {
-    const data = await requestData("/auth/login", {
-      ...options,
-      method: "POST",
-      body: { username, password },
-    });
+    const data = await requestData("/auth/login", { ...options, method: "POST", body: { username, password } });
+    return finishAuth(data);
+  },
+
+  /**
+   * POST /api/v1/auth/register — config-gated signup (201); same envelope as
+   * login (`{ account, csrf_token }` + HttpOnly cookie), so it reuses
+   * `finishAuth()` and auto-signs the new role=user account in.
+   */
+  async register({ username, displayName, password }, options = {}) {
+    const display = String(displayName ?? "").trim();
+    const body = { username, password, ...(display !== "" ? { display_name: display } : {}) };
+    const data = await requestData("/auth/register", { ...options, method: "POST", body });
     return finishAuth(data);
   },
 

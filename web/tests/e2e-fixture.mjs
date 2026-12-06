@@ -12,7 +12,7 @@
 import { createServer } from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 
 import {
   PIXEL_PNG,
@@ -32,6 +32,9 @@ import {
   chapterHtml,
   handleAdminAccountsRoutes,
   handleCollectionsRoutes,
+  handleRegistrationRoute,
+  issueSession,
+  FIXTURE_PASSWORD_MIN_CHARS,
 } from "./e2e-fixture-support.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -78,6 +81,10 @@ export async function startFixtureServer(options = {}) {
     scans: [],
     flushes: [],
     logins: [],
+    registrations: [],
+    // REG-FE config gate: tests toggle this to exercise disabled mode. The
+    // setup response only advertises it once setup is complete.
+    registrationEnabled: options.registrationEnabled !== false,
     sseClients: new Set(),
     sessionTtlMs: 6 * 3600_000,
   };
@@ -214,7 +221,18 @@ async function handleApi({ request, response, pathname, requestUrl, state, finis
   const session = sessionToken ? state.sessions.get(sessionToken) : null;
   const account = session ? state.accounts.find((entry) => entry.id === session.accountId) : null;
   const unsafe = !["GET", "HEAD", "OPTIONS"].includes(method);
-  const publicRoutes = new Set(["/api/v1/setup", "/api/v1/auth/login", "/api/v1/auth/logout", "/health"]);
+  const publicRoutes = new Set([
+    "/api/v1/setup", "/api/v1/auth/login", "/api/v1/auth/logout", "/api/v1/auth/register", "/health",
+  ]);
+  // Mirror the server's Origin guard for pre-auth mutations: a browser-sent
+  // Origin must match this fixture's origin (cross-origin signup/login POSTs
+  // are rejected before any handler runs).
+  const requestOrigin = request.headers.origin;
+  if (unsafe && requestOrigin && requestOrigin !== `http://${request.headers.host ?? ""}`) {
+    errorJson(response, 403, "origin", "Cross-origin request rejected");
+    finish(403);
+    return true;
+  }
   const isSessionToken = (value) => typeof value === "string" && /^[0-9a-f]{64}$/.test(value.trim());
   const queryCsrf = requestUrl.searchParams.get("csrf_token");
   const headerCsrf = request.headers["x-luthesca-csrf"];
@@ -239,7 +257,11 @@ async function handleApi({ request, response, pathname, requestUrl, state, finis
   // --- Setup -------------------------------------------------------------
   if (pathOnly === "/api/v1/setup") {
     if (method === "GET") {
-      json(response, 200, { needs_setup: state.accounts.length === 0 });
+      json(response, 200, {
+        needs_setup: state.accounts.length === 0,
+        // Frozen REG contract: only enabled once setup is complete.
+        registration_enabled: state.registrationEnabled !== false && state.accounts.length > 0,
+      });
       finish(200);
       return true;
     }
@@ -250,8 +272,8 @@ async function handleApi({ request, response, pathname, requestUrl, state, finis
         finish(410);
         return true;
       }
-      if (!body.username || String(body.password ?? "").length < 10) {
-        errorJson(response, 422, "invalid", "username and password (min 10 chars) are required");
+      if (!body.username || String(body.password ?? "").length < FIXTURE_PASSWORD_MIN_CHARS) {
+        errorJson(response, 422, "invalid", "username and password (min 8 chars) are required");
         finish(422);
         return true;
       }
@@ -278,6 +300,14 @@ async function handleApi({ request, response, pathname, requestUrl, state, finis
     }
   }
 
+  // --- Registration (REG-FE, config-gated public signup) ------------------
+  if (pathOnly === "/api/v1/auth/register" && method === "POST") {
+    await handleRegistrationRoute({
+      request, response, state, finish, cookieName: SESSION_COOKIE,
+    });
+    return true;
+  }
+
   // --- Auth --------------------------------------------------------------
   if (pathOnly === "/api/v1/auth/login" && method === "POST") {
     const body = await readBody(request) ?? {};
@@ -296,13 +326,7 @@ async function handleApi({ request, response, pathname, requestUrl, state, finis
       finish(401);
       return true;
     }
-    const token = randomBytes(32).toString("hex");
-    const csrf = randomBytes(32).toString("hex");
-    state.sessions.set(token, { accountId: found.id, csrf, createdAt: Date.now() });
-    response.setHeader(
-      "set-cookie",
-      `${SESSION_COOKIE}=${token}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${Math.floor(state.sessionTtlMs / 1000)}`,
-    );
+    const { csrf } = issueSession({ state, account: found, response, cookieName: SESSION_COOKIE });
     json(response, 200, { account: publicAccount(found), csrf_token: csrf });
     finish(200);
     return true;
@@ -693,17 +717,17 @@ if (isMain) {
   const setupResponse = await fetch(`${fixture.origin}/api/v1/setup`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ username: "admin", display_name: "Library Admin", password: "luthesca-dev" }),
+    body: JSON.stringify({ username: "admin", display_name: "Library Admin", password: "luthesca" }),
   });
   const setupPayload = await setupResponse.json().catch(() => null);
   if (setupResponse.ok) {
-    fixture.state.accounts[0].password = "luthesca-dev";
+    fixture.state.accounts[0].password = "luthesca";
     fixture.state.accounts[0].library_ids = fixture.state.libraries.map((library) => library.id);
     fixture.state.collections[0].account_id = fixture.state.accounts[0].id;
     fixture.state.collections[0].items = [{ work_id: "w0001" }, { work_id: "w0002" }, { work_id: "w0005" }];
   }
   console.log(`Luthesca T4.3 fixture server: ${fixture.origin}`);
-  console.log(`  sign in: admin / luthesca-dev`);
+  console.log(`  sign in: admin / luthesca`);
   console.log(`  static: web/index.html, /js/*, /css/*, /wasm/* (T4.1 pkg)`);
   void setupPayload;
 }

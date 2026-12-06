@@ -243,6 +243,9 @@ pub struct SecurityConfig {
     pub max_concurrent_kdf: u32,
     pub session_ttl_days: u32,
     pub login_rate_limit_per_min: u32,
+    /// Opt-in self-service sign-up (`POST /api/v1/auth/register`). Secure by
+    /// default: off, so only an administrator can create accounts.
+    pub allow_registration: bool,
 }
 
 /// UI theme defaults and client cache budget.
@@ -344,6 +347,7 @@ impl Default for SecurityConfig {
             max_concurrent_kdf: 4,
             session_ttl_days: 30,
             login_rate_limit_per_min: 10,
+            allow_registration: false,
         }
     }
 }
@@ -496,5 +500,46 @@ fn require(condition: bool, reason: impl Into<String>) -> Result<(), ConfigError
         Err(ConfigError::Invalid {
             reason: reason.into(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn allow_registration_defaults_to_false() {
+        let config = Config::default();
+        config.validate().expect("built-in defaults are valid");
+        assert!(
+            !config.security.allow_registration,
+            "self-service registration must be opt-in"
+        );
+    }
+
+    #[test]
+    fn allow_registration_is_parsed_as_a_strict_boolean() {
+        let enabled: Config =
+            serde_yaml_ng::from_str("security:\n  allow_registration: true\n").expect("parse");
+        assert!(enabled.security.allow_registration);
+        enabled.validate().expect("valid configuration");
+
+        let disabled: Config =
+            serde_yaml_ng::from_str("security:\n  allow_registration: false\n").expect("parse");
+        assert!(!disabled.security.allow_registration);
+
+        let invalid = serde_yaml_ng::from_str::<Config>("security:\n  allow_registration: maybe\n");
+        assert!(invalid.is_err(), "a non-boolean must fail at startup");
+    }
+
+    #[test]
+    fn shipped_example_keeps_registration_disabled() {
+        let example: Config = serde_yaml_ng::from_str(include_str!("../../../../env.yaml.example"))
+            .expect("env.yaml.example parses");
+        example.validate().expect("env.yaml.example is valid");
+        assert!(
+            !example.security.allow_registration,
+            "the shipped example must stay secure-by-default"
+        );
     }
 }

@@ -175,6 +175,7 @@ operator-level summary. Sizes are MiB unless stated.
 | `max_concurrent_kdf` | `4` | semaphore bounding scrypt CPU/RAM bursts |
 | `session_ttl_days` | `30` | session lifetime |
 | `login_rate_limit_per_min` | `10` | per-IP/username sliding window |
+| `allow_registration` | `false` | opt-in self-service sign-up (`POST /api/v1/auth/register`); new accounts are role `user` with no library access |
 
 **`ui`**
 
@@ -205,6 +206,43 @@ operator-level summary. Sizes are MiB unless stated.
 There is **no password recovery flow** by design: the server never stores a
 password it could hand back. An administrator resets a forgotten password
 from the admin console.
+
+## Self-service registration
+
+Registration is **off by default**. Opt in explicitly:
+
+```yaml
+security:
+  allow_registration: true
+```
+
+or, for container/NixOS deployments,
+`LUTHESCA_SECURITY_ALLOW_REGISTRATION=true`.
+
+When enabled, `POST /api/v1/auth/register` accepts
+`{"username", "password", "display_name"?}` and creates *one* account:
+
+- the same username, display-name and password policy as `/setup` applies
+  (usernames are compared **case-insensitively**, so `Alice` and `alice` are
+  the same account);
+- the new account always has role `user`, is active, and starts with **no
+  library access** — an administrator must grant library roots in
+  **Admin → Accounts** before the account can read anything;
+- the endpoint is public but rides the normal browser boundary: cross-origin
+  requests are rejected (`403 cross_origin_blocked`), attempts are rate
+  limited per client IP (`429 rate_limited`), and the successful response
+  logs the account in immediately (`201` + session cookie + CSRF token);
+- while no administrator exists the endpoint returns
+  `409 setup_required` — run `/setup` first.
+
+`GET /api/v1/setup` reports `registration_enabled`, which is true only when
+`security.allow_registration` is on **and** an administrator already exists.
+The admin console remains the management surface: deleting accounts, resetting
+passwords, disabling sign-in and granting libraries are administrator-only.
+Keep the default (`false`) unless the UI is reachable only by the intended
+audience (e.g. a trusted LAN behind the TLS reverse proxy); anyone who can
+load the same-origin UI can create an account, and sign-up does not verify an
+e-mail address or an invite token.
 
 ## Library roots and scanning
 
@@ -450,6 +488,11 @@ scan; `SIGINT` is the interactive Ctrl-C equivalent.
 - **Sessions:** `HttpOnly; SameSite=Lax; Secure` cookies, a CSRF token
   (`X-Luthesca-CSRF`), `Origin`/`Sec-Fetch-Site` checks on state-changing
   requests, and a per-IP/username login rate limit.
+- **Self-service registration:** **off by default** (`security.allow_registration`).
+  When enabled, sign-ups are same-origin only, per-IP rate limited, and every
+  new account is role `user` with no library access until an administrator
+  grants roots. Keep it off unless the same-origin UI is reachable only by the
+  intended audience; there is no e-mail verification or invite token.
 - **Redaction:** secret-bearing values use a `SecretString` wrapper whose
   `Debug`/`Display` emit `[redacted]`; logs and diagnostics never print
   passwords, tokens, session ciphertexts or provider keys.

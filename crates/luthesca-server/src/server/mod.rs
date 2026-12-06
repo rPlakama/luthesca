@@ -56,6 +56,7 @@ pub mod catalog;
 pub mod events;
 pub mod media;
 pub mod middleware;
+mod registration;
 pub mod services;
 pub mod user_state;
 
@@ -154,6 +155,15 @@ pub enum ApiError {
     /// `/api/v1/setup` is permanently locked because an account exists.
     #[error("setup is permanently locked")]
     SetupLocked,
+    /// No administrator exists yet; the caller must use `/api/v1/setup`.
+    #[error("setup required before registration")]
+    SetupRequired,
+    /// Self-service registration is disabled by configuration.
+    #[error("self-service registration is disabled")]
+    RegistrationDisabled,
+    /// The requested username is already in use (compared case-insensitively).
+    #[error("username is already taken")]
+    UsernameTaken,
     /// Sliding-window login limit exceeded; `Retry-After` is set.
     #[error("too many requests")]
     TooManyRequests { retry_after_secs: u64 },
@@ -195,6 +205,9 @@ impl ApiError {
             Self::CsrfRejected => "csrf_rejected",
             Self::BadRequest(_) => "invalid_request",
             Self::SetupLocked => "setup_locked",
+            Self::SetupRequired => "setup_required",
+            Self::RegistrationDisabled => "registration_disabled",
+            Self::UsernameTaken => "username_taken",
             Self::TooManyRequests { .. } => "rate_limited",
             Self::NotFound => "not_found",
             Self::Conflict => "conflict",
@@ -210,8 +223,10 @@ impl ApiError {
             Self::Forbidden | Self::CrossOriginBlocked | Self::CsrfRejected => {
                 StatusCode::FORBIDDEN
             }
+            Self::RegistrationDisabled => StatusCode::FORBIDDEN,
             Self::BadRequest(_) => StatusCode::BAD_REQUEST,
             Self::SetupLocked => StatusCode::GONE,
+            Self::SetupRequired | Self::UsernameTaken => StatusCode::CONFLICT,
             Self::TooManyRequests { .. } => StatusCode::TOO_MANY_REQUESTS,
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::Conflict => StatusCode::CONFLICT,
@@ -263,6 +278,9 @@ pub fn api_router() -> Router<AppState> {
     Router::new()
         .route("/health", get(health))
         .merge(auth::router())
+        // Public (cookie-less) but config-gated; still covered by the T2.2
+        // Origin/Sec-Fetch-Site guard installed by `build_router`.
+        .merge(registration::router())
         .merge(catalog::router())
         .merge(media::router())
         .merge(user_state::router())
@@ -334,6 +352,21 @@ mod tests {
                 "invalid_request",
             ),
             (ApiError::SetupLocked, StatusCode::GONE, "setup_locked"),
+            (
+                ApiError::SetupRequired,
+                StatusCode::CONFLICT,
+                "setup_required",
+            ),
+            (
+                ApiError::RegistrationDisabled,
+                StatusCode::FORBIDDEN,
+                "registration_disabled",
+            ),
+            (
+                ApiError::UsernameTaken,
+                StatusCode::CONFLICT,
+                "username_taken",
+            ),
             (
                 ApiError::TooManyRequests {
                     retry_after_secs: 7,

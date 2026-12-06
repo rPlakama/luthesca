@@ -166,6 +166,40 @@
   inline-size: 100%;
 }
 
+/* REG-FE: config-gated "Create account" affordance, separated from the
+   sign-in form by the M3 outline-variant divider (M3 secondary action). */
+.auth-switch {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-block-start: 24px;
+  padding-block-start: 20px;
+  border-block-start: 1px solid var(--md-sys-color-outline-variant);
+  text-align: center;
+}
+
+.auth-switch__label {
+  margin: 0;
+  color: var(--md-sys-color-on-surface-variant);
+  font: var(--md-sys-typescale-body-small);
+  letter-spacing: var(--md-sys-typescale-body-small-tracking);
+}
+
+.auth-switch .button {
+  inline-size: 100%;
+}
+
+/* Friendly server-config status (e.g. registration disabled mid-flight). */
+.auth-notice {
+  margin-block-start: 16px;
+  padding: 12px 16px;
+  border-radius: var(--md-sys-shape-md);
+  background: var(--md-sys-color-surface-container-highest);
+  color: var(--md-sys-color-on-surface);
+  font: var(--md-sys-typescale-body-medium);
+  letter-spacing: var(--md-sys-typescale-body-medium-tracking);
+}
+
 /* --------------------------------------------------------------------------
    Library: filter bar + virtualized grid mount
    -------------------------------------------------------------------------- */

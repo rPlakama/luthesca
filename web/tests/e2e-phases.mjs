@@ -22,7 +22,7 @@ export const DESKTOP = { width: 1440, height: 900 };
 export const MOBILE = { width: 390, height: 844 };
 
 const ADMIN_USER = process.env.E2E_ADMIN_USER ?? "admin";
-const ADMIN_PASSWORD = process.env.E2E_ADMIN_PASSWORD ?? "luthesca-dev";
+const ADMIN_PASSWORD = process.env.E2E_ADMIN_PASSWORD ?? "luthesca"; // 8 chars = server minimum
 
 /** Injected by runShellPhases() — module-level so the phases stay terse. */
 let check = () => {};
@@ -190,14 +190,16 @@ async function checkSetupFlow(page) {
     fields: ["setup-username", "setup-display-name", "setup-password", "setup-password-confirm"].every((id) => Boolean(document.getElementById(id))),
     submit: Boolean(document.querySelector(".auth-form button[type=submit]")),
     anonymous: document.documentElement.dataset.auth,
+    passwordMin: document.getElementById("setup-password")?.getAttribute("minlength"),
+    passwordHint: document.getElementById("setup-password-hint")?.textContent ?? "",
   }))()`);
-  check("/setup renders the one-time admin creation card", /Welcome to Luthesca/.test(setup.heading) && setup.fields && setup.submit, JSON.stringify(setup));
+  check("/setup renders the one-time admin creation card", /Welcome to Luthesca/.test(setup.heading) && setup.fields && setup.submit && setup.passwordMin === "8" && /at least 8/i.test(setup.passwordHint), JSON.stringify(setup));
   check("boot with zero accounts routes anonymous users to /setup", setup.anonymous === "anonymous");
   await checkOverflow(page, "/setup desktop");
   await setInput(page, "#setup-username", "admin");
   await setInput(page, "#setup-display-name", "Library Admin");
-  await setInput(page, "#setup-password", "luthesca-dev");
-  await setInput(page, "#setup-password-confirm", "luthesca-dev");
+  await setInput(page, "#setup-password", ADMIN_PASSWORD);
+  await setInput(page, "#setup-password-confirm", ADMIN_PASSWORD);
   await page.click(".auth-form button[type=submit]");
   await waitRoute(page, "/login");
   check("/setup POST → redirects to /login", true);

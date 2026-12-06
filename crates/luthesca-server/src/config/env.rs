@@ -153,6 +153,12 @@ pub(super) fn apply_env_overrides(config: &mut Config, env: &EnvMap) -> Result<(
         LOGIN_RATE_LIMIT_PER_MIN,
         config.security.login_rate_limit_per_min
     );
+    o!(
+        env,
+        bool SECURITY,
+        ALLOW_REGISTRATION,
+        config.security.allow_registration
+    );
     o!(env, UI, DEFAULT_THEME, config.ui.default_theme);
     o!(env, UI, COLOR_SPEC, config.ui.color_spec);
     o!(env, UI, COLOR_VARIANT, config.ui.color_variant);
@@ -198,5 +204,97 @@ fn parse_bool(name: &str, raw: &str) -> Result<bool, ConfigError> {
             name: name.to_string(),
             reason: format!("expected a boolean (true/false/1/0/on/off), got {other:?}"),
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+    use crate::config::DiscoveryPaths;
+
+    fn env(pairs: &[(&str, &str)]) -> EnvMap {
+        pairs
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+            .collect()
+    }
+
+    fn no_config_file() -> DiscoveryPaths {
+        DiscoveryPaths {
+            xdg_config_home: None,
+            home: None,
+            system_config: PathBuf::from("/nonexistent/luthesca/env.yaml"),
+            dotenv_candidates: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn allow_registration_can_be_enabled_from_the_environment() {
+        for value in ["true", "1", "yes", "on", "TRUE"] {
+            let mut config = Config::default();
+            apply_env_overrides(
+                &mut config,
+                &env(&[("LUTHESCA_SECURITY_ALLOW_REGISTRATION", value)]),
+            )
+            .expect("boolean override");
+            assert!(
+                config.security.allow_registration,
+                "value {value:?} must enable registration"
+            );
+        }
+
+        // The flat alias is accepted, and the sectioned spelling wins when both
+        // are set.
+        let mut config = Config::default();
+        apply_env_overrides(
+            &mut config,
+            &env(&[("LUTHESCA_ALLOW_REGISTRATION", "true")]),
+        )
+        .expect("flat alias");
+        assert!(config.security.allow_registration);
+        let mut config = Config::default();
+        apply_env_overrides(
+            &mut config,
+            &env(&[
+                ("LUTHESCA_ALLOW_REGISTRATION", "true"),
+                ("LUTHESCA_SECURITY_ALLOW_REGISTRATION", "false"),
+            ]),
+        )
+        .expect("sectioned override wins");
+        assert!(!config.security.allow_registration);
+    }
+
+    #[test]
+    fn invalid_allow_registration_override_is_rejected_with_the_variable_name() {
+        let mut config = Config::default();
+        let error = apply_env_overrides(
+            &mut config,
+            &env(&[("LUTHESCA_SECURITY_ALLOW_REGISTRATION", "maybe")]),
+        )
+        .expect_err("a non-boolean must be rejected");
+        assert!(matches!(error, ConfigError::Env { .. }), "{error}");
+        assert!(
+            error
+                .to_string()
+                .contains("LUTHESCA_SECURITY_ALLOW_REGISTRATION"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn allow_registration_env_override_flows_through_the_public_loader() {
+        let config = Config::from_sources(
+            &[],
+            &env(&[("LUTHESCA_SECURITY_ALLOW_REGISTRATION", "on")]),
+            &no_config_file(),
+        )
+        .expect("loader accepts the override");
+        assert!(config.security.allow_registration);
+
+        let defaults = Config::from_sources(&[], &EnvMap::new(), &no_config_file())
+            .expect("built-in defaults");
+        assert!(!defaults.security.allow_registration);
     }
 }

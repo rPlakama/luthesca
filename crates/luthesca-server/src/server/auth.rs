@@ -1,24 +1,21 @@
-//! Multi-account sessions, one-time `/setup` bootstrap, login/logout/me and RBAC.
+//! Multi-account sessions, one-time `/setup` bootstrap, login/logout/me, RBAC
+//! and self-service sign-up (InitialIMPL §3.2, §A.1.5) in `super::registration`.
 //!
-//! T2.2 (§3.2, §A.1.5):
-//!
-//! * `GET /api/v1/setup` exposes the `needs_setup` flag; `POST /api/v1/setup`
-//!   creates the first administrator exactly once through one atomic
-//!   `INSERT … SELECT … WHERE NOT EXISTS (SELECT 1 FROM accounts)` statement, so
-//!   racing bootstrap requests can never both succeed (`410 setup_locked`).
-//!   Passwords are scrypt-hashed, never echoed/logged/stored in plaintext.
-//! * `POST /api/v1/auth/login` verifies the scrypt hash, applies the per-IP +
-//!   per-username sliding-window limiter, runs a dummy scrypt verification for
-//!   unknown usernames (timing guard, T8), rotates the account session and
-//!   returns the session cookie plus the per-session CSRF token.
-//! * `POST /api/v1/auth/logout` revokes the session row and clears the cookie.
-//! * `GET /api/v1/auth/me` returns the profile, role, prefs and permitted
+//! * `GET /api/v1/setup` exposes `needs_setup` / `registration_enabled`;
+//!   `POST /api/v1/setup` creates the first administrator exactly once with
+//!   an atomic `INSERT … SELECT … WHERE NOT EXISTS (SELECT 1 FROM accounts)`,
+//!   so racing bootstraps cannot both win (`410 setup_locked`). Passwords are
+//!   scrypt-hashed and never logged, echoed or stored.
+//! * `POST /api/v1/auth/login` verifies the hash, applies the per-IP +
+//!   per-username limiter, runs a dummy verify for unknown usernames (timing
+//!   guard, T8), rotates the session and returns the session cookie plus the
+//!   per-session CSRF token; `POST /api/v1/auth/logout` revokes that session.
+//! * `GET /api/v1/auth/me` returns the public profile, role, prefs and granted
 //!   libraries — never a password hash, token or ciphertext.
 //!
 //! Session tokens are 256-bit CSPRNG values; SQLite stores only
-//! `HMAC-SHA256(pepper, token)` and the CSRF secret AES-256-GCM-encrypted with
-//! [`AAD_SESSION_CSRF`] (T3/T6). RBAC surface for later segments: the
-//! [`Authenticated`]/[`Admin`] extractors and [`can_read_library`] (T5).
+//! `HMAC-SHA256(pepper, token)` and the encrypted CSRF secret (T3/T6); the
+//! [`Authenticated`]/[`Admin`] extractors are the RBAC surface (T5).
 
 use axum::Router;
 use axum::extract::{FromRequestParts, Json, OptionalFromRequestParts, State};
@@ -193,6 +190,7 @@ struct SetupRequest {
 #[derive(Debug, Serialize)]
 struct SetupStatusResponse {
     needs_setup: bool,
+    registration_enabled: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -231,12 +229,15 @@ struct OkResponse {
 // Handlers
 // ---------------------------------------------------------------------------
 
-/// `GET /api/v1/setup`: whether the one-time bootstrap is still available.
+/// `GET /api/v1/setup`: bootstrap availability plus registration usability.
 async fn setup_status(
     State(state): State<AppState>,
 ) -> Result<Json<SetupStatusResponse>, ApiError> {
+    let setup_needed = needs_setup(&state).await?;
+    let registration_enabled = state.config.security.allow_registration && !setup_needed;
     Ok(Json(SetupStatusResponse {
-        needs_setup: needs_setup(&state).await?,
+        needs_setup: setup_needed,
+        registration_enabled,
     }))
 }
 
@@ -524,16 +525,16 @@ async fn revoke_session(state: &AppState, token_hash: &str) -> Result<(), ApiErr
         .map_err(|error| ApiError::database("revoke session", error))
 }
 
-struct CreatedSession {
-    token: SecretString,
-    csrf_token: SecretString,
-    expires_at: i64,
+pub(crate) struct CreatedSession {
+    pub(crate) token: SecretString,
+    pub(crate) csrf_token: SecretString,
+    pub(crate) expires_at: i64,
 }
 
 /// Mints a fresh session for `account_id` and rotates the account's previous
 /// session out ("session id regenerated on login"). Stores only the token hash
 /// and the encrypted CSRF secret.
-async fn create_session(
+pub(crate) async fn create_session(
     state: &AppState,
     account_id: &str,
     user_agent: Option<String>,
@@ -635,7 +636,7 @@ pub async fn can_read_library(
     Ok(granted.is_some())
 }
 
-async fn needs_setup(state: &AppState) -> Result<bool, ApiError> {
+pub(crate) async fn needs_setup(state: &AppState) -> Result<bool, ApiError> {
     let (accounts,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM accounts")
         .fetch_one(&state.databases.library_read)
         .await
@@ -718,7 +719,7 @@ fn parse_prefs(raw: &str) -> serde_json::Value {
     })
 }
 
-fn validate_username(raw: &str) -> Result<String, ApiError> {
+pub(crate) fn validate_username(raw: &str) -> Result<String, ApiError> {
     let username = raw.trim();
     let chars = username.chars().count();
     if chars == 0 || chars > MAX_USERNAME_CHARS {
@@ -737,7 +738,7 @@ fn validate_username(raw: &str) -> Result<String, ApiError> {
     Ok(username.to_owned())
 }
 
-fn validate_display_name(raw: Option<&str>, username: &str) -> Result<String, ApiError> {
+pub(crate) fn validate_display_name(raw: Option<&str>, username: &str) -> Result<String, ApiError> {
     let Some(raw) = raw else {
         return Ok(username.to_owned());
     };
@@ -758,7 +759,7 @@ fn validate_display_name(raw: Option<&str>, username: &str) -> Result<String, Ap
     Ok(display_name.to_owned())
 }
 
-fn validate_password_policy(password: &str) -> Result<(), ApiError> {
+pub(crate) fn validate_password_policy(password: &str) -> Result<(), ApiError> {
     if password.chars().count() < MIN_PASSWORD_CHARS {
         return Err(ApiError::BadRequest(
             "password must be at least 8 characters long",
@@ -780,7 +781,7 @@ fn validate_login_password(password: &str) -> Result<(), ApiError> {
 }
 
 /// Truncated `User-Agent` for session bookkeeping; never used for decisions.
-fn user_agent(headers: &HeaderMap) -> Option<String> {
+pub(crate) fn user_agent(headers: &HeaderMap) -> Option<String> {
     headers
         .get(header::USER_AGENT)
         .and_then(|value| value.to_str().ok())

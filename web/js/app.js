@@ -40,6 +40,10 @@ const state = {
   account: null,
   libraries: [],
   setupRequired: false,
+  // REG-FE: server-advertised config gate for self-service registration
+  // (`GET /api/v1/setup` → registration_enabled). Only trusted once setup is
+  // complete; refreshed on boot, sign-out, account switch and 401 expiry.
+  registrationEnabled: false,
   offline: false,
   sseStatus: "disconnected",
   route: null,
@@ -123,6 +127,7 @@ async function adoptSession(result) {
     }
   }
   state.setupRequired = false;
+  state.registrationEnabled = false;
   state.offline = false;
   if (result.csrfToken) api.setCsrfToken(result.csrfToken);
   document.documentElement.dataset.auth = state.account ? "authenticated" : "anonymous";
@@ -146,6 +151,31 @@ function applyAccountTheme() {
   }
 }
 
+/**
+ * Refresh the anonymous server-config surface: `/setup` reports both whether
+ * the one-time admin bootstrap is still pending and whether self-service
+ * registration is currently enabled (REG-FE). Network failures keep the last
+ * known values so an offline sign-in screen still renders.
+ */
+async function refreshSetupStatus() {
+  try {
+    const setup = await api.auth.setupStatus();
+    state.setupRequired = Boolean(setup.needsSetup);
+    state.registrationEnabled = Boolean(setup.registrationEnabled) && !state.setupRequired;
+  } catch (error) {
+    if (error?.status === 404 || error?.status === 410) {
+      state.setupRequired = false;
+      state.registrationEnabled = false;
+    } else if (error?.status !== 0) {
+      throw error;
+    }
+  }
+  return {
+    needsSetup: state.setupRequired,
+    registrationEnabled: state.registrationEnabled,
+  };
+}
+
 async function restoreSession() {
   try {
     const result = await api.auth.me();
@@ -155,11 +185,10 @@ async function restoreSession() {
     if (error?.status === 401) {
       api.setCsrfToken(null);
       try {
-        const setup = await api.auth.setupStatus();
-        state.setupRequired = Boolean(setup.needsSetup);
-      } catch (setupError) {
-        if (setupError?.status === 404 || setupError?.status === 410) state.setupRequired = false;
-        else state.setupRequired = false;
+        await refreshSetupStatus();
+      } catch {
+        state.setupRequired = false;
+        state.registrationEnabled = false;
       }
       document.documentElement.dataset.auth = "anonymous";
       return false;
@@ -191,9 +220,17 @@ async function signOut({ notify = true } = {}) {
   state.account = null;
   state.libraries = [];
   state.setupRequired = false;
+  state.registrationEnabled = false;
   setThemePreferences(null);
   document.documentElement.dataset.auth = "anonymous";
   shell.setAccount(null, []);
+  // REG-FE: refresh the config gate so the login card reflects the server's
+  // current registration setting after the session ends.
+  try {
+    await refreshSetupStatus();
+  } catch {
+    /* best effort — the sign-in screen still renders */
+  }
   if (notify) shell.notify("Signed out");
   await router.navigate("/login", { replace: true });
 }
@@ -212,9 +249,15 @@ async function switchAccount(username) {
   state.account = null;
   state.libraries = [];
   state.setupRequired = false;
+  state.registrationEnabled = false;
   setThemePreferences(null);
   shell.setAccount(null, []);
   shell.setPendingUsername(target);
+  try {
+    await refreshSetupStatus();
+  } catch {
+    /* best effort — the sign-in screen still renders */
+  }
   const query = target ? `?username=${encodeURIComponent(target)}` : "";
   await router.navigate(`/login${query}`, { replace: true });
 }
@@ -535,9 +578,30 @@ function makeViewContext(context, abort, cleanups) {
     debug: { patch: debugPatch },
     auth: {
       get setupRequired() { return state.setupRequired; },
+      get registrationEnabled() { return state.registrationEnabled; },
       pendingUsername: () => shell.pendingUsername(),
-      completeSetup: () => { state.setupRequired = false; },
-      markSetupComplete: () => { state.setupRequired = false; },
+      refreshSetupStatus: () => refreshSetupStatus(),
+      setRegistrationEnabled: (enabled) => { state.registrationEnabled = Boolean(enabled); },
+      markSetupRequired: () => {
+        state.setupRequired = true;
+        state.registrationEnabled = false;
+      },
+      completeSetup: async () => {
+        state.setupRequired = false;
+        try {
+          await refreshSetupStatus();
+        } catch {
+          state.registrationEnabled = false;
+        }
+      },
+      markSetupComplete: async () => {
+        state.setupRequired = false;
+        try {
+          await refreshSetupStatus();
+        } catch {
+          state.registrationEnabled = false;
+        }
+      },
       completeLogin: (result) => adoptSession(result),
     },
   };
@@ -619,15 +683,22 @@ function registerGlobalEvents() {
     console.error("[luthesca] unhandled rejection", event.reason);
   });
 
-  window.addEventListener("luthesca:unauthorized", () => {
+  window.addEventListener("luthesca:unauthorized", async () => {
     if (!state.account) return;
     disconnectSse();
     void teardownTextCache();
     state.account = null;
     state.libraries = [];
+    state.setupRequired = false;
+    state.registrationEnabled = false;
     api.setCsrfToken(null);
     shell.setAccount(null, []);
     document.documentElement.dataset.auth = "anonymous";
+    try {
+      await refreshSetupStatus();
+    } catch {
+      /* fall back to the cached anonymous config */
+    }
     shell.notify("Your session expired — sign in again.", { error: true });
     router.navigate(`/login?next=${encodeURIComponent(location.pathname)}`, { replace: true });
   });

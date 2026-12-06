@@ -6,15 +6,18 @@
  * ships and contains no application logic.
  */
 
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WEB_ROOT = path.resolve(HERE, "..");
 const REPO_ROOT = path.resolve(WEB_ROOT, "..");
 const WASM_ROOT = path.join(REPO_ROOT, "crates", "luthesca-wasm", "pkg");
+
+/** Mirrors `luthesca-server` `MIN_PASSWORD_CHARS` (server/auth.rs). */
+export const FIXTURE_PASSWORD_MIN_CHARS = 8;
 
 const MIME = {
   ".html": "text/html; charset=utf-8",
@@ -245,6 +248,86 @@ export function grantedLibraries(account, state) {
   return state.libraries
     .filter((library) => account.role === "admin" || granted.has(library.id))
     .map((library) => ({ id: library.id, name: library.name, media_type: library.media_type }));
+}
+
+/** Issue an HttpOnly session cookie + CSRF token (same shape as `create_session`). */
+export function issueSession({ state, account, response, cookieName }) {
+  const token = randomBytes(32).toString("hex");
+  const csrf = randomBytes(32).toString("hex");
+  state.sessions.set(token, { accountId: account.id, csrf, createdAt: Date.now() });
+  response.setHeader(
+    "set-cookie",
+    `${cookieName}=${token}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${Math.floor(state.sessionTtlMs / 1000)}`,
+  );
+  return { token, csrf };
+}
+
+const REGISTER_USERNAME_MAX = 64;
+const REGISTER_DISPLAY_NAME_MAX = 100;
+const REGISTER_PASSWORD_MIN_LENGTH = FIXTURE_PASSWORD_MIN_CHARS;
+const CONTROL_OR_SPACE = /[\s\u0000-\u001f\u007f]/;
+
+/**
+ * `POST /api/v1/auth/register` — test-only mirror of the config-gated signup
+ * contract: 409 setup_required before the first admin, 403
+ * registration_disabled when the toggle is off, 400 validation, 409
+ * username_taken (case-insensitive), 201 `{account, csrf_token}` + auto-login
+ * session cookie. New accounts are always role=user with no library grants.
+ */
+export async function handleRegistrationRoute({ request, response, state, finish, cookieName }) {
+  const body = await readBody(request) ?? {};
+  if (state.accounts.length === 0) {
+    errorJson(response, 409, "setup_required", "Setup has not been completed; use /setup");
+    finish(409);
+    return true;
+  }
+  if (state.registrationEnabled === false) {
+    errorJson(response, 403, "registration_disabled", "Self-service registration is disabled");
+    finish(403);
+    return true;
+  }
+  // Same validators as the real `/setup` + `/register` handlers.
+  const username = String(body.username ?? "").trim();
+  if (username.length === 0 || username.length > REGISTER_USERNAME_MAX || CONTROL_OR_SPACE.test(username)) {
+    errorJson(response, 400, "invalid_request", "username must be 1-64 characters without whitespace or control characters");
+    finish(400);
+    return true;
+  }
+  const password = String(body.password ?? "");
+  if (password.length < REGISTER_PASSWORD_MIN_LENGTH) {
+    errorJson(response, 400, "invalid_request", "password must be at least 8 characters long");
+    finish(400);
+    return true;
+  }
+  if (state.accounts.some((entry) => entry.username.toLowerCase() === username.toLowerCase())) {
+    errorJson(response, 409, "username_taken", "username is already taken");
+    finish(409);
+    return true;
+  }
+  const displayName = String(body.display_name ?? "").trim();
+  if (displayName.length > REGISTER_DISPLAY_NAME_MAX || /[\u0000-\u001f\u007f]/.test(displayName)) {
+    errorJson(response, 400, "invalid_request", "display_name must be at most 100 characters long");
+    finish(400);
+    return true;
+  }
+  const created = {
+    id: randomUUID(),
+    username,
+    display_name: displayName || username,
+    role: "user",
+    is_active: 1,
+    password,
+    prefs: {},
+    created_at: Date.now(),
+    updated_at: Date.now(),
+    library_ids: [],
+  };
+  state.accounts.push(created);
+  state.registrations.push({ accountId: created.id, username, at: Date.now() });
+  const { csrf } = issueSession({ state, account: created, response, cookieName });
+  json(response, 201, { account: publicAccount(created), csrf_token: csrf });
+  finish(201);
+  return true;
 }
 
 export function isPermitted(account, work, state) {
@@ -479,8 +562,8 @@ export async function handleAdminAccountsRoutes({ request, response, pathOnly, m
         finish(409);
         return true;
       }
-      if (String(body.password ?? "").length < 10) {
-        errorJson(response, 422, "invalid", "Password must be at least 10 characters");
+      if (String(body.password ?? "").length < FIXTURE_PASSWORD_MIN_CHARS) {
+        errorJson(response, 422, "invalid", "Password must be at least 8 characters");
         finish(422);
         return true;
       }
@@ -535,4 +618,161 @@ export async function handleAdminAccountsRoutes({ request, response, pathOnly, m
     return true;
   }
   return false;
+}
+
+
+/* ------------------------------------------------------------------------- */
+/* Evidence capture (REG-FE UI/M3 review artefacts)                          */
+
+const REG_SHOT_DIR = path.join(REPO_ROOT, ".nix-state", "reg-frontend", "shots");
+
+/** Full-page PNG evidence shot: snackbars/tooltips cleared, fixed nav hidden. */
+export async function captureEvidence(page, name) {
+  await mkdir(REG_SHOT_DIR, { recursive: true });
+  // Evidence only: dismiss snackbars/tooltips, hide the fixed compact nav so a
+  // full-page capture is not overpainted by it, and keep the taller auth card whole.
+  await page.evaluate(`(() => {
+    window.__luthesca?.shell?.clearSnackbars?.();
+    window.scrollTo(0, 0);
+    return true;
+  })()`);
+  await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 2, y: 2, button: "none", pointerType: "mouse" });
+  await new Promise((resolve) => setTimeout(resolve, 1900)); // M3 tooltip hide delay
+  const hiddenNav = await page.evaluate(`(() => { const nav = document.querySelector(".app-shell__bottom-nav"); if (!nav) return false; nav.style.visibility = "hidden"; return true; })()`);
+  const metrics = await page.send("Page.getLayoutMetrics", {});
+  const content = metrics.cssContentSize ?? metrics.contentSize ?? { width: 1440, height: 900 };
+  const viewportHeight = await page.evaluate("window.innerHeight");
+  const width = Math.ceil(content.width);
+  const height = Math.ceil(Math.max(content.height, viewportHeight));
+  const fullPage = content.height > viewportHeight + 1;
+  const { data } = await page.send("Page.captureScreenshot", {
+    format: "png",
+    fromSurface: true,
+    captureBeyondViewport: fullPage,
+    ...(fullPage ? { clip: { x: 0, y: 0, width, height, scale: 1 } } : {}),
+  });
+  if (hiddenNav) await page.evaluate(`document.querySelector(".app-shell__bottom-nav").style.visibility = ""`);
+  const file = path.join(REG_SHOT_DIR, `${name}.png`);
+  await writeFile(file, Buffer.from(data, "base64"));
+  console.log(`EVIDENCE  ${file}`);
+  return file;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Registration contract probes (REG-FE, test-only)                          */
+
+/** POST /api/v1/auth/register through Node fetch (no browser Origin header). */
+async function postRegistration(base, body, headers = {}) {
+  const response = await fetch(`${base}/api/v1/auth/register`, {
+    method: "POST",
+    headers: { "content-type": "application/json", ...headers },
+    body: JSON.stringify(body),
+  });
+  const payload = await response.json().catch(() => null);
+  return { status: response.status, payload, cookie: response.headers.get("set-cookie") ?? "" };
+}
+
+/**
+ * Direct contract probes for the frozen `POST /api/v1/auth/register` API,
+ * run against a live fixture (or a real server) with its `check` collector.
+ * `startFixture` starts a second, empty fixture for the setup_required case.
+ */
+export async function probeRegistrationContract({ origin, state, startFixture, check }) {
+  const valid = { username: "probe-reader", password: "probe-8c", display_name: "Probe Reader" };
+  const crossOrigin = await postRegistration(origin, { ...valid, username: "probe-origin" }, { origin: "http://evil.example" });
+  check(
+    "register endpoint rejects a cross-origin Origin header",
+    crossOrigin.status === 403 && /origin/i.test(crossOrigin.payload?.error?.code ?? ""),
+    `${crossOrigin.status} ${crossOrigin.payload?.error?.code ?? ""}`,
+  );
+
+  state.registrationEnabled = false;
+  const disabled = await postRegistration(origin, { ...valid, username: "probe-disabled" });
+  state.registrationEnabled = true;
+  check(
+    "register endpoint returns 403 registration_disabled when the config is off",
+    disabled.status === 403 && disabled.payload?.error?.code === "registration_disabled",
+    `${disabled.status} ${disabled.payload?.error?.code ?? ""}`,
+  );
+
+  const duplicate = await postRegistration(origin, { ...valid, username: "NewReader" });
+  check(
+    "register enforces unique usernames case-insensitively",
+    duplicate.status === 409 && duplicate.payload?.error?.code === "username_taken",
+    `${duplicate.status} ${duplicate.payload?.error?.code ?? ""}`,
+  );
+
+  const weak = await postRegistration(origin, { ...valid, username: "probe-weak", password: "short" });
+  check(
+    "register rejects passwords below the server policy with 400",
+    weak.status === 400 && /password/i.test(weak.payload?.error?.message ?? ""),
+    `${weak.status} ${weak.payload?.error?.message ?? ""}`,
+  );
+
+  const created = await postRegistration(origin, valid);
+  const csrf = created.payload?.csrf_token ?? "";
+  check(
+    "register returns 201 + CSRF token + HttpOnly session cookie (auto-login contract)",
+    created.status === 201 && /^[0-9a-f]{64}$/.test(csrf) && created.payload?.account?.role === "user"
+      && /luthesca_session=/.test(created.cookie) && /HttpOnly/i.test(created.cookie),
+    `${created.status} ${created.payload?.account?.role ?? ""}`,
+  );
+  const sessionToken = /luthesca_session=([0-9a-f]{64})/.exec(created.cookie)?.[1] ?? "";
+  const meResponse = await fetch(`${origin}/api/v1/auth/me`, {
+    headers: { cookie: `luthesca_session=${sessionToken}` },
+  });
+  const mePayload = await meResponse.json().catch(() => null);
+  check(
+    "register session cookie authenticates GET /auth/me",
+    meResponse.status === 200 && mePayload?.account?.username === "probe-reader",
+    `${meResponse.status} ${mePayload?.account?.username ?? ""}`,
+  );
+
+  const fresh = await startFixture();
+  try {
+    const beforeSetup = await postRegistration(fresh.origin, { username: "early-bird", password: "early-pass-1" });
+    check(
+      "register returns 409 setup_required before the first admin exists",
+      beforeSetup.status === 409 && beforeSetup.payload?.error?.code === "setup_required",
+      `${beforeSetup.status} ${beforeSetup.payload?.error?.code ?? ""}`,
+    );
+    const freshSetup = await fetch(`${fresh.origin}/api/v1/setup`);
+    const freshSetupBody = await freshSetup.json().catch(() => null);
+    check(
+      "GET /setup advertises registration_enabled=false while setup is pending",
+      freshSetupBody?.needs_setup === true && freshSetupBody?.registration_enabled === false,
+      JSON.stringify(freshSetupBody),
+    );
+    const shortSetup = await fetch(`${fresh.origin}/api/v1/setup`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username: "early-admin", password: "seven77" }),
+    });
+    check(
+      "setup endpoint rejects passwords below the server 8-char minimum",
+      shortSetup.status === 422,
+      String(shortSetup.status),
+    );
+    const okSetup = await fetch(`${fresh.origin}/api/v1/setup`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username: "early-admin", display_name: "Early Admin", password: "eight888" }),
+    });
+    const okSetupBody = await okSetup.json().catch(() => null);
+    check(
+      "setup endpoint accepts an exactly-8-char password (server minimum)",
+      okSetup.status === 201 && okSetupBody?.account?.role === "admin",
+      `${okSetup.status} ${okSetupBody?.account?.role ?? ""}`,
+    );
+  } finally {
+    await fresh.close();
+  }
+
+  const setupResponse = await fetch(`${origin}/api/v1/setup`);
+  const setupBody = await setupResponse.json().catch(() => null);
+  check(
+    "GET /setup advertises registration_enabled=true once setup is complete",
+    setupResponse.status === 200 && setupBody?.needs_setup === false && setupBody?.registration_enabled === true,
+    JSON.stringify(setupBody),
+  );
 }
