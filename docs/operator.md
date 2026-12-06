@@ -599,6 +599,37 @@ The flake exposes a hardened module (`nix/module.nix`) with
 }
 ```
 
+To manage libraries **from the web UI** instead of declaring them in Nix,
+turn on imperative mode. The module then generates a config with no library
+roots and rejects declarative library configuration at evaluation time:
+
+```nix
+services.luthesca = {
+  enable = true;
+  imperative = true;        # or the alias: settings.imperative = true;
+  port = 8088;
+  openFirewall = false;
+  # libraryRoots / settings.scanner.libraries / configFile must all stay
+  # empty/null in this mode; roots are added at runtime under
+  # Admin -> Libraries & Scanner and stored in library.db (they survive
+  # restarts and nixos-rebuild). Port/firewall/dataDir/cacheDir and other
+  # system options remain available.
+};
+```
+
+When `imperative = true`, `nix flake check` also verifies that declaring
+`libraryRoots`, `settings.scanner.libraries` or a hand-written `configFile`
+fails the module's assertions with an actionable message, and that the
+generated `env.yaml` contains no libraries and no `imperative` key. The
+`settings.imperative` alias must be a boolean when set; both spellings are
+OR-ed.
+
+Imperative mode is an **evaluation-time guardrail over module options**, not a
+runtime lock: environment overrides (`LUTHESCA_SCANNER_LIBRARIES`), systemd
+drop-ins or a hand-edited `env.yaml` can still inject declarative roots into
+the server. Keep those out of imperative deployments and use the web UI for
+library management.
+
 What the module does (matching the hardening profile):
 
 - runs a dedicated `luthesca` system user/group with `UMask=0077`;

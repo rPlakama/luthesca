@@ -324,6 +324,144 @@
       badFailingAssertions = badEvaluated.services.luthesca.failingAssertions;
       badDataDirFails = lib.any (message: lib.hasInfix "services.luthesca.dataDir" message) badFailingAssertions;
 
+      # Imperative ("UI-managed libraries") contract: `imperative = true`
+      # generates a config without declarative roots and rejects any library
+      # declaration; `settings.imperative = true` is accepted as an alias.
+      imperativeEvaluated = evalModule {
+        enable = true;
+        dataDir = "/var/lib/luthesca-imperative";
+        cacheDir = "/var/cache/luthesca-imperative";
+        imperative = true;
+        openFirewall = true;
+        port = 9099;
+      };
+      imperativeOk = imperativeEvaluated.services.luthesca.assertionsSatisfied;
+      imperativeAliasEvaluated = evalModule {
+        enable = true;
+        dataDir = "/var/lib/luthesca-imperative";
+        cacheDir = "/var/cache/luthesca-imperative";
+        settings.imperative = true;
+        settings.write_batch.fsync_interval_secs = 30;
+      };
+      imperativeAliasOk = imperativeAliasEvaluated.services.luthesca.assertionsSatisfied;
+      imperativeRootsEvaluated = evalModule {
+        enable = true;
+        dataDir = "/var/lib/luthesca-imperative";
+        cacheDir = "/var/cache/luthesca-imperative";
+        imperative = true;
+        libraryRoots = [ "/srv/library/manga" ];
+      };
+      imperativeRootsFails = lib.any (
+        message: lib.hasInfix "services.luthesca.imperative = true means library roots" message
+      ) imperativeRootsEvaluated.services.luthesca.failingAssertions;
+      imperativeLibrariesEvaluated = evalModule {
+        enable = true;
+        dataDir = "/var/lib/luthesca-imperative";
+        cacheDir = "/var/cache/luthesca-imperative";
+        imperative = true;
+        settings.scanner.libraries = [
+          {
+            id = "declared";
+            name = "Declared";
+            media_type = "manga";
+            paths = [ "/srv/library/declared" ];
+          }
+        ];
+      };
+      imperativeLibrariesFails = lib.any (
+        message: lib.hasInfix "services.luthesca.imperative = true forbids declarative library config" message
+      ) imperativeLibrariesEvaluated.services.luthesca.failingAssertions;
+      imperativeConfigFileEvaluated = evalModule {
+        enable = true;
+        dataDir = "/var/lib/luthesca-imperative";
+        cacheDir = "/var/cache/luthesca-imperative";
+        imperative = true;
+        configFile = "/etc/luthesca/env.yaml";
+      };
+      imperativeConfigFileFails = lib.any (
+        message: lib.hasInfix "services.luthesca.imperative = true requires configFile = null" message
+      ) imperativeConfigFileEvaluated.services.luthesca.failingAssertions;
+      imperativeAliasRootsEvaluated = evalModule {
+        enable = true;
+        dataDir = "/var/lib/luthesca-imperative";
+        cacheDir = "/var/cache/luthesca-imperative";
+        settings.imperative = true;
+        libraryRoots = [ "/srv/library/manga" ];
+      };
+      imperativeAliasRootsFails = lib.any (
+        message: lib.hasInfix "services.luthesca.imperative = true means library roots" message
+      ) imperativeAliasRootsEvaluated.services.luthesca.failingAssertions;
+      imperativeAliasLibrariesEvaluated = evalModule {
+        enable = true;
+        dataDir = "/var/lib/luthesca-imperative";
+        cacheDir = "/var/cache/luthesca-imperative";
+        settings.imperative = true;
+        settings.scanner.libraries = [
+          {
+            id = "declared";
+            name = "Declared";
+            media_type = "manga";
+            paths = [ "/srv/library/declared" ];
+          }
+        ];
+      };
+      imperativeAliasLibrariesFails = lib.any (
+        message: lib.hasInfix "services.luthesca.imperative = true forbids declarative library config" message
+      ) imperativeAliasLibrariesEvaluated.services.luthesca.failingAssertions;
+      imperativeAliasConfigFileEvaluated = evalModule {
+        enable = true;
+        dataDir = "/var/lib/luthesca-imperative";
+        cacheDir = "/var/cache/luthesca-imperative";
+        settings.imperative = true;
+        configFile = "/etc/luthesca/env.yaml";
+      };
+      imperativeAliasConfigFileFails = lib.any (
+        message: lib.hasInfix "services.luthesca.imperative = true requires configFile = null" message
+      ) imperativeAliasConfigFileEvaluated.services.luthesca.failingAssertions;
+      imperativeBothFlagsEvaluated = evalModule {
+        enable = true;
+        dataDir = "/var/lib/luthesca-imperative";
+        cacheDir = "/var/cache/luthesca-imperative";
+        imperative = true;
+        settings.imperative = false;
+        libraryRoots = [ "/srv/library/manga" ];
+      };
+      imperativeBothFlagsFails = lib.any (
+        message: lib.hasInfix "services.luthesca.imperative = true means library roots" message
+      ) imperativeBothFlagsEvaluated.services.luthesca.failingAssertions;
+      imperativeEmptyLibrariesEvaluated = evalModule {
+        enable = true;
+        dataDir = "/var/lib/luthesca-imperative";
+        cacheDir = "/var/cache/luthesca-imperative";
+        imperative = true;
+        settings.scanner.libraries = [ ];
+      };
+      imperativeEmptyLibrariesFails = lib.any (
+        message: lib.hasInfix "services.luthesca.imperative = true forbids declarative library config" message
+      ) imperativeEmptyLibrariesEvaluated.services.luthesca.failingAssertions;
+      imperativeBadAliasTypeEvaluated = evalModule {
+        enable = true;
+        dataDir = "/var/lib/luthesca-imperative";
+        cacheDir = "/var/cache/luthesca-imperative";
+        settings.imperative = "true";
+      };
+      imperativeBadAliasTypeFails = lib.any (
+        message: lib.hasInfix "services.luthesca.settings.imperative must be a boolean" message
+      ) imperativeBadAliasTypeEvaluated.services.luthesca.failingAssertions;
+      imperativeModuleValues = pkgs.writeText "luthesca-module-imperative-values.txt" ''
+        ASSERTIONS_OK=${lib.boolToString imperativeOk}
+        ALIAS_OK=${lib.boolToString imperativeAliasOk}
+        ROOTS_REJECTED=${lib.boolToString imperativeRootsFails}
+        LIBRARIES_REJECTED=${lib.boolToString imperativeLibrariesFails}
+        CONFIGFILE_REJECTED=${lib.boolToString imperativeConfigFileFails}
+        ALIAS_ROOTS_REJECTED=${lib.boolToString imperativeAliasRootsFails}
+        ALIAS_LIBRARIES_REJECTED=${lib.boolToString imperativeAliasLibrariesFails}
+        ALIAS_CONFIGFILE_REJECTED=${lib.boolToString imperativeAliasConfigFileFails}
+        BOTH_FLAGS_REJECTED=${lib.boolToString imperativeBothFlagsFails}
+        EMPTY_LIBRARIES_REJECTED=${lib.boolToString imperativeEmptyLibrariesFails}
+        BAD_ALIAS_TYPE_REJECTED=${lib.boolToString imperativeBadAliasTypeFails}
+      '';
+
       # ExecStart is the only value carrying a derivation string context; it is
       # checked structurally at eval time so the fast module checks never have
       # to build the server package (the VM checks build it once and reuse it).
@@ -420,6 +558,35 @@
           grep -q 'media_type: manga' "$config"
           grep -q '/srv/library/manga' "$config"
           grep -q '/bin/fd' "$config"
+          touch "$out"
+        '';
+
+        # Imperative-mode contract: valid config with no declarative roots, the
+        # settings.imperative alias, and the three rejected declarations.
+        "module-imperative" = pkgs.runCommand "check-luthesca-module-imperative" { } ''
+          set -eu
+          cat ${imperativeModuleValues} > "$out"
+          grep -qx 'ASSERTIONS_OK=true' "$out"
+          grep -qx 'ALIAS_OK=true' "$out"
+          grep -qx 'ROOTS_REJECTED=true' "$out"
+          grep -qx 'LIBRARIES_REJECTED=true' "$out"
+          grep -qx 'CONFIGFILE_REJECTED=true' "$out"
+          grep -qx 'ALIAS_ROOTS_REJECTED=true' "$out"
+          grep -qx 'ALIAS_LIBRARIES_REJECTED=true' "$out"
+          grep -qx 'ALIAS_CONFIGFILE_REJECTED=true' "$out"
+          grep -qx 'BOTH_FLAGS_REJECTED=true' "$out"
+          grep -qx 'EMPTY_LIBRARIES_REJECTED=true' "$out"
+          grep -qx 'BAD_ALIAS_TYPE_REJECTED=true' "$out"
+          config='${imperativeEvaluated.services.luthesca.generatedConfigFile}'
+          grep -q 'bind: 0.0.0.0' "$config"
+          grep -q 'port: 9099' "$config"
+          grep -q 'libraries: \[\]' "$config"
+          ! grep -q 'id: library-' "$config"
+          ! grep -q 'imperative' "$config"
+          alias_config='${imperativeAliasEvaluated.services.luthesca.generatedConfigFile}'
+          grep -q 'fsync_interval_secs: 30' "$alias_config"
+          grep -q 'libraries: \[\]' "$alias_config"
+          ! grep -q 'imperative' "$alias_config"
           touch "$out"
         '';
 

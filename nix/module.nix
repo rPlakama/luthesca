@@ -46,6 +46,22 @@ let
     types
     ;
 
+  # Imperative ("UI-managed") mode. `services.luthesca.imperative = true`
+  # declares that library roots are created/edited at runtime from the web UI
+  # (Admin -> Libraries & Scanner) and stored in library.db. The
+  # `settings.imperative = true` spelling is accepted as an alias so operators
+  # can keep the whole module config under `settings`; it is stripped before
+  # the typed env.yaml is generated (the server schema has no such key).
+  settingsImperativeRaw = lib.attrByPath [ "imperative" ] null cfg.settings;
+  settingsImperative = settingsImperativeRaw == true;
+  imperative = cfg.imperative || settingsImperative;
+  userSettings = removeAttrs cfg.settings [ "imperative" ];
+  declarativeLibraries =
+    let
+      scanner = userSettings.scanner or null;
+    in
+    lib.isAttrs scanner && scanner ? libraries;
+
   # ---------------------------------------------------------------------------
   # Generated `env.yaml`
   # ---------------------------------------------------------------------------
@@ -98,8 +114,9 @@ let
     };
   };
 
-  # Explicit options seed the defaults; `settings` wins on any overlapping key.
-  generatedSettings = lib.recursiveUpdate defaultSettings cfg.settings;
+  # Explicit options seed the defaults; `settings` wins on any overlapping key
+  # (`settings.imperative` is an alias for the top-level option, not env.yaml).
+  generatedSettings = lib.recursiveUpdate defaultSettings userSettings;
 
   yamlFormat = pkgs.formats.yaml { };
 
@@ -203,6 +220,25 @@ let
       # literal cannot accidentally be copied into the store.
       assertion = cfg.configFile == null || lib.hasPrefix "/" (toString cfg.configFile);
       message = "services.luthesca.configFile must be an absolute path.";
+    }
+    {
+      assertion = settingsImperativeRaw == null || lib.isBool settingsImperativeRaw;
+      message = "services.luthesca.settings.imperative must be a boolean (true/false) when set; use services.luthesca.imperative or settings.imperative = true.";
+    }
+    # ---------------------------------------------------------------------
+    # Imperative mode: libraries are managed from the web UI, never declared.
+    # ---------------------------------------------------------------------
+    {
+      assertion = !imperative || cfg.libraryRoots == [ ];
+      message = "services.luthesca.imperative = true means library roots are managed from the web UI; remove services.luthesca.libraryRoots (or set imperative = false).";
+    }
+    {
+      assertion = !imperative || !declarativeLibraries;
+      message = "services.luthesca.imperative = true forbids declarative library config: remove settings.scanner.libraries and add roots from Admin -> Libraries & Scanner instead.";
+    }
+    {
+      assertion = !imperative || cfg.configFile == null;
+      message = "services.luthesca.imperative = true requires configFile = null: a hand-written env.yaml could declare library roots outside the web UI. Either keep the generated config or set imperative = false.";
     }
   ];
 
@@ -367,6 +403,24 @@ in
         value is serialized to YAML as-is, so it must match the typed schema in
         `crates/luthesca-server/src/config/schema.rs`. Ignored when `configFile`
         is set.
+      '';
+    };
+
+    imperative = mkOption {
+      type = types.bool;
+      default = false;
+      description = ''
+        Manage library roots imperatively from the web UI instead of
+        declaratively. With `true`, the admin adds/edits/removes roots under
+        **Admin → Libraries & Scanner**; they are stored in
+        `''${dataDir}/library.db` and survive restarts without editing
+        `env.yaml`. Declarative library configuration is rejected by eval-time
+        assertions (`libraryRoots`, `settings.scanner.libraries`, and
+        `configFile` must all be empty/`null`) while system options such as
+        `port`, `openFirewall`, `bindAddress`, `dataDir` and `cacheDir` stay
+        available. The `settings.imperative = true` spelling is accepted as an
+        alias and is not written to the generated `env.yaml`; both spellings are
+        OR-ed, and `settings.imperative` values must be booleans.
       '';
     };
 
