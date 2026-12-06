@@ -1,0 +1,340 @@
+//! In-module fixture tests for the comic archive adapters (synthetic fixtures).
+
+use super::cache::{cache_key, sanitize_key};
+use super::*;
+use image::{ImageFormat, Rgb, RgbImage};
+use std::io::{Cursor, Write};
+use tempfile::TempDir;
+
+fn png_bytes(seed: u8) -> Vec<u8> {
+    let image = RgbImage::from_fn(4, 3, |x, y| Rgb([seed, (x % 256) as u8, (y % 256) as u8]));
+    let mut output = Cursor::new(Vec::new());
+    image
+        .write_to(&mut output, ImageFormat::Png)
+        .expect("png fixture");
+    output.into_inner()
+}
+
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = flate2::Crc::new();
+    crc.update(bytes);
+    crc.sum()
+}
+
+fn rar_block(block_type: u8, body: &[u8]) -> Vec<u8> {
+    let mut raw = vec![block_type];
+    raw.extend_from_slice(&0u16.to_le_bytes());
+    raw.extend_from_slice(&u16::try_from(7 + body.len()).unwrap().to_le_bytes());
+    raw.extend_from_slice(body);
+    let mut block = Vec::new();
+    block.extend_from_slice(&u16::try_from(crc32(&raw) & 0xffff).unwrap().to_le_bytes());
+    block.extend_from_slice(&raw);
+    block
+}
+
+fn rar4_archive(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut archive = vec![0x52, 0x61, 0x72, 0x21, 0x1a, 0x07, 0x00];
+    archive.extend_from_slice(&rar_block(0x73, &[0u8; 6]));
+    for (name, data) in entries {
+        let size = u32::try_from(data.len()).unwrap();
+        let mut body = Vec::new();
+        body.extend_from_slice(&size.to_le_bytes());
+        body.extend_from_slice(&size.to_le_bytes());
+        body.push(3);
+        body.extend_from_slice(&crc32(data).to_le_bytes());
+        body.extend_from_slice(&0x5a1f_2c00u32.to_le_bytes());
+        body.push(20);
+        body.push(0x30);
+        body.extend_from_slice(&u16::try_from(name.len()).unwrap().to_le_bytes());
+        body.extend_from_slice(&0x20u32.to_le_bytes());
+        body.extend_from_slice(name.as_bytes());
+        archive.extend_from_slice(&rar_block(0x74, &body));
+        archive.extend_from_slice(data);
+    }
+    archive.extend_from_slice(&rar_block(0x7b, &[]));
+    archive
+}
+
+fn zip_bytes(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, data) in entries {
+        writer
+            .start_file(*name, zip::write::SimpleFileOptions::default())
+            .expect("zip entry");
+        writer.write_all(data).expect("zip bytes");
+    }
+    writer.finish().expect("zip finish").into_inner()
+}
+
+fn tar_bytes(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut builder = tar::Builder::new(Vec::new());
+    for (name, data) in entries {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(u64::try_from(data.len()).unwrap());
+        header.set_mode(0o644);
+        header.set_cksum();
+        builder
+            .append_data(&mut header, *name, *data)
+            .expect("tar entry");
+    }
+    builder.finish().expect("tar finish");
+    builder.into_inner().expect("tar bytes")
+}
+
+fn fixture(dir: &TempDir, name: &str, bytes: &[u8]) -> PathBuf {
+    let path = dir.path().join(name);
+    std::fs::write(&path, bytes).expect("fixture write");
+    path
+}
+
+fn adapter(dir: &TempDir) -> ArchiveAdapter {
+    ArchiveAdapter::with_budget(dir.path().join("unpacked"), 1024).expect("adapter")
+}
+
+#[tokio::test]
+async fn cbz_natural_order_comic_info_pages_and_slip() {
+    let dir = TempDir::new().unwrap();
+    let comic = b"<ComicInfo><Title>Volume 1</Title><Series>Saga</Series><Number>2</Number><Writer>Ada</Writer></ComicInfo>";
+    let path = fixture(
+        &dir,
+        "vol.cbz",
+        &zip_bytes(&[
+            ("Ch. 10.png", &png_bytes(10)),
+            ("Ch. 2.png", &png_bytes(2)),
+            ("ComicInfo.xml", comic),
+        ]),
+    );
+    let archive = probe(&path).expect("probe cbz");
+    let order: Vec<&str> = archive
+        .pages
+        .iter()
+        .map(|page| page.name.as_str())
+        .collect();
+    assert_eq!(order, ["Ch. 2.png", "Ch. 10.png"]);
+    let info = archive.comic_info.expect("comic info");
+    assert_eq!(info.title.as_deref(), Some("Volume 1"));
+    assert_eq!(info.writer.as_deref(), Some("Ada"));
+    let adapter = adapter(&dir);
+    let work = adapter.inspect(&path).await.expect("inspect");
+    assert_eq!((work.format_id, work.page_count), ("cbz", 2));
+    assert_eq!(work.author.as_deref(), Some("Ada"));
+    assert!(work.cover.is_some());
+    let record = WorkRecord::new("w", "cbz", RenderPipeline::Pages, &path);
+    let page = adapter
+        .read_page(&record, 1, &AcceptCaps::browser())
+        .await
+        .expect("page");
+    assert_eq!(page.mime, crate::formats::MIME_PNG);
+    assert_eq!((page.width, page.height), (4, 3));
+    assert!(matches!(
+        adapter.read_page(&record, 5, &AcceptCaps::browser()).await,
+        Err(FormatError::PageOutOfRange { .. })
+    ));
+    let slip = fixture(&dir, "slip.cbz", &zip_bytes(&[("../evil.png", b"x")]));
+    assert!(matches!(probe(&slip), Err(FormatError::PathTraversal(_))));
+    assert!(validate_entry_name("/etc/passwd").is_err());
+    assert!(validate_entry_name("C:/evil").is_err());
+    assert!(validate_entry_name("a\0b").is_err());
+    assert!(validate_entry_name("nested/ok.png").is_ok());
+}
+
+#[tokio::test]
+async fn cbt_tar_pages_are_read_by_scan() {
+    let dir = TempDir::new().unwrap();
+    let path = fixture(
+        &dir,
+        "vol.tar",
+        &tar_bytes(&[("001.png", &png_bytes(1)), ("002.png", &png_bytes(2))]),
+    );
+    let adapter = adapter(&dir);
+    let work = adapter.inspect(&path).await.expect("inspect tar");
+    assert_eq!((work.format_id, work.page_count), ("cbt", 2));
+    let record = WorkRecord::new("t", "cbt", RenderPipeline::Pages, &path);
+    let page = adapter
+        .read_page(&record, 1, &AcceptCaps::browser())
+        .await
+        .expect("tar page");
+    assert_eq!(page.mime, crate::formats::MIME_PNG);
+}
+
+#[tokio::test]
+async fn cb7_sevenz_unpacks_once() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("vol.cb7");
+    let mut writer = sevenz_rust2::ArchiveWriter::create(&path).expect("7z writer");
+    for seed in [1u8, 2] {
+        let data = png_bytes(seed);
+        writer
+            .push_archive_entry(
+                sevenz_rust2::ArchiveEntry::new_file(&format!("00{seed}.png")),
+                Some(data.as_slice()),
+            )
+            .expect("7z entry");
+    }
+    writer.finish().expect("7z finish");
+    let adapter = adapter(&dir);
+    let work = adapter.inspect(&path).await.expect("inspect 7z");
+    assert_eq!((work.format_id, work.page_count), ("cb7", 2));
+    let record = WorkRecord::new("s", "cb7", RenderPipeline::Pages, &path);
+    adapter
+        .read_page(&record, 0, &AcceptCaps::browser())
+        .await
+        .expect("7z page");
+    assert_eq!(adapter.cache().resident_works(), 1);
+    assert!(adapter.cache().resident_bytes() > 0);
+    adapter
+        .read_page(&record, 1, &AcceptCaps::browser())
+        .await
+        .expect("cached page");
+
+    // Simulate a concurrent work evicting this one from the hot cache: the
+    // page read must re-unpack instead of failing with ENOENT.
+    for index in 0..4u32 {
+        let staging = adapter.cache().begin().expect("staging");
+        std::fs::create_dir_all(staging.join("pages")).expect("page dir");
+        std::fs::write(
+            staging.join("pages").join(page_file_name(index)),
+            vec![0u8; 1024],
+        )
+        .expect("dummy page");
+        adapter
+            .cache()
+            .commit(&format!("evict-{index}"), &staging, 1024)
+            .expect("dummy commit");
+    }
+    adapter
+        .read_page(&record, 0, &AcceptCaps::browser())
+        .await
+        .expect("re-unpack after eviction");
+}
+
+#[tokio::test]
+async fn cbr_rar_synthetic_archive_reads_pages() {
+    let dir = TempDir::new().unwrap();
+    let first = png_bytes(7);
+    let second = png_bytes(8);
+    let path = fixture(
+        &dir,
+        "vol.cbr",
+        &rar4_archive(&[("Ch. 1.png", &first), ("Ch. 2.png", &second)]),
+    );
+    let adapter = adapter(&dir);
+    let work = adapter.inspect(&path).await.expect("inspect cbr");
+    assert_eq!((work.format_id, work.page_count), ("cbr", 2));
+    let record = WorkRecord::new("r", "cbr", RenderPipeline::Pages, &path);
+    adapter
+        .read_page(&record, 0, &AcceptCaps::browser())
+        .await
+        .expect("cbr page 0");
+    let page = adapter
+        .read_page(&record, 1, &AcceptCaps::browser())
+        .await
+        .expect("cbr page 1");
+    assert_eq!(page.mime, crate::formats::MIME_PNG);
+    assert_eq!(adapter.cache().resident_works(), 1);
+}
+
+#[tokio::test]
+async fn container_magic_overrides_extension() {
+    let dir = TempDir::new().unwrap();
+    let first = png_bytes(1);
+
+    // RAR bytes behind a `.cbz` name (scanner classifies by magic -> cbr).
+    let rar_path = fixture(
+        &dir,
+        "vol.cbz",
+        &rar4_archive(&[("Ch. 1.png", &first), ("Ch. 2.png", &png_bytes(2))]),
+    );
+    let archive = probe(&rar_path).expect("probe magic rar");
+    assert_eq!(archive.kind, ArchiveKind::Rar);
+    let adapter = adapter(&dir);
+    let record = WorkRecord::new("magic-1", "cbr", RenderPipeline::Pages, &rar_path);
+    let page = adapter
+        .read_page(&record, 0, &AcceptCaps::browser())
+        .await
+        .expect("rar page served from a .cbz-named file");
+    assert_eq!(page.mime, crate::formats::MIME_PNG);
+
+    // 7z bytes behind a `.zip` name (scanner classifies by magic -> cb7).
+    let sevenz_path = dir.path().join("vol.zip");
+    let mut writer = sevenz_rust2::ArchiveWriter::create(&sevenz_path).expect("7z writer");
+    writer
+        .push_archive_entry(
+            sevenz_rust2::ArchiveEntry::new_file("001.png"),
+            Some(first.as_slice()),
+        )
+        .expect("7z entry");
+    writer.finish().expect("7z finish");
+    let archive = probe(&sevenz_path).expect("probe magic 7z");
+    assert_eq!(archive.kind, ArchiveKind::SevenZ);
+    let record = WorkRecord::new("magic-2", "cb7", RenderPipeline::Pages, &sevenz_path);
+    adapter
+        .read_page(&record, 0, &AcceptCaps::browser())
+        .await
+        .expect("7z page served from a .zip-named file");
+}
+
+#[test]
+fn bomb_ratio_is_rejected_before_decompression() {
+    let dir = TempDir::new().unwrap();
+    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    writer
+        .start_file("bomb.png", zip::write::SimpleFileOptions::default())
+        .expect("bomb start");
+    let zeros = [0u8; STREAM_CHUNK];
+    for _ in 0..128 {
+        writer.write_all(&zeros).expect("bomb zeros");
+    }
+    let bytes = writer.finish().expect("bomb finish").into_inner();
+    let path = fixture(&dir, "bomb.cbz", &bytes);
+    assert!(matches!(probe(&path), Err(FormatError::TooLarge(_))));
+    assert!(matches!(
+        check_entry_limits("page.png", MAX_PAGE_ENTRY_BYTES + 1, 1),
+        Err(FormatError::TooLarge(_))
+    ));
+    assert!(matches!(
+        check_entry_limits("ComicInfo.xml", MAX_META_ENTRY_BYTES + 1, 1),
+        Err(FormatError::TooLarge(_))
+    ));
+}
+
+#[test]
+fn hot_cache_evicts_lru_and_keys_are_safe() {
+    let dir = TempDir::new().unwrap();
+    let cache = HotUnpackCache::new(dir.path().join("unpacked"), 100).expect("cache");
+    for (key, bytes) in [("first", 60u64), ("second", 60u64)] {
+        let staging = cache.begin().expect("begin");
+        std::fs::create_dir_all(staging.join(PAGE_DIR)).expect("page dir");
+        std::fs::write(
+            staging.join(PAGE_DIR).join(page_file_name(0)),
+            vec![0u8; 60],
+        )
+        .expect("page bytes");
+        cache.commit(key, &staging, bytes).expect("commit");
+    }
+    assert_eq!((cache.resident_bytes(), cache.resident_works()), (60, 1));
+    assert!(!cache.contains("first"));
+    assert!(cache.contains("second"));
+    let path = fixture(&dir, "a b.cbz", b"data");
+    let key = cache_key(&path).expect("key");
+    assert_eq!(key, cache_key(&path).expect("stable key"));
+    assert!(key.chars().all(|character| character.is_ascii_hexdigit()));
+    assert!(!sanitize_key("../weird key").contains(".."));
+    std::fs::write(&path, b"changed").expect("rewrite");
+    assert_ne!(key, cache_key(&path).expect("changed key"));
+}
+
+#[test]
+fn malformed_archives_and_comic_info_helpers() {
+    let dir = TempDir::new().unwrap();
+    let broken = fixture(&dir, "broken.cbr", b"Rar!\x1a\x07\x00garbage");
+    assert!(matches!(probe(&broken), Err(FormatError::InvalidData(_))));
+    let text = fixture(&dir, "plain.txt", b"hi");
+    assert!(matches!(probe(&text), Err(FormatError::Unsupported(_))));
+    assert_eq!(ArchiveKind::from_extension("ZIP"), Some(ArchiveKind::Zip));
+    let info = parse_comic_info(
+        b"<ComicInfo><Title>A &amp; B</Title><X>y</X><Writer>W</Writer></ComicInfo>",
+    );
+    assert_eq!(info.title.as_deref(), Some("A & B"));
+    assert_eq!(info.writer.as_deref(), Some("W"));
+}
