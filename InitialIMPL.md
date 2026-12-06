@@ -1058,13 +1058,13 @@ lustheca/
 > 2. **Review (`[ ] Review`):** Run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, all task verification gates, and audit against `InitialIMPL.md` (zero `unwrap`, `SAFETY:` on every `unsafe`, zero secret leaks, strict scope hygiene).
 > 3. **Commit (`[ ] Commit`):** Mark `[x]` on all three checkboxes for the task in `InitialIMPL.md` and create a single atomic Git commit with the task's commit subject.
 
-#### Progress Overview (`14 / 21` Tasks Completed)
+#### Progress Overview (`15 / 21` Tasks Completed)
 | Segment | Title | Tasks | Completed |
 | :--- | :--- | :--- | :--- |
 | **M0** | Foundation, Nix & Linux Core | `T0.1` – `T0.3` (3) | `3 / 3` |
 | **M1** | Dual SQLite Engine & Batched `fsync` Durability | `T1.1` – `T1.2` (2) | `2 / 2` |
 | **M2** | OpenSSL Security, Multi-Account Auth & Middleware | `T2.1` – `T2.2` (2) | `2 / 2` |
-| **M3** | `fd` Scanner, Format Adapters, Covers, Colors & Hybrid Search | `T3.1` – `T3.6` (6) | `4 / 6` |
+| **M3** | `fd` Scanner, Format Adapters, Covers, Colors & Hybrid Search | `T3.1` – `T3.6` (6) | `5 / 6` |
 | **M4** | WASM Core & Material 3 Expressive Web Shell (Desktop + Mobile) | `T4.1` – `T4.3` (3) | `2 / 3` |
 | **M5** | High-Speed WASM Readers & Client Text-Only Cache | `T5.1` – `T5.3` (3) | `1 / 3` |
 | **M6** | NixOS Hardening, End-to-End Gates & Release Polish | `T6.1` – `T6.2` (2) | `0 / 2` |
@@ -1146,7 +1146,7 @@ lustheca/
 - **Commit Subject:** `feat(formats): add fixed-page adapters for comic archives, images, MuPDF, and DjVu`
 
 ##### `T3.4` — Reflowable Text `FormatAdapter`s (`ammonia`-Sanitized)
-- **Status:** `[ ] Impl`  `[ ] Review`  `[ ] Commit`
+- **Status:** `[x] Impl`  `[x] Review`  `[x] Commit`
 - **Scope & Files:** `crates/luthesca-server/src/formats/{epub.rs,fb2.rs,mobi.rs,markup.rs,plain.rs,office.rs,rtf.rs}`. Implements EPUB 2/3 (+ `epub_fxl` fixed-layout routing), `.fb2`/`.fb2.zip`, `.mobi`/`.azw`/`.azw3`/`.kf8`, `.html`/`.htm`/`.xhtml`, `.txt` (`chardetng` + `encoding_rs` + chapter splitter), `.md`, `.docx`/`.odt`, `.rtf`, all sanitized through strict `ammonia`.
 - **Review Gate:** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, fixture tests for every text adapter, Shift-JIS/UTF-16 `.txt` encoding test, `epub_fxl` classification test, and XSS payload stripping tests (`<script>`, `onload=`, `javascript:`).
 - **Commit Subject:** `feat(formats): add reflowable text adapters with ammonia sanitization`
