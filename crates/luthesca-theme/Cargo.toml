@@ -1,6 +1,6 @@
 [package]
 name = "luthesca-theme"
-version = "0.0.1"
+version = "0.0.2"
 edition.workspace = true
 rust-version.workspace = true
 description = "Shared Material 3 HCT color engine for Luthesca (WASM-safe, no server deps)"

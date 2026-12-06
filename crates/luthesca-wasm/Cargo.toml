@@ -1,6 +1,6 @@
 [package]
 name = "luthesca-wasm"
-version = "0.0.1"
+version = "0.0.2"
 edition.workspace = true
 rust-version.workspace = true
 description = "wasm-bindgen client core for Luthesca (canvas manga/PDF reader, reflowable paginator, virtual grid)"

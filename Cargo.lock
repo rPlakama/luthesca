@@ -2052,7 +2052,7 @@ dependencies = [
 
 [[package]]
 name = "luthesca-server"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "ammonia",
  "anyhow",
@@ -2110,14 +2110,14 @@ dependencies = [
 
 [[package]]
 name = "luthesca-theme"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "material-colors",
 ]
 
 [[package]]
 name = "luthesca-wasm"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "getrandom 0.4.3",
  "js-sys",

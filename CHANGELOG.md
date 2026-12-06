@@ -3,17 +3,24 @@
 All notable changes to Luthesca are documented here. The project follows
 semantic versioning once it leaves 0.x.
 
-## Unreleased
+## 0.0.2 — "Polish"
 
 ### Scanner progress
 
 - The admin scanner HUD now answers "how much?" during the long `fd` walk: the
   server streams discovery counts (`stage_progress {stage:"discover",
-  processed:<files found>, total:0}`) roughly five times a second, so the panel
-  shows a growing *files found* count instead of a dead "Scanning…" line, and
-  the elapsed time ticks every second while the scan runs. After discovery the
-  existing determinate `processed/total (percent%)` extraction/commit progress
-  and the wavy M3 bar are unchanged.
+  processed:<files found>, total:0}`) immediately, roughly five times a second,
+  so the panel shows a growing *files found* count instead of a dead
+  "Scanning…" line, and the elapsed time ticks every second while the scan
+  runs. Once discovery finishes, the existing determinate
+  `processed/total (percent%)` extraction/commit progress and the wavy M3 bar
+  are unchanged; the discovery bar stays honestly indeterminate with
+  scan-specific ARIA text (no fabricated percentage).
+- Scan HUD polish: the determinate extraction bar clears the
+  indeterminate classes/wavy animation; a `total=0` stage after a completed
+  scan no longer keeps a stale 100 %; the idle Admin card announces
+  "No scan running"; sign-out stops the elapsed ticker and hides the HUD;
+  completion settles the last-scan line with no stale ticker.
 
 ## 0.0.1 — "a blazing fast library, init."
 
