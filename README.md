@@ -2,7 +2,7 @@
 
 Luthesca is a selfhosted Library, it's designed for multi-account access, to be light and a reliable reader. It contains many technologies already used by other Projects (Musika and ao3instance). (Mangas, Novels and Books)
 
-**Status:** Initial implementation complete — all 21 tracker tasks (M0–M6) are implemented and committed (one task = one commit), the release gates are green, and the Material 3 UI has been deep-audited against the official Material You 3 / M3 Expressive guidance (see [`docs/ui-audit/report.md`](docs/ui-audit/report.md)). See [`InitialIMPL.md`](InitialIMPL.md) for the tracker and [`docs/operator.md`](docs/operator.md) for running, configuring, backing up and troubleshooting an instance.
+**Status:** Initial implementation complete — all 21 tracker tasks (M0–M6) are implemented and committed (one task = one commit), the release gates are green, the Material 3 UI has been deep-audited against the official Material You 3 / M3 Expressive guidance (see [`docs/ui-audit/report.md`](docs/ui-audit/report.md)), and an optional, config-gated self-service registration flow (default off) is verified on the real server in [`docs/registration/README.md`](docs/registration/README.md). See [`InitialIMPL.md`](InitialIMPL.md) for the tracker and [`docs/operator.md`](docs/operator.md) for running, configuring, backing up and troubleshooting an instance.
 
 The project is Linux-only and Nix-first: the flake pins the Rust toolchain, the WASM pipeline (`wasm32-unknown-unknown` + wasm-bindgen + `wasm-opt`), `fd`, OpenSSL, SQLite and the book/archive format libraries. The server is a single self-contained executable with the HTML/CSS/ES-module/WebAssembly UI embedded.
 
@@ -11,6 +11,10 @@ The project is Linux-only and Nix-first: the flake pins the Rust toolchain, the 
 - **Multi-account library** with per-account library-root ACLs, isolated
   progress/bookmarks/collections/history and a first-run `/setup` admin
   bootstrap (no default passwords).
+- **Optional self-service registration** (config-gated, default off): with
+  `security.allow_registration: true` the sign-in screen advertises a
+  "Create account" action, and new accounts get role `user` with **no**
+  library access until an administrator grants roots in Admin → Accounts.
 - **Wide format coverage**: manga/archive formats (`.cbz`/`.zip`, `.cbr`/`.rar`,
   `.cb7`/`.7z`, `.cbt`/`.tar`, loose image dirs), fixed-page PDF/XPS and DjVu,
   and reflowable books (EPUB 2/3, FB2, MOBI/AZW3, HTML, TXT, Markdown,

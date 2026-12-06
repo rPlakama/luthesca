@@ -895,6 +895,10 @@ security:
   max_concurrent_kdf: 4
   session_ttl_days: 30
   login_rate_limit_per_min: 10
+  # Demo-only: exercise the opt-in self-service registration UI/API. The
+  # product default stays false (env.yaml.example) and every account created
+  # here still gets role "user" with no library access until an admin grants it.
+  allow_registration: true
 
 ui:
   default_theme: "dark"
