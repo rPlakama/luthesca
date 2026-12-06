@@ -1,0 +1,13 @@
+# Local reference clones (never committed)
+references/
+
+# Build & local runtime artifacts
+/target
+/result
+/.env
+env.yaml
+
+# Nix evaluation/build caches kept inside the repo so sandboxed, read-only-HOME
+# runs work (see flake.nix devShell shellHook).
+/.nix-cache/
+/.nix-state/

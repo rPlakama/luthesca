@@ -1,0 +1,5 @@
+# Companion to Cargo.toml's [workspace.lints.clippy] deny floor.
+# Test code may unwrap/expect fixtures and asserts; production code is still
+# held to the deny floor. Same split as MUSIKA/ao3instance.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
