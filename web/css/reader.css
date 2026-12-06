@@ -22,13 +22,16 @@
    ========================================================================== */
 .novel-reader {
   --novel-hud-gap: 8px;
-  --novel-hud-size: 44px;
+  /* M3 floating toolbar (M3-CO20): 64 dp high with 48 dp icon-button targets. */
+  --novel-hud-size: 48px;
+  --novel-hud-height: 64px;
+  --novel-hud-bottom: 16px;
   position: relative;
   display: flex;
   flex-direction: column;
   gap: 12px;
   min-height: 100%;
-  padding-block: 0 max(96px, env(safe-area-inset-bottom));
+  padding-block: 0 max(calc(var(--novel-hud-bottom) + var(--novel-hud-height) + 24px), env(safe-area-inset-bottom));
   color: var(--md-sys-color-on-surface, #e6e0e9);
   font-family: var(--md-sys-typescale-font-family, system-ui, sans-serif);
   inline-size: 100%;
@@ -42,8 +45,8 @@
 }
 
 .novel-reader :focus-visible {
-  outline: 3px solid var(--md-sys-color-primary, #d0bcff);
-  outline-offset: 2px;
+  outline: var(--md-sys-focus-ring-width, 2px) solid var(--md-sys-focus-ring-color, var(--md-sys-color-primary, #d0bcff));
+  outline-offset: var(--md-sys-focus-ring-offset, 2px);
   border-radius: var(--md-sys-shape-xs, 4px);
 }
 
@@ -62,21 +65,23 @@
 
 .novel-reader__kicker {
   margin: 0;
-  font: 500 12px/16px var(--md-sys-typescale-font-family, system-ui, sans-serif);
-  letter-spacing: 0.08em;
+  font: var(--md-sys-typescale-label-medium, 500 12px/16px system-ui, sans-serif);
+  letter-spacing: var(--md-sys-typescale-label-medium-tracking, 0.03125rem);
   text-transform: uppercase;
   color: var(--md-sys-color-on-surface-variant, #cac4d0);
 }
 
 .novel-reader__title {
   margin: 0;
-  font: 400 clamp(20px, 2.4vw, 26px)/1.25 var(--md-sys-typescale-font-family, system-ui, sans-serif);
+  font: var(--md-sys-typescale-title-large, 400 22px/28px system-ui, sans-serif);
+  letter-spacing: var(--md-sys-typescale-title-large-tracking, 0);
   color: var(--md-sys-color-on-surface, #e6e0e9);
 }
 
 .novel-reader__chapter {
   margin: 0;
-  font: 500 14px/20px var(--md-sys-typescale-font-family, system-ui, sans-serif);
+  font: var(--md-sys-typescale-label-large, 500 14px/20px system-ui, sans-serif);
+  letter-spacing: var(--md-sys-typescale-label-large-tracking, 0.00625rem);
   color: var(--md-sys-color-primary, #d0bcff);
 }
 
@@ -119,7 +124,7 @@
 .novel-stage--paged .novel-prose {
   transform: translate3d(0, 0, 0);
   will-change: transform;
-  transition: transform var(--md-sys-motion-standard, 160ms) var(--md-sys-motion-ease, cubic-bezier(0.2, 0, 0, 1));
+  transition: transform var(--md-sys-motion-standard, 160ms) var(--md-sys-motion-easing-standard, cubic-bezier(0.2, 0, 0, 1));
 }
 
 /* One wrapper per deterministic top-level block; flow-root keeps the inner
@@ -266,12 +271,13 @@
   align-items: center;
   gap: 4px;
   width: min(560px, calc(100vw - 24px));
+  min-block-size: 56px;
   margin-inline: auto;
-  padding: 6px 8px 6px 12px;
+  padding: 4px 8px 4px 12px;
   border-radius: var(--md-sys-shape-full, 9999px);
   background: var(--md-sys-color-surface-container-high, #2b2930);
   color: var(--md-sys-color-on-surface, #e6e0e9);
-  box-shadow: var(--md-sys-elevation-3, 0 8px 24px rgb(0 0 0 / 32%));
+  box-shadow: var(--md-sys-elevation-3);
   font-family: var(--md-sys-typescale-font-family, system-ui, sans-serif);
 }
 
@@ -281,18 +287,20 @@
 
 .novel-search > svg {
   flex: 0 0 auto;
-  inline-size: 20px;
-  block-size: 20px;
+  inline-size: 24px;
+  block-size: 24px;
   color: var(--md-sys-color-on-surface-variant, #cac4d0);
 }
 
 .novel-search__input {
   flex: 1 1 auto;
   min-inline-size: 0;
+  min-block-size: 48px;
   border: 0;
   background: transparent;
   color: inherit;
-  font: 500 15px/22px var(--md-sys-typescale-font-family, system-ui, sans-serif);
+  font: var(--md-sys-typescale-body-large, 400 16px/24px system-ui, sans-serif);
+  letter-spacing: var(--md-sys-typescale-body-large-tracking, 0.03125rem);
   padding: 6px 4px;
 }
 
@@ -300,31 +308,36 @@
   color: var(--md-sys-color-on-surface-variant, #cac4d0);
 }
 
+/* U3-16 / U6-04: keyboard focus must be visible on the reader search field. */
 .novel-search__input:focus-visible {
-  outline: none;
+  outline: var(--md-sys-focus-ring-width, 2px) solid var(--md-sys-focus-ring-color, var(--md-sys-color-primary, #d0bcff));
+  outline-offset: 2px;
+  border-radius: var(--md-sys-shape-sm, 8px);
 }
 
 .novel-search__count {
   flex: 0 0 auto;
   min-inline-size: 44px;
   text-align: end;
-  font: 500 13px/18px var(--md-sys-typescale-font-family, system-ui, sans-serif);
+  font: var(--md-sys-typescale-label-medium, 500 12px/16px system-ui, sans-serif);
+  letter-spacing: var(--md-sys-typescale-label-medium-tracking, 0.03125rem);
   font-variant-numeric: tabular-nums;
   color: var(--md-sys-color-on-surface-variant, #cac4d0);
 }
 
+/* U6-02: 48x48 targets inside the 56 dp search bar. */
 .novel-search__button {
   display: inline-grid;
   place-items: center;
-  min-inline-size: 36px;
-  min-block-size: 36px;
+  min-inline-size: 48px;
+  min-block-size: 48px;
   padding: 0;
   border: 0;
   border-radius: var(--md-sys-shape-full, 9999px);
   background: transparent;
   color: var(--md-sys-color-on-surface-variant, #cac4d0);
   cursor: pointer;
-  transition: background-color var(--md-sys-motion-quick, 120ms) var(--md-sys-motion-ease, cubic-bezier(0.2, 0, 0, 1));
+  transition: background-color var(--md-sys-motion-quick, 120ms) var(--md-sys-motion-easing-standard, cubic-bezier(0.2, 0, 0, 1));
 }
 
 .novel-search__button:hover {
@@ -332,16 +345,18 @@
 }
 
 .novel-search__button svg {
-  inline-size: 18px;
-  block-size: 18px;
+  inline-size: 24px;
+  block-size: 24px;
 }
 
 /* ==========================================================================
    Floating HUD (pill toolbar, §B.1.3)
    ========================================================================== */
+/* Floating pill toolbar (§B.1.3 Reader HUD; M3-CO20): 64 dp high, pill shape,
+   surface-container-high, elevation level 2 (U3-17), ≥16 dp outside margin. */
 .novel-hud {
   position: fixed;
-  inset-block-end: calc(var(--novel-hud-gap) + env(safe-area-inset-bottom, 0px));
+  inset-block-end: max(var(--novel-hud-bottom), env(safe-area-inset-bottom, 0px));
   inset-inline: 0;
   z-index: 50;
   display: flex;
@@ -349,12 +364,13 @@
   gap: 2px;
   width: max-content;
   max-inline-size: calc(100vw - 24px);
+  min-block-size: var(--novel-hud-height, 64px);
   margin-inline: auto;
-  padding: 6px;
+  padding: 8px;
   border-radius: var(--md-sys-shape-full, 9999px);
   background: var(--md-sys-color-surface-container-high, #2b2930);
   color: var(--md-sys-color-on-surface, #e6e0e9);
-  box-shadow: var(--md-sys-elevation-3, 0 10px 30px rgb(0 0 0 / 34%));
+  box-shadow: var(--md-sys-elevation-2);
   font-family: var(--md-sys-typescale-font-family, system-ui, sans-serif);
 }
 
@@ -363,6 +379,8 @@
   place-items: center;
   inline-size: var(--novel-hud-size);
   block-size: var(--novel-hud-size);
+  min-inline-size: var(--novel-hud-size);
+  min-block-size: var(--novel-hud-size);
   padding: 0;
   border: 0;
   border-radius: var(--md-sys-shape-full, 9999px);
@@ -370,17 +388,18 @@
   color: var(--md-sys-color-on-surface-variant, #cac4d0);
   cursor: pointer;
   transition:
-    background-color var(--md-sys-motion-quick, 120ms) var(--md-sys-motion-ease, cubic-bezier(0.2, 0, 0, 1)),
-    color var(--md-sys-motion-quick, 120ms) var(--md-sys-motion-ease, cubic-bezier(0.2, 0, 0, 1));
+    background-color var(--md-sys-motion-quick, 120ms) var(--md-sys-motion-easing-standard, cubic-bezier(0.2, 0, 0, 1)),
+    color var(--md-sys-motion-quick, 120ms) var(--md-sys-motion-easing-standard, cubic-bezier(0.2, 0, 0, 1));
 }
 
 .novel-hud__button[hidden] {
   display: none;
 }
 
+/* U2-11 / M3-E09: activated controls use the secondary-container pair. */
 .novel-hud__button[aria-pressed="true"] {
-  background: var(--md-sys-color-primary-container, #4f378b);
-  color: var(--md-sys-color-on-primary-container, #eaddff);
+  background: var(--md-sys-color-secondary-container, #4a4458);
+  color: var(--md-sys-color-on-secondary-container, #e8def8);
 }
 
 .novel-hud__button:hover {
@@ -393,16 +412,17 @@
 }
 
 .novel-hud__button svg {
-  inline-size: 20px;
-  block-size: 20px;
+  inline-size: 24px;
+  block-size: 24px;
 }
 
 .novel-hud__label {
   display: inline-block;
-  min-inline-size: 56px;
-  padding-inline: 6px;
+  min-inline-size: 44px;
+  padding-inline: 4px;
   text-align: center;
-  font: 500 13px/18px var(--md-sys-typescale-font-family, system-ui, sans-serif);
+  font: var(--md-sys-typescale-label-large, 500 14px/20px system-ui, sans-serif);
+  letter-spacing: var(--md-sys-typescale-label-large-tracking, 0.00625rem);
   font-variant-numeric: tabular-nums;
   color: var(--md-sys-color-on-surface, #e6e0e9);
 }
@@ -428,13 +448,14 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-block-size: 40px;
-  padding: 0 16px;
+  min-block-size: 48px;
+  padding: 0 20px;
   border: 0;
   border-radius: var(--md-sys-shape-full, 9999px);
   background: var(--md-sys-color-surface-container-high, #2b2930);
   color: var(--md-sys-color-on-surface, #e6e0e9);
-  font: 500 13px/18px var(--md-sys-typescale-font-family, system-ui, sans-serif);
+  font: var(--md-sys-typescale-label-large, 500 14px/20px system-ui, sans-serif);
+  letter-spacing: var(--md-sys-typescale-label-large-tracking, 0.00625rem);
   cursor: pointer;
 }
 
@@ -444,8 +465,8 @@
 }
 
 .novel-nav__button svg {
-  inline-size: 18px;
-  block-size: 18px;
+  inline-size: 24px;
+  block-size: 24px;
 }
 
 .novel-reader[data-mode="paginated"] .novel-chapter-nav {
@@ -465,7 +486,7 @@
 
 .novel-status {
   position: fixed;
-  inset-block-end: calc(var(--novel-hud-gap) + 64px + env(safe-area-inset-bottom, 0px));
+  inset-block-end: calc(var(--novel-hud-bottom) + var(--novel-hud-height) + var(--novel-hud-gap));
   inset-inline: 0;
   z-index: 49;
   width: max-content;
@@ -475,7 +496,8 @@
   border-radius: var(--md-sys-shape-full, 9999px);
   background: var(--md-sys-color-surface-container-highest, #36343b);
   color: var(--md-sys-color-on-surface, #e6e0e9);
-  font: 500 12px/16px var(--md-sys-typescale-font-family, system-ui, sans-serif);
+  font: var(--md-sys-typescale-label-medium, 500 12px/16px system-ui, sans-serif);
+  letter-spacing: var(--md-sys-typescale-label-medium-tracking, 0.03125rem);
   text-align: center;
 }
 
@@ -500,7 +522,7 @@
   border-radius: var(--md-sys-shape-xl, 28px);
   background: var(--md-sys-color-surface-container-high, #2b2930);
   color: var(--md-sys-color-on-surface, #e6e0e9);
-  box-shadow: var(--md-sys-elevation-4, 0 24px 48px rgb(0 0 0 / 42%));
+  box-shadow: var(--md-sys-elevation-3);
   font-family: var(--md-sys-typescale-font-family, system-ui, sans-serif);
 }
 
@@ -508,9 +530,10 @@
   width: min(420px, calc(100vw - 24px));
 }
 
+/* M3 scrim: scrim colour at 32 % (U3-18 / U2-12), not an ad-hoc 48 %. */
 .novel-settings::backdrop,
 .novel-toc::backdrop {
-  background: rgb(0 0 0 / 48%);
+  background: color-mix(in srgb, var(--md-sys-color-scrim, #000) 32%, transparent);
 }
 
 .novel-settings__header {
@@ -523,14 +546,17 @@
 
 .novel-settings__header h2 {
   margin: 0;
-  font: 400 22px/28px var(--md-sys-typescale-font-family, system-ui, sans-serif);
+  font: var(--md-sys-typescale-title-large, 400 22px/28px system-ui, sans-serif);
+  letter-spacing: var(--md-sys-typescale-title-large-tracking, 0);
 }
 
 .novel-settings__close {
   display: inline-grid;
   place-items: center;
-  inline-size: 40px;
-  block-size: 40px;
+  inline-size: 48px;
+  block-size: 48px;
+  min-inline-size: 48px;
+  min-block-size: 48px;
   padding: 0;
   border: 0;
   border-radius: var(--md-sys-shape-full, 9999px);
@@ -540,8 +566,8 @@
 }
 
 .novel-settings__close svg {
-  inline-size: 20px;
-  block-size: 20px;
+  inline-size: 24px;
+  block-size: 24px;
 }
 
 .novel-settings__presets {
@@ -561,7 +587,8 @@
   border-radius: var(--md-sys-shape-md, 12px);
   background: var(--md-sys-color-surface-container-highest, #36343b);
   color: var(--md-sys-color-on-surface, #e6e0e9);
-  font: 500 13px/18px var(--md-sys-typescale-font-family, system-ui, sans-serif);
+  font: var(--md-sys-typescale-label-large, 500 14px/20px system-ui, sans-serif);
+  letter-spacing: var(--md-sys-typescale-label-large-tracking, 0.00625rem);
   cursor: pointer;
   text-align: start;
 }
@@ -595,7 +622,8 @@
   grid-template-columns: 1fr auto;
   align-items: center;
   gap: 4px 12px;
-  font: 500 13px/18px var(--md-sys-typescale-font-family, system-ui, sans-serif);
+  font: var(--md-sys-typescale-label-large, 500 14px/20px system-ui, sans-serif);
+  letter-spacing: var(--md-sys-typescale-label-large-tracking, 0.00625rem);
 }
 
 .novel-settings__row > .novel-settings__slider,
@@ -609,19 +637,21 @@
 }
 
 .novel-settings__select {
-  min-block-size: 40px;
+  min-block-size: 48px;
   padding: 0 12px;
   border: 1px solid var(--md-sys-color-outline, #938f99);
   border-radius: var(--md-sys-shape-xs, 4px);
   background: transparent;
   color: inherit;
-  font: inherit;
+  font: var(--md-sys-typescale-body-large, 400 16px/24px system-ui, sans-serif);
+  letter-spacing: var(--md-sys-typescale-body-large-tracking, 0.03125rem);
 }
 
+/* U6-02: slider hit area is 48 px tall (the native track stays slim). */
 .novel-settings__slider {
   width: 100%;
   accent-color: var(--md-sys-color-primary, #d0bcff);
-  min-block-size: 32px;
+  min-block-size: 48px;
 }
 
 .novel-toc__list {
@@ -637,12 +667,14 @@
   align-items: baseline;
   gap: 10px;
   width: 100%;
+  min-block-size: 48px;
   padding: 10px 8px;
   border: 0;
   border-radius: var(--md-sys-shape-sm, 8px);
   background: transparent;
   color: inherit;
-  font: 400 14px/20px var(--md-sys-typescale-font-family, system-ui, sans-serif);
+  font: var(--md-sys-typescale-body-medium, 400 14px/20px system-ui, sans-serif);
+  letter-spacing: var(--md-sys-typescale-body-medium-tracking, 0.015625rem);
   text-align: start;
   cursor: pointer;
 }
@@ -653,12 +685,14 @@
 
 .novel-toc__entry[aria-current="true"] {
   color: var(--md-sys-color-primary, #d0bcff);
-  font-weight: 600;
+  font-weight: 700;
 }
 
 .novel-toc__idx {
   flex: 0 0 2.2em;
   text-align: end;
+  font: var(--md-sys-typescale-label-medium, 500 12px/16px system-ui, sans-serif);
+  letter-spacing: var(--md-sys-typescale-label-medium-tracking, 0.03125rem);
   font-variant-numeric: tabular-nums;
   color: var(--md-sys-color-on-surface-variant, #cac4d0);
 }
@@ -671,7 +705,7 @@
 /* ==========================================================================
    Responsive + reduced motion
    ========================================================================== */
-@media (max-width: 599px) {
+@media (max-width: 599.98px) {
   .novel-reader__chrome {
     padding-block-start: 8px;
   }
@@ -682,12 +716,22 @@
 
   .novel-hud {
     gap: 0;
-    padding: 4px;
   }
 
-  .novel-reader {
-    --novel-hud-size: 42px;
-    --novel-hud-gap: 6px;
+  /* Lift the floating HUD above the shell's fixed compact bottom navigation so
+     it no longer covers the nav (81 px = 64 min-height + 8+8 padding + 1 px
+     border; shell owners can override --md-sys-compact-nav-height). */
+  .app-shell .novel-reader {
+    --novel-hud-bottom: calc(var(--md-sys-compact-nav-height, 81px) + 8px);
+  }
+
+  /* U3-05: keep the reading column inside M3's 40–60 character guidance at
+     390 px by trimming the prose side padding (measured ~40.2 ch at 18 px
+     serif; the desktop measure is already ~56 character cells). The blueprint
+     68ch max-measure and the 50–80ch user slider are unchanged on larger
+     breakpoints (§B.1.2/§B.1.4). */
+  .novel-prose {
+    padding-inline: 14px;
   }
 
   .novel-stage--paged {
@@ -698,17 +742,22 @@
 
 @media (pointer: coarse) {
   .novel-hud__button,
-  .novel-search__button {
-    min-inline-size: 44px;
-    min-block-size: 44px;
+  .novel-search__button,
+  .novel-nav__button {
+    min-inline-size: 48px;
+    min-block-size: 48px;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .novel-stage--paged .novel-prose,
   .novel-hud__button,
-  .novel-search__button {
-    transition: none;
-    animation: none;
+  .novel-search__button,
+  .novel-nav__button,
+  .novel-preset,
+  .novel-toc__entry,
+  .novel-settings__close {
+    transition: none !important;
+    animation: none !important;
   }
 }

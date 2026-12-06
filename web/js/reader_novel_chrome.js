@@ -60,25 +60,28 @@ export function clearNode(node) {
 }
 
 function iconButton(label, iconName, onClick, attrs = {}) {
-  return element("button", { class: "novel-hud__button", type: "button", attrs: { "aria-label": label, ...attrs }, on: { click: onClick } }, icon(iconName));
+  return element("button", { class: "novel-hud__button", type: "button", attrs: { "aria-label": label, "data-tooltip": label, ...attrs }, on: { click: onClick } }, icon(iconName));
 }
 
-/** Floating pill toolbar: mode switch, page controls, search, settings, TOC. */
+/**
+ * Floating pill toolbar: layout-mode toggle, page controls, search, settings,
+ * TOC. §B.1.3 names a single "Layout Mode button" for the HUD, which also keeps
+ * the compact 48 dp-target bar inside 390 px.
+ */
 export function createHud(handlers) {
   const hud = element("div", { class: "novel-hud", attrs: { role: "toolbar", "aria-label": "Reader controls" } });
   const refs = {
-    scrollModeButton: iconButton("Continuous scroll mode", "scroll", handlers.onMode.bind(null, "continuous"), { "aria-pressed": "false", "data-novel-mode": "continuous" }),
-    pagesModeButton: iconButton("Column paginated mode", "pages", handlers.onMode.bind(null, "paginated"), { "aria-pressed": "false", "data-novel-mode": "paginated" }),
+    modeButton: iconButton("Switch to column paginated mode", "scroll", handlers.onModeToggle, { "aria-pressed": "false", "data-novel-action": "mode" }),
     prevPageButton: iconButton("Previous page", "previous", handlers.onPrevPage),
     nextPageButton: iconButton("Next page", "next", handlers.onNextPage),
-    pageLabel: element("output", { class: "novel-hud__label", id: "novel-page-label", attrs: { "aria-live": "polite" }, text: "1 / 1" }),
-    percentLabel: element("output", { class: "novel-hud__label", id: "novel-percent", text: "0%" }),
+    pageLabel: element("output", { class: "novel-hud__label", id: "novel-page-label", attrs: { role: "status", "aria-live": "polite", "aria-atomic": "true" }, text: "1 / 1" }),
+    percentLabel: element("output", { class: "novel-hud__label", id: "novel-percent", attrs: { role: "progressbar", "aria-label": "Reading progress", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": "0" }, text: "0%" }),
     searchButton: iconButton("Search this chapter (/)", "search", handlers.onSearch, { "data-novel-action": "search" }),
     settingsButton: iconButton("Reading settings", "settings", handlers.onSettings, { "data-novel-action": "settings" }),
     tocButton: iconButton("Table of contents", "toc", handlers.onToc, { "data-novel-action": "toc" }),
   };
-  hud.append(refs.scrollModeButton, refs.pagesModeButton, refs.prevPageButton, refs.pageLabel,
-    refs.nextPageButton, refs.percentLabel, refs.searchButton, refs.settingsButton, refs.tocButton);
+  hud.append(refs.modeButton, refs.prevPageButton, refs.pageLabel, refs.nextPageButton,
+    refs.percentLabel, refs.searchButton, refs.settingsButton, refs.tocButton);
   return { hud, ...refs };
 }
 
@@ -93,9 +96,15 @@ export function createChapterNav(handlers) {
 export function createSearchBar(handlers) {
   const input = element("input", {
     class: "novel-search__input", type: "search",
-    attrs: { placeholder: "Search this chapter…", "aria-label": "Search this chapter", autocomplete: "off", spellcheck: "false" },
+    attrs: {
+      placeholder: "Search this chapter…", "aria-label": "Search this chapter",
+      "aria-describedby": "novel-search-count", autocomplete: "off", spellcheck: "false",
+    },
   });
-  const count = element("span", { class: "novel-search__count", id: "novel-search-count", attrs: { "aria-live": "polite" }, text: "0/0" });
+  const count = element("span", {
+    class: "novel-search__count", id: "novel-search-count",
+    attrs: { role: "status", "aria-live": "polite", "aria-atomic": "true" }, text: "0/0",
+  });
   const prevButton = element("button", { class: "novel-search__button", type: "button", attrs: { "aria-label": "Previous match" }, on: { click: () => handlers.onPrevious() } }, icon("previous"));
   const nextButton = element("button", { class: "novel-search__button", type: "button", attrs: { "aria-label": "Next match" }, on: { click: () => handlers.onNext() } }, icon("next"));
   const closeButton = element("button", { class: "novel-search__button", type: "button", attrs: { "aria-label": "Close search" }, on: { click: handlers.onClose } }, icon("close"));
@@ -107,7 +116,7 @@ export function createSearchBar(handlers) {
     else if (event.key === "ArrowUp") { event.preventDefault(); handlers.onNext(-1); }
   });
   const form = element("form", {
-    class: "novel-search", attrs: { role: "search", hidden: "" },
+    class: "novel-search", attrs: { role: "search", "aria-label": "Search this chapter", hidden: "" },
     on: { submit: (event) => { event.preventDefault(); handlers.onNext(1); } },
   }, icon("search"), input, count, prevButton, nextButton, closeButton);
   return { form, input, count, prevButton, nextButton, closeButton };
@@ -149,7 +158,7 @@ export function createSettingsDialog({ presets, families, typography, limits }, 
   lineHeightRow.input.addEventListener("change", () => handlers.onTypography({ line_height: Number(lineHeightRow.input.value) }));
   measureRow.input.addEventListener("input", () => handlers.onLiveTypography({ measure: Number(measureRow.input.value) }));
   measureRow.input.addEventListener("change", () => handlers.onTypography({ measure: Number(measureRow.input.value) }));
-  const closeButton = element("button", { class: "novel-settings__close", type: "button", attrs: { "aria-label": "Close settings" }, on: { click: handlers.onClose } }, icon("close"));
+  const closeButton = element("button", { class: "novel-settings__close", type: "button", attrs: { "aria-label": "Close settings", "data-tooltip": "Close settings" }, on: { click: handlers.onClose } }, icon("close"));
   const dialog = element("dialog", { class: "novel-settings", id: "novel-settings", attrs: { "aria-labelledby": "novel-settings-title" } },
     element("div", { class: "novel-settings__header" }, element("h2", { id: "novel-settings-title", text: "Reading settings" }), closeButton),
     presetGrid,
@@ -162,7 +171,7 @@ export function createSettingsDialog({ presets, families, typography, limits }, 
 /** Chapter picker sheet. */
 export function createTocDialog(onSelect) {
   const list = element("ol", { class: "novel-toc__list" });
-  const closeButton = element("button", { class: "novel-settings__close", type: "button", attrs: { "aria-label": "Close table of contents" }, on: { click: () => dialog.close() } }, icon("close"));
+  const closeButton = element("button", { class: "novel-settings__close", type: "button", attrs: { "aria-label": "Close table of contents", "data-tooltip": "Close table of contents" }, on: { click: () => dialog.close() } }, icon("close"));
   const dialog = element("dialog", { class: "novel-toc", id: "novel-toc", attrs: { "aria-labelledby": "novel-toc-title" } },
     element("div", { class: "novel-settings__header" }, element("h2", { id: "novel-toc-title", text: "Table of contents" }), closeButton),
     list);
@@ -207,14 +216,27 @@ export function syncSettingsControls(settings, typography) {
 /** Reflects reader state into the floating HUD (mode/page/percent). */
 export function syncHud(refs, { mode, pageIdx, pageCount, pct }) {
   const paginated = mode === "paginated";
-  refs.scrollModeButton.setAttribute("aria-pressed", String(!paginated));
-  refs.pagesModeButton.setAttribute("aria-pressed", String(paginated));
+  const iconName = paginated ? "pages" : "scroll";
+  if (refs.modeButton.dataset.icon !== iconName) {
+    refs.modeButton.replaceChildren(icon(iconName));
+    refs.modeButton.dataset.icon = iconName;
+  }
+  refs.modeButton.setAttribute("aria-pressed", String(paginated));
+  refs.modeButton.setAttribute("aria-label", paginated
+    ? "Switch to continuous scroll mode" : "Switch to column paginated mode");
   for (const node of [refs.prevPageButton, refs.nextPageButton, refs.pageLabel]) node.hidden = !paginated;
   refs.percentLabel.hidden = paginated;
   refs.pageLabel.textContent = `${pageIdx + 1} / ${pageCount}`;
   refs.prevPageButton.disabled = pageIdx <= 0;
   refs.nextPageButton.disabled = pageIdx >= pageCount - 1;
-  refs.percentLabel.textContent = `${Math.round(pct * 100)}%`;
+  const percent = Math.round(clampPercent(pct) * 100);
+  refs.percentLabel.textContent = `${percent}%`;
+  refs.percentLabel.setAttribute("aria-valuenow", String(percent));
+  refs.percentLabel.setAttribute("aria-valuetext", `${percent} percent read`);
+}
+function clampPercent(value) {
+  const number = Number(value);
+  return Number.isFinite(number) ? Math.min(1, Math.max(0, number)) : 0;
 }
 
 /** Reflects chapter context into the reader header + chapter navigation. */
@@ -224,6 +246,20 @@ export function syncHeader(refs, { title, chapterIdx, chapterCount, chapterTitle
   refs.chapterTitle.textContent = String(chapterTitle);
   refs.prevChapterButton.disabled = chapterIdx <= 1;
   refs.nextChapterButton.disabled = chapterIdx >= chapterCount;
+}
+
+/**
+ * Capture-phase shortcut claim (§B.1.4): on the reader route `/` and
+ * Ctrl/Cmd+K open the in-chapter search, not the shell's global search
+ * overlay. Returns true when the event was claimed.
+ */
+export function claimReaderShortcut(event, { ready, dialogOpen }) {
+  if (event.key !== "/" && !((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k")) return false;
+  const target = event.target;
+  const typing = Boolean(target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable));
+  if (typing || dialogOpen || !ready) return false;
+  event.preventDefault(); event.stopPropagation();
+  return true;
 }
 
 /** Reader-scoped desktop keyboard map (§B.1.4 "Desktop Keyboard Map"). */

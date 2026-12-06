@@ -37,7 +37,7 @@ import {
   tokenizeChapter, utf8ByteToUnit,
 } from "./reader_novel_engine.js";
 import {
-  applyReadingSurface, applySearchHighlights, clearNode, clearSearchHighlights, createChapterNav,
+  applyReadingSurface, applySearchHighlights, claimReaderShortcut, clearNode, clearSearchHighlights, createChapterNav,
   createHud, createReaderHandle, createSearchBar, createSettingsDialog, createTocDialog, element,
   resolveReaderKey, syncHeader, syncHud, syncSettingsControls,
 } from "./reader_novel_chrome.js";
@@ -109,12 +109,10 @@ class NovelReader {
 
   progressBelongsToChapter() {
     const chapter = Number(this.opts.progress?.chapterIdx ?? this.opts.progress?.chapter_idx ?? 0);
-    return chapter === 0 || chapter === this.chapterIdx;
-  }
+    return chapter === 0 || chapter === this.chapterIdx; }
 
   destroy() {
-    if (this.disposed) return;
-    this.disposed = true;
+    if (this.disposed) return; this.disposed = true;
     for (const timer of Object.values(this.timers)) if (timer) clearTimeout(timer);
     if (this.lastPayload) this.sendBeacon(this.lastPayload);
     for (const [target, type, handler, options] of this.listeners.splice(0)) {
@@ -147,7 +145,7 @@ class NovelReader {
     this.prose = element("article", { class: "novel-prose", id: "novel-prose", attrs: { tabindex: "0", role: "document", "aria-label": "Chapter text" } });
     this.stage = element("div", { class: "novel-stage" }, this.prose);
     this.hudRefs = createHud({
-      onMode: (mode) => void this.setMode(mode),
+      onModeToggle: () => void this.setMode(this.mode === "paginated" ? "continuous" : "paginated"),
       onPrevPage: () => this.goToPage(this.pageIdx - 1),
       onNextPage: () => this.goToPage(this.pageIdx + 1),
       onSearch: () => this.openSearch(),
@@ -186,6 +184,7 @@ class NovelReader {
       this.timers.resize = setTimeout(() => { this.timers.resize = 0; void this.refreshLayout(); }, TIMINGS.resize);
     });
     this.listen(document, "keydown", (event) => this.onKeyDown(event));
+    this.listen(document, "keydown", (event) => { if (claimReaderShortcut(event, { ready: this.ready, dialogOpen: Boolean(this.settingsRefs?.dialog.open || this.tocRefs?.dialog.open) })) this.openSearch(); }, { capture: true });
     this.listen(document, "visibilitychange", () => { if (document.visibilityState === "hidden") this.flushBeacon(); });
     this.listen(window, "pagehide", () => this.flushBeacon());
     if (this.opts.signal) {
@@ -226,8 +225,7 @@ class NovelReader {
 
   toggleFocusMode() {
     this.shell.classList.toggle("novel-reader--focus");
-    return this.shell.classList.contains("novel-reader--focus");
-  }
+    return this.shell.classList.contains("novel-reader--focus"); }
 
   async attachCache() {
     if (this.opts.cache !== undefined) {

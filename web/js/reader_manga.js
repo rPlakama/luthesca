@@ -20,6 +20,9 @@
  */
 import { api } from "./api.js"; const DEFAULT_CEILING_BYTES = 150 * 1024 * 1024; // §A.1.7 strict ceiling
 const HUD_IDLE_MS = 2800; const PROGRESS_DEBOUNCE_MS = 700;
+/** U6-09: honour the OS reduced-motion preference in the JS camera physics. */
+const prefersReducedMotion = () => typeof matchMedia === "function"
+  && matchMedia("(prefers-reduced-motion: reduce)").matches;
 const SWIPE_THRESHOLD_PX = 42; const PINCH_SENSITIVITY = 0.012;
 const ZOOM_MIN = 1; const ZOOM_MAX = 8;
 /** Reader layout modes exposed to the split-button / T4.3. */
@@ -78,6 +81,23 @@ async function loadWasmModule(url) {
     console.info("[manga-reader] WASM unavailable, using JS fallbacks:", error?.message ?? error); return null;
   } }
 
+/**
+ * 24 dp M3 icons for the reader chrome (U4-24: the HUD used text glyphs such as
+ * `‹ › − + ⛶` at 16 px instead of icon-button icons). Rendered as inline SVG so
+ * the worker/reader keeps its zero-dependency contract.
+ */
+const ICON_PATHS = {
+  back: ["M15 5l-7 7 7 7"], previous: ["M15 5l-7 7 7 7"], next: ["M9 5l7 7-7 7"],
+  zoomOut: ["M5 12h14"], zoomIn: ["M5 12h14", "M12 5v14"], caret: ["M7 10l5 5 5-5"],
+  moon: ["M20 14.5A8.5 8.5 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5z"],
+  text: ["M8 5h8", "M12 5v14", "M9 19h6"],
+  fullscreen: ["M4 9V4h5", "M20 9V4h-5", "M4 15v5h5", "M20 15v5h-5"],
+  more: ["M6 12h.01", "M12 12h.01", "M18 12h.01"],
+};
+function svgMarkup(name) {
+  const paths = ICON_PATHS[name] ?? [];
+  return `<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">${paths.map((data) => `<path d="${data}"></path>`).join("")}</svg>`;
+}
 const TEMPLATE = `
 <div class="manga-reader" data-mode="single" data-direction="ltr" data-night="false">
   <div class="manga-reader__stage" role="region" aria-label="Page viewer" tabindex="0">
@@ -88,27 +108,29 @@ const TEMPLATE = `
     <div class="manga-reader__status" role="status" aria-live="polite"><span class="manga-reader__prefetch" hidden>Prefetching…</span></div>
     <div class="manga-reader__hud">
       <header class="manga-reader__topbar">
-        <a class="icon-button manga-reader__back" href="#" data-action="back" aria-label="Back to title">‹</a>
-        <span class="manga-reader__title">Reading</span><span class="manga-reader__spacer"></span>
-        <button class="icon-button" type="button" data-action="text-overlay" aria-pressed="false" aria-label="Toggle selectable text">Aa</button>
-        <button class="icon-button" type="button" data-action="night" aria-pressed="false" aria-label="Toggle night mode">☾</button>
-        <button class="icon-button" type="button" data-action="menu" aria-label="Reading options" aria-expanded="false" aria-controls="manga-reader-menu">⋯</button>
-        <div class="rounded-menu manga-reader__menu" id="manga-reader-menu" popover role="menu">
+        <a class="icon-button manga-reader__back" href="#" data-action="back" aria-label="Back to title" data-tooltip="Back to title">${svgMarkup("back")}</a>
+        <h1 class="manga-reader__title">Reading</h1><span class="manga-reader__spacer"></span>
+        <button class="icon-button" type="button" data-action="text-overlay" aria-pressed="false" aria-label="Toggle selectable text" data-tooltip="Selectable text">${svgMarkup("text")}</button>
+        <button class="icon-button" type="button" data-action="night" aria-pressed="false" aria-label="Toggle night mode" data-tooltip="Night mode">${svgMarkup("moon")}</button>
+        <button class="icon-button" type="button" data-action="menu" aria-label="Reading options" aria-haspopup="menu" aria-expanded="false" aria-controls="manga-reader-menu" data-tooltip="Reading options">${svgMarkup("more")}</button>
+        <div class="rounded-menu manga-reader__menu" id="manga-reader-menu" popover role="menu" aria-label="Reading options">
           <button role="menuitem" type="button" data-menu-action="direction-ltr">Direction: Left to Right</button>
           <button role="menuitem" type="button" data-menu-action="direction-rtl">Direction: Right to Left</button>
           <button role="menuitem" type="button" data-menu-action="toggle-cover">Cover page alone</button>
+          <button role="menuitem" type="button" data-menu-action="zoom-in">Zoom in</button>
+          <button role="menuitem" type="button" data-menu-action="zoom-out">Zoom out</button>
           <button role="menuitem" type="button" data-menu-action="reset-view">Reset zoom</button>
           <button role="menuitem" type="button" data-menu-action="fullscreen">Fullscreen</button>
         </div>
       </header>
       <footer class="manga-reader__bottombar toolbar toolbar--vibrant" role="toolbar" aria-label="Reader controls">
-        <button class="icon-button" type="button" data-action="prev" aria-label="Previous page">‹</button>
-        <div class="manga-reader__progress"><input class="manga-reader__scrubber" type="range" min="0" max="0" step="1" value="0" aria-label="Page scrubber" /><span class="manga-reader__counter">1 / 1</span></div>
-        <button class="icon-button" type="button" data-action="next" aria-label="Next page">›</button>
-        <div class="manga-reader__mode menu-owner"><div class="split-button split-button--tonal" data-size="s"><button class="split-button__main" type="button" data-action="mode-next"><span class="split-button__label">Single Page</span></button><button class="split-button__trigger" type="button" data-menu-trigger aria-expanded="false" aria-controls="manga-reader-mode-menu" aria-label="Choose layout mode">▾</button></div><div class="rounded-menu" id="manga-reader-mode-menu" popover role="menu"><button role="menuitem" type="button" data-mode="single">Single Page</button><button role="menuitem" type="button" data-mode="double">Double Spread</button><button role="menuitem" type="button" data-mode="webtoon">Webtoon Vertical</button></div></div>
-        <button class="icon-button" type="button" data-action="zoom-out" aria-label="Zoom out">−</button>
-        <button class="icon-button" type="button" data-action="zoom-in" aria-label="Zoom in">+</button>
-        <button class="icon-button" type="button" data-action="fullscreen" aria-label="Toggle fullscreen">⛶</button>
+        <button class="icon-button" type="button" data-action="prev" aria-label="Previous page" data-tooltip="Previous page">${svgMarkup("previous")}</button>
+        <div class="manga-reader__progress"><input class="manga-reader__scrubber" type="range" min="0" max="0" step="1" value="0" aria-label="Page scrubber" /><span class="manga-reader__counter" role="status" aria-live="polite" aria-atomic="true">1 / 1</span></div>
+        <button class="icon-button" type="button" data-action="next" aria-label="Next page" data-tooltip="Next page">${svgMarkup("next")}</button>
+        <div class="manga-reader__mode menu-owner"><div class="split-button split-button--tonal" data-size="s"><button class="split-button__main" type="button" data-action="mode-next"><span class="split-button__label">Single Page</span></button><button class="split-button__trigger" type="button" data-menu-trigger aria-expanded="false" aria-haspopup="menu" aria-controls="manga-reader-mode-menu" aria-label="Choose layout mode" data-tooltip="Choose layout mode">${svgMarkup("caret")}</button></div><div class="rounded-menu" id="manga-reader-mode-menu" popover role="menu" aria-label="Layout mode"><button role="menuitem" type="button" data-mode="single">Single Page</button><button role="menuitem" type="button" data-mode="double">Double Spread</button><button role="menuitem" type="button" data-mode="webtoon">Webtoon Vertical</button></div></div>
+        <button class="icon-button" type="button" data-action="zoom-out" aria-label="Zoom out" data-tooltip="Zoom out">${svgMarkup("zoomOut")}</button>
+        <button class="icon-button" type="button" data-action="zoom-in" aria-label="Zoom in" data-tooltip="Zoom in">${svgMarkup("zoomIn")}</button>
+        <button class="icon-button" type="button" data-action="fullscreen" aria-label="Toggle fullscreen" data-tooltip="Toggle fullscreen">${svgMarkup("fullscreen")}</button>
       </footer>
     </div>
   </div>
@@ -140,7 +162,7 @@ export async function mountMangaReader(options = {}) {
   const canvas = $(".manga-reader__canvas"); const textLayer = $(".manga-reader__text-layer");
   const scrubber = $(".manga-reader__scrubber"); const counter = $(".manga-reader__counter");
   const title = $(".manga-reader__title"); const prefetchBadge = $(".manga-reader__prefetch");
-  const modeLabel = $(".split-button__label"); title.textContent = work.title ?? "Reader";
+  const modeLabel = $(".split-button__label"); const modeMainButton = $(".split-button__main"); title.textContent = work.title ?? "Reader";
   const backLink = $(".manga-reader__back"); backLink.href = `/works/${encodeURIComponent(String(workId))}`;
   const view = {
     page: initial, pageCount, mode: modeValue(options.mode ?? "single"),
@@ -265,11 +287,26 @@ export async function mountMangaReader(options = {}) {
     view.progressDirty = true; clearTimeout(view.progressTimer); view.progressTimer = setTimeout(() => {
       view.progressTimer = 0; if (JSON.stringify(progressPayload()) === view.lastProgressKey) return;
       void flushProgress(false); }, PROGRESS_DEBOUNCE_MS);
-  }; const updateHud = () => {
+  }; const hudElement = $(".manga-reader__hud");
+  /**
+   * U6-06: the auto-hidden HUD was opacity-only, leaving 11 controls tabbable
+   * and exposed to assistive tech. Mirror visibility into `inert` +
+   * `aria-hidden` so hidden chrome leaves both the tab order and the AX tree.
+   */
+  const syncHudInert = () => {
+    const hidden = !view.hudVisible;
+    element.classList.toggle("manga-reader--hud-hidden", hidden);
+    if (!hudElement) return;
+    hudElement.toggleAttribute("inert", hidden);
+    hudElement.setAttribute("aria-hidden", String(hidden));
+    if (hidden && hudElement.contains(document.activeElement)) stage.focus();
+  };
+  const updateHud = () => {
     element.dataset.mode = MODE_BY_VALUE.get(view.mode)?.id ?? "single"; element.dataset.direction = view.direction === 1 ? "rtl" : "ltr";
     element.dataset.coverAlone = String(view.coverAlone); element.dataset.night = String(view.night);
-    element.dataset.page = String(view.page); element.classList.toggle("manga-reader--hud-hidden", !view.hudVisible);
+    element.dataset.page = String(view.page); syncHudInert();
     const mode = MODE_BY_VALUE.get(view.mode) ?? READER_MODES[0]; modeLabel.textContent = mode.label;
+    modeMainButton.setAttribute("aria-label", `Layout mode: ${mode.label}. Activate to cycle.`);
     counter.textContent = `${view.page + 1} / ${view.pageCount}`; scrubber.max = String(Math.max(0, view.pageCount - 1));
     scrubber.value = String(view.page); scrubber.setAttribute("aria-valuetext", `Page ${view.page + 1} of ${view.pageCount}`);
     canvas.setAttribute("aria-label", `Page ${view.page + 1} of ${view.pageCount}`); const nightButton = $('[data-action="night"]');
@@ -284,7 +321,7 @@ export async function mountMangaReader(options = {}) {
     prefetchBadge.textContent = `Prefetch ${resident} pages · ${(used / (1024 * 1024)).toFixed(1)} MiB`;
     prefetchBadge.title = `Ring window ${(status.window ?? []).join(", ")}`; };
   const showHud = (visible) => {
-    view.hudVisible = Boolean(visible); element.classList.toggle("manga-reader--hud-hidden", !view.hudVisible);
+    view.hudVisible = Boolean(visible); syncHudInert();
     if (view.hudVisible) armHudIdle(); };
   const armHudIdle = () => {
     clearTimeout(view.hudTimer); view.hudTimer = setTimeout(() => {
@@ -424,13 +461,63 @@ export async function mountMangaReader(options = {}) {
       else await (element.requestFullscreen?.({ navigationUI: "hide" }) ?? Promise.resolve()); } catch {
       showHud(!view.hudVisible); }
   }; const toggleHud = () => showHud(!view.hudVisible);
-  const closeMenus = () => {
+  /** Resolves the control that owns a popover (`aria-controls`), for focus return. */
+  const menuTriggerOf = (menu) => menu ? element.querySelector(`[aria-controls="${menu.id}"]`) : null;
+  const syncMenuExpanded = (menu, expanded) => {
+    const trigger = menuTriggerOf(menu);
+    if (trigger) trigger.setAttribute("aria-expanded", String(expanded));
+  };
+  const closeMenus = ({ restoreFocus = false } = {}) => {
     for (const menu of element.querySelectorAll(".rounded-menu")) {
-      try { menu.hidePopover?.(); } catch { /* not open */ } }
-    $('[data-action="menu"]').setAttribute("aria-expanded", "false"); $('[data-menu-trigger]').setAttribute("aria-expanded", "false");
-  }; const openMenu = (trigger, menu) => {
+      const trigger = menuTriggerOf(menu);
+      if (menu.matches(":popover-open")) {
+        try { menu.hidePopover?.(); } catch { /* not open */ }
+        if (restoreFocus && trigger) trigger.focus();
+      }
+      syncMenuExpanded(menu, false);
+    }
+  };
+  /**
+   * U6-18: the manga popovers used to open with focus left on the trigger and
+   * no arrow navigation. Move focus into the menu, support Up/Down/Home/End +
+   * j/k, and return focus to the trigger on Escape/selection.
+   */
+  const openMenu = (trigger, menu) => {
     if (!menu) return; try { menu.showPopover?.(); } catch { /* older engine */ }
-    trigger.setAttribute("aria-expanded", "true"); armHudIdle();
+    syncMenuExpanded(menu, true); armHudIdle();
+    const items = [...menu.querySelectorAll('[role="menuitem"]')].filter((item) => !item.disabled);
+    requestAnimationFrame(() => items[0]?.focus());
+  };
+  const onMenuKeyDown = (event) => {
+    const menu = event.currentTarget; const trigger = menuTriggerOf(menu);
+    const items = [...menu.querySelectorAll('[role="menuitem"]')].filter((item) => !item.disabled);
+    if (!items.length) return;
+    const index = items.indexOf(document.activeElement);
+    const focus = (next) => { event.preventDefault(); event.stopPropagation(); items[next]?.focus(); };
+    if (event.key === "ArrowDown" || event.key === "j") return focus((index + 1 + items.length) % items.length);
+    if (event.key === "ArrowUp" || event.key === "k") return focus((index - 1 + items.length) % items.length);
+    if (event.key === "Home") return focus(0);
+    if (event.key === "End") return focus(items.length - 1);
+    if (event.key === "Escape") {
+      event.preventDefault(); event.stopPropagation();
+      try { menu.hidePopover?.(); } catch { /* already closed */ }
+      syncMenuExpanded(menu, false); trigger?.focus(); armHudIdle();
+    }
+  };
+  const wireMenus = () => {
+    for (const menu of element.querySelectorAll(".rounded-menu")) {
+      menu.addEventListener("keydown", onMenuKeyDown);
+      menu.addEventListener("toggle", (event) => syncMenuExpanded(menu, event.newState === "open"));
+    }
+  };
+  const selectMenuAction = (action) => {
+    if (action === "direction-ltr") setDirection(0);
+    if (action === "direction-rtl") setDirection(1);
+    if (action === "toggle-cover") setCoverAlone(!view.coverAlone);
+    if (action === "zoom-in") zoomBy(1.35);
+    if (action === "zoom-out") zoomBy(1 / 1.35);
+    if (action === "reset-view") resetView();
+    if (action === "fullscreen") void toggleFullscreen();
   };
   const handleTapZone = (zone) => {
     if (zone === "center") toggleHud();
@@ -443,12 +530,10 @@ export async function mountMangaReader(options = {}) {
   const onRootClick = (event) => {
     const target = event.target instanceof Element ? event.target : null; if (!target) return;
     const menuItem = target.closest("[data-menu-action]"); if (menuItem) {
-      event.preventDefault(); const action = menuItem.dataset.menuAction;
-      if (action === "direction-ltr") setDirection(0); if (action === "direction-rtl") setDirection(1);
-      if (action === "toggle-cover") setCoverAlone(!view.coverAlone); if (action === "reset-view") resetView();
-      if (action === "fullscreen") void toggleFullscreen(); closeMenus();
-      return; }
-    const modeItem = target.closest("[data-mode]"); if (modeItem) {
+      event.preventDefault(); selectMenuAction(menuItem.dataset.menuAction); closeMenus(); return; }
+    // U6-01: `[data-mode]` must only match the mode-menu options — the reader
+    // root itself carries `data-mode` and used to swallow every HUD click.
+    const modeItem = target.closest(".rounded-menu button[data-mode]"); if (modeItem) {
       event.preventDefault(); setMode(modeItem.dataset.mode);
       closeMenus(); return;
     } const tapZone = target.closest("[data-tap]") ??
@@ -460,20 +545,25 @@ export async function mountMangaReader(options = {}) {
         const forward = (zone === "right") !== isRtl(); if (forward) nextPage();
         else previousPage(); }
       armHudIdle(); return;
+    } const trigger = target.closest("[data-menu-trigger]");
+    if (trigger) {
+      event.preventDefault();
+      const menu = document.getElementById(trigger.getAttribute("aria-controls"));
+      if (trigger.getAttribute("aria-expanded") === "true") closeMenus({ restoreFocus: true });
+      else openMenu(trigger, menu);
+      return;
     } const action = target.closest("[data-action]");
-    if (!action) {
-      const trigger = target.closest("[data-menu-trigger]"); if (trigger) {
-        event.preventDefault(); openMenu(trigger, document.getElementById(trigger.getAttribute("aria-controls")));
-      } return;
-    } event.preventDefault();
+    if (!action) return;
+    event.preventDefault();
     switch (action.dataset.action) {
       case "prev": previousPage(); break; case "next": nextPage(); break;
       case "night": setNightMode(!view.night); break; case "text-overlay": setTextOverlay(!view.textOverlay); break;
       case "mode-next": setMode((view.mode + 1) % 3); break; case "zoom-in": zoomBy(1.35); break;
       case "zoom-out": zoomBy(1 / 1.35); break; case "fullscreen": void toggleFullscreen(); break;
       case "menu": {
-        const menu = document.getElementById("manga-reader-menu"); const trigger = $('[data-action="menu"]');
-        if (trigger.getAttribute("aria-expanded") === "true") { closeMenus(); break; } openMenu(trigger, menu);
+        const menu = document.getElementById("manga-reader-menu");
+        const triggerButton = element.querySelector('[data-action="menu"]');
+        if (triggerButton.getAttribute("aria-expanded") === "true") { closeMenus({ restoreFocus: true }); break; } openMenu(triggerButton, menu);
         break; }
       case "back": break; // anchor navigates normally
       default: break; }
@@ -498,7 +588,13 @@ export async function mountMangaReader(options = {}) {
     if (key === "+" || key === "=") return handled(() => zoomBy(1.35)); if (key === "-" || key === "_") return handled(() => zoomBy(1 / 1.35));
     if (key === "0") return handled(resetView); if (key === "Home") return handled(() => goToPage(0));
     if (key === "End") return handled(() => goToPage(view.pageCount - 1));
-    if (key === "Escape") return handled(() => { showHud(false); closeMenus(); }); if (key === "[" || key === "]") {
+    if (key === "Escape") {
+      return handled(() => {
+        const openMenuElement = element.querySelector(".rounded-menu:popover-open");
+        if (openMenuElement) { closeMenus({ restoreFocus: true }); return; }
+        showHud(false);
+      });
+    } if (key === "[" || key === "]") {
       return handled(() => element.dispatchEvent(new CustomEvent("luthesca:chapter-nav", {
         bubbles: true, detail: { delta: key === "[" ? -1 : 1, chapter: 1 }, })));
     } };
@@ -540,8 +636,9 @@ export async function mountMangaReader(options = {}) {
       if (forward) nextPage(); else previousPage();
       return; }
     if (Math.abs(dx) + Math.abs(dy) > 3) {
-      suppressTapClickUntil = performance.now() + 350; ensureCamera().fling(dx * 8, dy * 8);
-      kickCamera(); return; }
+      suppressTapClickUntil = performance.now() + 350;
+      if (!prefersReducedMotion()) { ensureCamera().fling(dx * 8, dy * 8); kickCamera(); }
+      return; }
     if (wasPan.tap) {
       suppressTapClickUntil = performance.now() + 350; handleTapZone(wasPan.tap); return; }
   }; const onWheel = (event) => {
@@ -559,6 +656,7 @@ export async function mountMangaReader(options = {}) {
   stage.addEventListener("dblclick", onDoubleClick); window.addEventListener("resize", onResize);
   const onOnline = () => { if (view.progressDirty && !view.destroyed) void flushProgress(false); };
   window.addEventListener("online", onOnline); window.addEventListener("pagehide", onPageHide); document.addEventListener("visibilitychange", onVisibility);
+  wireMenus();
   if (options.keyboard !== false) document.addEventListener("keydown", onKeyDown); updateHud();
   updatePrefetchBadge(); ensureCamera();
   applyCameraTransform(); startWorker();

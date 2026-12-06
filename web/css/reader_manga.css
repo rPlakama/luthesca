@@ -22,8 +22,16 @@
   --_primary: var(--md-sys-color-primary, #d0bcff);
   --_on-primary: var(--md-sys-color-on-primary, #381e72);
   --_outline-variant: var(--md-sys-color-outline-variant, #49454f);
-  --_radius: var(--md-sys-shape-corner-extra-large, 28px);
   --manga-stage-bg: var(--_surface);
+  /* M3 toolbar geometry (M3-CO20): 64 dp height, ≥16 dp outside padding.
+     The HUD is anchored to the viewport (`position: fixed` on the bar) so it
+     can never be clipped by the reader mount; compact readers lift it above
+     the shell's docked bottom navigation (see the compact media query). */
+  --manga-hud-height: 64px;
+  --manga-hud-bottom: 16px;
+  --manga-hud-padding-inline: 16px;
+  --manga-hud-radius: var(--md-sys-shape-full, 9999px);
+  --manga-icon-size: 48px;
   position: relative;
   display: block;
   width: 100%;
@@ -52,8 +60,8 @@
 }
 
 .manga-reader__stage:focus-visible {
-  outline: 2px solid var(--_primary);
-  outline-offset: -2px;
+  outline: var(--md-sys-focus-ring-width, 2px) solid var(--md-sys-focus-ring-color, var(--_primary));
+  outline-offset: calc(-1 * var(--md-sys-focus-ring-offset, 2px));
 }
 
 .manga-reader__layer {
@@ -165,12 +173,13 @@
 .manga-reader__prefetch {
   display: inline-block;
   padding: 4px 12px;
-  border-radius: 9999px;
+  border-radius: var(--md-sys-shape-full, 9999px);
   background: var(--_surface-container-high);
   color: var(--_on-surface-variant);
   font: var(--md-sys-typescale-label-small, 500 11px/16px "Roboto", system-ui, sans-serif);
+  letter-spacing: var(--md-sys-typescale-label-small-tracking, 0.03125rem);
   font-variant-numeric: tabular-nums;
-  box-shadow: 0 1px 3px rgb(0 0 0 / 0.32);
+  box-shadow: var(--md-sys-elevation-1);
   opacity: 0.92;
 }
 
@@ -187,7 +196,9 @@
   flex-direction: column;
   justify-content: space-between;
   pointer-events: none;
-  transition: opacity 180ms ease;
+  transition:
+    opacity var(--md-sys-motion-emphasized, 240ms) var(--md-sys-motion-easing-emphasized, cubic-bezier(0.05, 0.7, 0.1, 1)),
+    visibility 0s linear 0s;
 }
 
 .manga-reader__hud > * {
@@ -207,11 +218,31 @@
 }
 
 .manga-reader__title {
+  margin: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font: var(--md-sys-typescale-title-medium, 500 16px/24px "Roboto", system-ui, sans-serif);
+  letter-spacing: var(--md-sys-typescale-title-medium-tracking, 0.009375rem);
   color: var(--_on-surface);
+}
+
+/* U4-24: replace 16 px text glyphs with 24 dp M3 icon-button icons. */
+.manga-reader .icon-button svg {
+  inline-size: 24px;
+  block-size: 24px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.manga-reader .icon-button {
+  inline-size: var(--manga-icon-size);
+  block-size: var(--manga-icon-size);
+  min-inline-size: var(--manga-icon-size);
+  min-block-size: var(--manga-icon-size);
 }
 
 .manga-reader__spacer {
@@ -221,34 +252,44 @@
 .manga-reader__back {
   text-decoration: none;
   color: inherit;
-  font-size: 22px;
-  line-height: 1;
 }
 
+/* Floating pill toolbar (M3-CO20): 64 dp high, ≥16 dp outside margin, pill
+   shape, elevation level 2. `position: fixed` keeps the bar inside the
+   viewport — the reader mount is taller than the visible window because of the
+   shell app bar + main padding (this was the audited 9 px bottom clipping). */
 .manga-reader__bottombar {
+  position: fixed;
+  inset-block-end: max(var(--manga-hud-bottom), env(safe-area-inset-bottom));
+  inset-inline: 0;
+  z-index: 6;
   display: flex;
   align-items: center;
-  gap: 6px;
-  margin: 0 auto max(14px, env(safe-area-inset-bottom));
-  padding: 8px 12px;
-  width: min(720px, calc(100% - 24px));
-  border-radius: 9999px;
+  justify-content: center;
+  gap: 8px;
+  width: min(720px, calc(100vw - 32px));
+  min-block-size: var(--manga-hud-height);
+  margin-inline: auto;
+  padding: 8px var(--manga-hud-padding-inline);
+  border-radius: var(--manga-hud-radius);
   background: var(--_surface-container-high);
-  box-shadow: 0 4px 12px rgb(0 0 0 / 0.36);
+  box-shadow: var(--md-sys-elevation-2);
 }
 
 .manga-reader__progress {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   flex: 1;
   min-width: 0;
 }
 
+/* U6-02: the scrubber's hit area was 20 px tall; the range input is stretched
+   to a 48 px target (the native track stays visually slim). */
 .manga-reader__scrubber {
   flex: 1;
-  min-width: 60px;
-  height: 20px;
+  min-width: 48px;
+  block-size: 48px;
   margin: 0;
   accent-color: var(--_primary);
   cursor: pointer;
@@ -256,6 +297,7 @@
 
 .manga-reader__counter {
   font: var(--md-sys-typescale-label-medium, 500 12px/16px "Roboto", system-ui, sans-serif);
+  letter-spacing: var(--md-sys-typescale-label-medium-tracking, 0.03125rem);
   color: var(--_on-surface-variant);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -266,14 +308,37 @@
   align-items: center;
 }
 
+/* Keep the split-button halves at the 48 dp target on the reader bar. */
+.manga-reader__bottombar .split-button__main,
+.manga-reader__bottombar .split-button__trigger {
+  min-block-size: 48px;
+}
+
+.manga-reader__bottombar .split-button__trigger {
+  min-inline-size: 48px;
+}
+
+.manga-reader__bottombar .split-button__label {
+  max-inline-size: 7.5em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .manga-reader__menu {
   min-width: 240px;
 }
 
+/* U6-06: `inert`/`aria-hidden` are toggled by reader_manga.js; `visibility`
+   keeps the hidden chrome out of hit-testing and the accessibility tree while
+   the opacity fade still plays. */
 .manga-reader--hud-hidden .manga-reader__hud {
   opacity: 0;
+  visibility: hidden;
   pointer-events: none;
-  transition: opacity 260ms ease;
+  transition:
+    opacity var(--md-sys-motion-emphasized, 240ms) var(--md-sys-motion-easing-emphasized, cubic-bezier(0.05, 0.7, 0.1, 1)),
+    visibility 0s linear var(--md-sys-motion-emphasized, 240ms);
 }
 
 .manga-reader--hud-hidden .manga-reader__stage {
@@ -284,24 +349,52 @@
   opacity: 0.55;
 }
 
-/* Compact mobile: docked full-width toolbar above the safe area. */
-@media (max-width: 599px) {
+/* Compact mobile (< 600 px): blueprint §B.1.4 allows a Docked or Low Floating
+   Pill toolbar. We use the docked variant here — full-width, square corners
+   (rounded docked corners are an M3-CO20 violation), 64 dp high — so the
+   previously off-scale 18 px radius is gone and the bar can sit above the
+   shell's docked bottom navigation. Pinch zoom stays available and the overflow
+   menu carries explicit Zoom in / Zoom out actions (U4-24 non-gesture path). */
+@media (max-width: 599.98px) {
   /* Prefetch pill drops below the compact top bar so it never overlaps the
-     title; pinch-zoom replaces the +/- buttons on touch. */
+     title. */
   .manga-reader__status {
     top: max(58px, calc(env(safe-area-inset-top) + 52px));
   }
 
   .manga-reader [data-action="zoom-in"],
-  .manga-reader [data-action="zoom-out"] {
+  .manga-reader [data-action="zoom-out"],
+  .manga-reader [data-action="fullscreen"] {
     display: none;
   }
 
   .manga-reader__bottombar {
-    width: calc(100% - 16px);
-    border-radius: 18px;
-    margin-bottom: max(8px, env(safe-area-inset-bottom));
-    padding: 6px 8px;
+    --manga-hud-radius: 0;
+    --manga-hud-padding-inline: 16px;
+    inset-inline: 0;
+    width: 100%;
+    margin-inline: 0;
+    gap: 6px;
+  }
+
+  /* Compact budget: the per-mode menu trigger is dropped so the scrubber +
+     page counter keep their 48 dp target beside prev/next; the leading split
+     button cycles all three layout modes (single → double → webtoon) when
+     tapped, so every mode stays reachable with a single pointer. */
+  .manga-reader__bottombar .split-button__trigger {
+    display: none;
+  }
+
+  .manga-reader__bottombar .split-button__main {
+    border-start-end-radius: var(--md-sys-shape-full, 9999px);
+    border-end-end-radius: var(--md-sys-shape-full, 9999px);
+  }
+
+  /* Lift the docked bar above the shell's fixed compact bottom navigation
+     (81 px = 64 min-height + 8+8 padding + 1 px border; a shell owner may
+     override --md-sys-compact-nav-height). */
+  .app-shell .manga-reader {
+    --manga-hud-bottom: calc(var(--md-sys-compact-nav-height, 81px) + 8px);
   }
 
   .manga-reader__tap-zone--left,
@@ -317,23 +410,14 @@
   .manga-reader__title {
     max-width: 52vw;
   }
-
-  .manga-reader__scrubber {
-    min-width: 48px;
-  }
-}
-
-/* Expanded+/Large: floating pill is already centered; constrain art measure. */
-@media (min-width: 840px) {
-  .manga-reader__bottombar {
-    margin-bottom: max(20px, env(safe-area-inset-bottom));
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .manga-reader__hud,
-  .manga-reader__layer {
+  .manga-reader__layer,
+  .manga-reader__bottombar {
     transition: none !important;
+    animation: none !important;
   }
 }
 

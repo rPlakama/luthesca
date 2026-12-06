@@ -18,6 +18,9 @@
  *   - RTL Double-Spread pairing + cover offset + wide-page auto-single;
  *   - zoom/pan camera updates the CSS matrix, reset restores identity;
  *   - mobile (390×844) tap zones left/center/right and HUD auto-hide;
+ *   - HUD control activation by pointer *and* keyboard (U6-01 regression):
+ *     next/prev/night/zoom/overflow menu/layout-mode split + menu keyboard and
+ *     focus return, hidden-HUD inert/visibility (U6-06), 48 dp HUD targets;
  *   - desktop (1440×900) keyboard map (arrows, space, d/w/t/f, +/-, Home/End);
  *   - debounced progress PUT observed by the fixture + pagehide sendBeacon;
  *   - selectable PDF text overlay from text-box JSON;
@@ -424,7 +427,113 @@ async function phaseTapZones(page) {
   await sleep(400); check("'j' steps forward", (await state(page)).page >= 1);
   await page.evaluate("window.__manga.handle.goToPage(0)"); await sleep(300);
   await page.screenshot("manga-t52-desktop-single"); }
-async function phaseProgress(page) {
+/** HUD control activation regression (U6-01) + hidden-HUD a11y (U6-06). */
+async function ensureMangaHud(page) {
+  const hidden = await page.evaluate(`document.querySelector(".manga-reader")?.classList.contains("manga-reader--hud-hidden") ?? true`);
+  if (hidden) await page.evaluate("window.__manga.handle.toggleHud()");
+  await sleep(120);
+}
+async function clickMangaSelector(page, selector) {
+  const rect = await page.evaluate(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return null; const r = el.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2, width: r.width, height: r.height }; })()`);
+  if (!rect) throw new Error(`missing HUD control: ${selector}`);
+  await page.clickPoint(rect.x, rect.y);
+  await sleep(280);
+  return rect;
+}
+async function phaseHudActivation(page) {
+  await page.setViewport(DESKTOP.width, DESKTOP.height, false);
+  await mount(page, { workId: "cbz-1", initialPage: 0, mode: "single" });
+  await page.waitFor("window.__manga.handle.getState().page === 0", 10000);
+  await ensureMangaHud(page);
+  const targets = await page.evaluate(`[...document.querySelectorAll(".manga-reader__hud button, .manga-reader__hud a")].filter((el) => el.getClientRects().length).map((el) => { const r = el.getBoundingClientRect(); return { label: el.getAttribute("aria-label"), width: +r.width.toFixed(1), height: +r.height.toFixed(1) }; })`);
+  const smallTargets = targets.filter((entry) => entry.width < 48 || entry.height < 48);
+  check("HUD controls expose the M3 48x48 touch target (U6-02)", targets.length >= 8 && smallTargets.length === 0, JSON.stringify(smallTargets.slice(0, 5)));
+  const iconGlyphs = await page.evaluate(`[...document.querySelectorAll(".manga-reader__hud .icon-button")].filter((el) => !el.querySelector("svg")).length`);
+  check("HUD icon buttons render 24 dp SVG icons instead of text glyphs (U4-24)", iconGlyphs === 0, `${iconGlyphs} glyph-only buttons`);
+  const headingTag = await page.evaluate(`document.querySelector(".manga-reader__title")?.tagName ?? null`);
+  check("manga reader titles the work with an <h1> heading (U6-25)", headingTag === "H1", String(headingTag));
+
+  await clickMangaSelector(page, '.manga-reader__bottombar [data-action="next"]');
+  await page.waitFor("window.__manga.handle.getState().page === 1", 8000, "HUD next click");
+  check("HUD next button turns the page (U6-01)", true);
+  await ensureMangaHud(page); await clickMangaSelector(page, '.manga-reader__bottombar [data-action="prev"]');
+  await page.waitFor("window.__manga.handle.getState().page === 0", 8000, "HUD prev click");
+  check("HUD previous button turns back (U6-01)", true);
+
+  await ensureMangaHud(page); await clickMangaSelector(page, '.manga-reader__topbar [data-action="night"]');
+  await page.waitFor("window.__manga.handle.getState().night === true", 5000, "HUD night toggle");
+  const nightPressed = await page.evaluate(`document.querySelector('.manga-reader__topbar [data-action="night"]').getAttribute("aria-pressed")`);
+  check("HUD night button toggles night mode and aria-pressed (U6-01)", nightPressed === "true", nightPressed);
+
+  await ensureMangaHud(page); await clickMangaSelector(page, '.manga-reader__bottombar [data-action="zoom-in"]');
+  await page.waitFor("window.__manga.handle.getState().zoom.scale > 1.2", 5000, "HUD zoom-in");
+  check("HUD zoom-in button updates the camera (U6-01)", true);
+
+  await ensureMangaHud(page); await clickMangaSelector(page, '.manga-reader__topbar [data-action="menu"]');
+  await page.waitFor(`document.querySelector('.manga-reader__topbar [data-action="menu"]').getAttribute("aria-expanded") === "true"`, 5000, "overflow menu open");
+  const menuState = await page.evaluate(`({ open: Boolean(document.getElementById("manga-reader-menu").matches(":popover-open")), expanded: document.querySelector('.manga-reader__topbar [data-action="menu"]').getAttribute("aria-expanded") })`);
+  check("HUD overflow menu opens on click (U6-01)", menuState.open && menuState.expanded === "true", JSON.stringify(menuState));
+  await clickMangaSelector(page, '#manga-reader-menu [data-menu-action="zoom-out"]');
+  await page.waitFor("window.__manga.handle.getState().zoom.scale < 1.3", 5000, "menu zoom-out");
+  const menuClosed = await page.evaluate(`!document.getElementById("manga-reader-menu").matches(":popover-open") && document.querySelector('.manga-reader__topbar [data-action="menu"]').getAttribute("aria-expanded") === "false"`);
+  check("overflow menu action runs and closes with aria-expanded synced", menuClosed);
+
+  await ensureMangaHud(page); await clickMangaSelector(page, '.manga-reader__bottombar [data-menu-trigger]');
+  await page.waitFor(`document.querySelector(".manga-reader__bottombar [data-menu-trigger]").getAttribute("aria-expanded") === "true"`, 5000, "layout mode menu open");
+  const menuFocus = await page.evaluate(`document.activeElement?.getAttribute("role") === "menuitem"`);
+  check("layout-mode popover moves focus to its first item (U6-18)", menuFocus);
+  await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40, nativeVirtualKeyCode: 40 });
+  await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40, nativeVirtualKeyCode: 40 });
+  await sleep(150);
+  const secondFocused = await page.evaluate(`document.activeElement?.textContent?.trim()`);
+  check("popover arrow keys move between menu items (U6-18)", secondFocused === "Double Spread", secondFocused);
+  await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 });
+  await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 });
+  await sleep(200);
+  const escapeState = await page.evaluate(`({ open: Boolean(document.getElementById("manga-reader-mode-menu").matches(":popover-open")), trigger: document.activeElement?.hasAttribute("data-menu-trigger") })`);
+  check("popover Escape closes and restores trigger focus (U6-18)", !escapeState.open && escapeState.trigger, JSON.stringify(escapeState));
+
+  await ensureMangaHud(page); await clickMangaSelector(page, '.manga-reader__bottombar [data-menu-trigger]');
+  await page.waitFor(`document.getElementById("manga-reader-mode-menu").matches(":popover-open")`, 5000, "mode menu open again").catch(() => {});
+  await clickMangaSelector(page, '#manga-reader-mode-menu [data-mode="double"]');
+  await page.waitFor(`window.__manga.handle.getState().mode === "double"`, 5000, "mode menu item click");
+  check("layout-mode menu item activates the mode (U6-01)", (await state(page)).mode === "double", (await state(page)).mode);
+
+  await page.evaluate("window.__manga.handle.setMode('single'); window.__manga.handle.setNightMode(false); window.__manga.handle.resetView(); window.__manga.handle.toggleHud()");
+  await sleep(200); await page.evaluate("if (!window.__manga.handle.getState().hudVisible) window.__manga.handle.toggleHud()");
+  await page.evaluate(`document.querySelector('.manga-reader__topbar [data-action="night"]').focus()`);
+  const nightBefore = (await state(page)).night;
+  await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13, text: "\r", unmodifiedText: "\r" });
+  await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
+  await sleep(300);
+  check("Enter activates a focused HUD button (U6-01 keyboard path)", (await state(page)).night === !nightBefore, `night ${nightBefore} -> ${(await state(page)).night}`);
+
+  await page.evaluate("if (window.__manga.handle.getState().hudVisible) window.__manga.handle.toggleHud()");
+  await page.waitFor(`document.querySelector(".manga-reader").classList.contains("manga-reader--hud-hidden")`, 5000, "HUD hidden");
+  await page.waitFor(`getComputedStyle(document.querySelector(".manga-reader__hud")).visibility === "hidden"`, 3000, "hidden HUD removed from hit-testing").catch(() => {});
+  const hiddenHud = await page.evaluate(`(() => { const hud = document.querySelector(".manga-reader__hud"); const button = hud.querySelector("button"); button.focus(); return { inert: hud.hasAttribute("inert"), ariaHidden: hud.getAttribute("aria-hidden"), visibility: getComputedStyle(hud).visibility, focusEscaped: document.activeElement !== button && !hud.contains(document.activeElement) }; })()`);
+  check("auto-hidden HUD is inert, aria-hidden and not focusable (U6-06)", hiddenHud.inert && hiddenHud.ariaHidden === "true" && hiddenHud.visibility === "hidden" && hiddenHud.focusEscaped, JSON.stringify(hiddenHud));
+
+  await page.setViewport(MOBILE.width, MOBILE.height, true);
+  await mount(page, { workId: "cbz-1", initialPage: 0, mode: "single" });
+  await page.waitFor("window.__manga.handle.getState().page === 0", 10000);
+  await ensureMangaHud(page);
+  const compact = await page.evaluate(`(() => {
+    const bar = document.querySelector(".manga-reader__bottombar");
+    const rect = bar.getBoundingClientRect();
+    const style = getComputedStyle(bar);
+    const targets = [...bar.querySelectorAll("button")].filter((el) => el.getClientRects().length).map((el) => { const r = el.getBoundingClientRect(); return { label: el.getAttribute("aria-label"), width: +r.width.toFixed(1), height: +r.height.toFixed(1) }; });
+    return { height: +rect.height.toFixed(1), gap: +(innerHeight - rect.bottom).toFixed(1), radius: style.borderRadius, width: +rect.width.toFixed(1), viewport: innerWidth, targets, barOverflow: bar.scrollWidth - bar.clientWidth, pageOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth };
+  })()`);
+  check("compact HUD is a 64 dp docked bar inside the viewport (U4-12/U3-09)", compact.height >= 64 && compact.gap >= 8, JSON.stringify({ height: compact.height, gap: compact.gap }));
+  check("compact HUD docked corners are square, not an 18 px hybrid (M3-CO20)", compact.radius === "0px", compact.radius);
+  check("compact HUD and page have no horizontal overflow", compact.barOverflow <= 1 && compact.pageOverflow <= 1, JSON.stringify({ bar: compact.barOverflow, page: compact.pageOverflow }));
+  const compactSmall = compact.targets.filter((entry) => entry.width < 48 || entry.height < 48);
+  check("compact HUD controls keep the 48x48 target (U6-02)", compact.targets.length >= 3 && compactSmall.length === 0, JSON.stringify(compactSmall.slice(0, 4)));
+  // Later phases measure desktop geometry: restore the expanded viewport.
+  await page.setViewport(DESKTOP.width, DESKTOP.height, false);
+  await sleep(250);
+} async function phaseProgress(page) {
   const before = fixture.state.progressPuts.length; await page.evaluate("window.__manga.handle.goToPage(3)");
   await page.waitFor("window.__manga.handle.getState().page === 3", 8000); let observed = null;
   for (let attempt = 0; attempt < 60 && !observed; attempt += 1) {
@@ -590,6 +699,7 @@ async function main(wsUrl) {
     await phaseEviction(page); await phasePageTurns(page);
     await phaseRtlSpreads(page); await phaseZoomPan(page);
     await phaseTapZones(page); await phaseKeyboard(page);
+    await phaseHudActivation(page);
     await phaseProgress(page); await phasePdfTextOverlay(page);
     await phaseCrop(page); await phaseFallbacks(page);
   } catch (error) {
