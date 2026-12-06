@@ -173,6 +173,40 @@ source checklist and before/after screenshot matrices live in
 - [`scripts/ui-audit/`](scripts/ui-audit/) — reproducible demo deployment +
   niri screenshot harness (`demo.sh`, `capture.sh`).
 
+## Real-library validation (moontier)
+
+The catalogue was validated against a **real 29 GB collection**
+(`mangas/` 530 CBZ + 85 CBR + 46 PDF, `novels/` 199 EPUB, `books/`,
+`articles/`), configured as four typed libraries and scanned read-only with
+the release binary. 862 works were catalogued with metadata taken from the
+files themselves — ComicInfo (title/series/order/author/summary/genre/
+language), EPUB OPF (title/creators/language/description/subjects/calibre
+series/cover) and clean folder/filename fallbacks (folder-derived series,
+volume/chapter order, release-tag-stripped titles) — grouped into 81
+browsable series with covers, and verified with the official acceptance
+oracle:
+
+- [`docs/moontier/verification-report.md`](docs/moontier/verification-report.md)
+  — **18/18 acceptance criteria PASS**, readers 17/17 PASS, spot checks 8/8;
+- [`docs/moontier/expected-metadata.md`](docs/moontier/expected-metadata.md)
+  and [`docs/moontier/ground-truth.json`](docs/moontier/ground-truth.json) —
+  read-only metadata census + per-work oracle (A1–A18);
+- [`docs/moontier/baseline-report.md`](docs/moontier/baseline-report.md) —
+  measured pre-fix baseline for before/after comparison;
+- [`scripts/moontier-test/`](scripts/moontier-test/) — reproducible harness
+  (scan/measure/oracle/acceptance/reader-CDP/report).
+
+Measured on the same mount: cold scan **412 s → 298 s** (125 → 173
+works/min), warm re-scan **0.2 s**, peak RSS **502 MiB** (settled 101 MiB),
+`library.db` 21 MiB, cover cache 560 MiB, cover coverage **99.9 %**
+(one oversized cover documented), series grouping 100 %, series order
+100 % of declared, tags/language/author 99–100 % of declared. Cached
+container parsing (bounded, version-keyed) cut steady-state page/chapter
+reads from **67.8 → 13.7 ms** (CBZ page) and **163.0 → 17.0 ms** (EPUB
+chapter) p50 on that mount, with identical output bytes. Series are
+browsable at `/series` and `/series/{id}`; the work detail links into
+them. See the reports for the exact numbers, deviations and limitations.
+
 ## Documentation
 
 - [`docs/operator.md`](docs/operator.md) — operator guide: config, first run,

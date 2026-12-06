@@ -277,6 +277,45 @@ scanner:
 - Scans are incremental: a `(inode, size, mtime_ns)` stat gate skips unchanged
   files, and missing works are removed only after the root is verified healthy.
 
+### File metadata, series grouping and covers
+
+Luthesca fills catalogue entries from the files themselves (no external
+metadata service):
+
+- **ComicInfo.xml** in CBZ/CBR/CB7/CBT archives: title, series, number,
+  volume, writer (author), summary, genre/tags and language.
+- **EPUB OPF**: title, creators, language, description (summary), subjects
+  (tags), `calibre:series` / `series_index` / `belongs-to-collection`, and
+  the declared cover; a first-image fallback covers books without one.
+- **PDF** Info dictionary (title/author) plus page counts from MuPDF.
+- **Folder and filename fallbacks** (only where the container declares
+  nothing): mangas are grouped by their series folder (`mangas/<Series>/…`)
+  and novels likewise; folder names are cleaned of release/year tags;
+  volume/chapter order is parsed from filenames (`Vol.`/`Volume`/`vNN`/
+  `Chapter`/`Capítulo`/bare trailing number/decimal suffixes). Container
+  metadata always wins; authors, summaries and languages are never invented.
+- **Covers**: embedded EPUB cover, CBZ/CBR first page (bounded extraction at
+  scan time, ~55 ms per CBR on average), PDF page 1; covers above the
+  8192 px pre-decode cap are skipped rather than risking memory.
+- **Series**: rows are created per library/title from metadata or folder
+  fallback, enriched with author/summary/cover when available, and can be
+  browsed at `/series` and `/series/{id}`, or the library can be sorted by
+  series. The chapter list of a text work contains the materialized readable
+  chapters; `chapter_count` is the raw HTML-spine count, and the UI shows a
+  “source index” hint only when the two differ (image-only front/back
+  matter).
+
+### Catalog API (used by the UI)
+
+Authenticated like the rest of the app; per-account library ACLs apply, and
+invisible series/works are reported as `404`.
+
+- `GET /api/v1/works?library_id=&media_type=&tag=&sort=title|added|updated|series&cursor=&limit=`
+- `GET /api/v1/works/{id}`, `GET /api/v1/works/{id}/cover`,
+  `GET /api/v1/works/{id}/pages/{idx}`, `GET /api/v1/works/{id}/chapters/{idx}`
+- `GET /api/v1/series?cursor=&limit=`,
+  `GET /api/v1/series/{id}?cursor=&limit=`
+
 ### Triggering and reading a scan
 
 - Restarting the server scans at startup.
@@ -297,6 +336,10 @@ What to look at when a scan seems wrong:
 - **`discovered`/`updated`/`errors`** in the admin scan card or SSE. `errors`
   counts unreadable entries (permissions, corrupt archives, decode failures);
   the scan continues instead of aborting.
+- **`raster_images`** in `GET /api/v1/admin/diagnostics` (`scan.last`) counts
+  loose raster art that was discovered but intentionally not catalogued (no
+  image-folder grouping); `non_media` keeps its archive-classification
+  meaning.
 - **Empty-root guard** — if a configured root returns 0 files (unmounted,
   typo, permission loss), the scan aborts **without pruning** works and
   surfaces a warning. Fix the mount/permissions, then rescan. This is
@@ -312,6 +355,16 @@ What to look at when a scan seems wrong:
 - **`fd` missing** — the server reports the spawn error in the scan event; set
   `scanner.fd_bin` to an absolute path or run inside the Nix dev shell/module,
   which provide `fd`.
+
+### Reader page/chapter caches
+
+Fixed-page and text readers reuse bounded, version-keyed parse caches instead
+of re-probing containers on every request (128 archive probes / 32 MiB and 64
+EPUB skeletons / 8 MiB by default; key = path + size + mtime). The first read
+of a work after a server restart is a normal full parse; any file
+rewrite/mtime change invalidates the cached entry automatically. These caches
+explain the low steady-state page/chapter latency measured on the real
+collection; see `docs/moontier/verification-report.md`.
 
 ## Backup, WAL and durability
 
