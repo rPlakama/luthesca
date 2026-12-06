@@ -428,3 +428,49 @@ async fn scan_derives_folder_series_filename_order_and_enriches_series_rows() {
     let (author, _, _) = series_columns(&deployment.state, "lib-novels", "Novel Series").await;
     assert_eq!(author.as_deref(), Some("Jane Doe"));
 }
+
+// ---------------------------------------------------------------------------
+// Raster-skip diagnostic
+// ---------------------------------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn scan_report_exposes_skipped_raster_images_without_changing_non_media() {
+    if !fd_available() {
+        eprintln!("fd is not available; skipping the raster diagnostic scan test");
+        return;
+    }
+    let deployment = TestDeployment::new().await;
+    let mangas = deployment.root("mangas");
+    std::fs::create_dir_all(&mangas).expect("manga root");
+    // One catalogued CBZ plus one loose raster sidecar (the reference
+    // collection's 43 loose art files are exactly this shape: discovered,
+    // classified as RasterImage, never catalogued, re-classified every scan).
+    write_cbz(&mangas.join("Vol. 01.cbz"), None);
+    std::fs::write(mangas.join("cover-art.png"), png_bytes()).expect("write loose raster");
+    deployment.add_library("lib-mangas", "manga", &mangas).await;
+
+    let report = execute(
+        &deployment.state,
+        &deployment.services,
+        None,
+        "test-raster-scan",
+        now_ms(),
+    )
+    .await
+    .expect("scan the raster fixture tree");
+
+    assert_eq!(report.updated, 1, "only the CBZ is catalogued: {report:?}");
+    assert_eq!(
+        report.raster_images, 1,
+        "the loose raster image is counted in the diagnostic: {report:?}"
+    );
+    assert_eq!(
+        report.non_media, 0,
+        "raster skips must not change non_media semantics: {report:?}"
+    );
+
+    // `GET /api/v1/admin/diagnostics` serializes the scan report verbatim.
+    let json = serde_json::to_value(&report).expect("serialize scan report");
+    assert_eq!(json["raster_images"], 1);
+    assert_eq!(json["non_media"], 0);
+}

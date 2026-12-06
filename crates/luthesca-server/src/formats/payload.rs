@@ -237,8 +237,9 @@ impl BlockRef {
 /// [`FormatAdapter::read_chapter`].
 ///
 /// `html` **must already be sanitized** (strict `ammonia` allowlist: no
-/// `<script>`, no event attributes, no `javascript:` URLs). Adapters re-parse
-/// the container from [`WorkRecord::fs_path`] on every call.
+/// `<script>`, no event attributes, no `javascript:` URLs). Adapters re-read
+/// the chapter from [`WorkRecord::fs_path`] on every call (possibly through a
+/// bounded, container-version keyed parse cache).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SanitizedChapter {
     /// 1-based chapter index (`chapters.idx`).

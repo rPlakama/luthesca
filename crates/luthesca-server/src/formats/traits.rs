@@ -84,7 +84,11 @@ impl FormatError {
 
 /// A pluggable container format implementation (InitialIMPL.md §A.1.6).
 ///
-/// Implementations must be stateless and safe to call concurrently. The default
+/// Implementations must be safe to call concurrently and must serve any
+/// work/page from the [`WorkRecord::fs_path`] alone: no per-scan state. An
+/// adapter may keep bounded, container-version keyed parse caches internally
+/// (a cache miss must run the exact same parse), but it must never depend on
+/// having inspected the work in the same process. The default
 /// [`read_page`](FormatAdapter::read_page) /
 /// [`read_chapter`](FormatAdapter::read_chapter) bodies return
 /// [`FormatError::WrongPipeline`], so fixed-page adapters only implement

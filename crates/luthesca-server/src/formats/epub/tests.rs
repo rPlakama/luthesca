@@ -11,6 +11,10 @@ use crate::formats::{AcceptCaps, FormatAdapter, FormatError, RenderPipeline, Wor
 #[cfg(test)]
 #[path = "tolerant_tests.rs"]
 mod tolerant_tests;
+
+#[cfg(test)]
+#[path = "cache_tests.rs"]
+mod cache_tests;
 const CONTAINER: &str = r##"<?xml version="1.0"?>
 <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
   <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
@@ -217,7 +221,7 @@ fn epub3_extracts_nav_toc_and_belongs_to_collection_series() {
 fn epub3_detects_and_classifies_fixed_layout() {
     let file = build_epub(owned(fxl_entries()));
     assert!(parse_epub_book(file.path()).is_err());
-    let adapter = EpubAdapter;
+    let adapter = EpubAdapter::default();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -239,7 +243,7 @@ fn epub3_detects_and_classifies_fixed_layout() {
 #[test]
 fn epub_fxl_pages_are_served_as_raster_images() {
     let file = build_epub(owned(fxl_entries()));
-    let adapter = EpubAdapter;
+    let adapter = EpubAdapter::default();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -268,7 +272,7 @@ fn epub_fxl_pages_are_served_as_raster_images() {
 #[test]
 fn epub_reader_end_to_end_reports_chapters_and_sanitizes() {
     let file = build_epub(owned(epub2_entries()));
-    let adapter = EpubAdapter;
+    let adapter = EpubAdapter::default();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -560,7 +564,7 @@ fn forged_large_fixed_layout_epub_is_still_indexed() {
         .build()
         .expect("runtime");
     let inspected = runtime
-        .block_on(EpubAdapter.inspect(file.path()))
+        .block_on(EpubAdapter::default().inspect(file.path()))
         .expect("large fixed-layout EPUB must be indexed");
     assert_eq!(inspected.format_id, "epub_fxl");
     assert_eq!(inspected.pipeline, RenderPipeline::Pages);

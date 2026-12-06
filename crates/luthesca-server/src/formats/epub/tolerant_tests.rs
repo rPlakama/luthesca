@@ -114,7 +114,7 @@ fn kobo_self_closing_scripts_and_image_only_spine_pages_are_tolerated() {
         "image/png"
     );
 
-    let adapter = EpubAdapter;
+    let adapter = EpubAdapter::default();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -233,7 +233,7 @@ fn epub_without_title_uses_cleaned_filename_fallback() {
             ),
         ],
     );
-    let adapter = EpubAdapter;
+    let adapter = EpubAdapter::default();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

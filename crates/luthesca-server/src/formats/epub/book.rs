@@ -18,6 +18,7 @@ use std::path::Path;
 use super::FORMAT_EPUB;
 use super::nav::{RawToc, toc_entries};
 use super::opf::{Package, SpineEntry, open_package};
+use super::skeleton::{ChapterSource, EpubSkeleton};
 use super::zip::{Archive, ReadBudget, open_text_archive};
 use crate::formats::markup::{
     self, MAX_IMAGE_BYTES, MAX_TEXT_BYTES, TextBook, TextChapter, clean_meta, decode_text,
@@ -106,7 +107,18 @@ fn media_type_is_html(media_type: &str, href: &str) -> bool {
 }
 
 /// Parses a reflowable EPUB into the intermediate [`TextBook`] model.
+#[cfg(test)]
 pub(crate) fn parse_epub_book(path: &Path) -> FormatResult<TextBook> {
+    parse_epub_book_with_skeleton(path).map(|(book, _skeleton)| book)
+}
+
+/// Parses a reflowable EPUB and collects the reader cache skeleton.
+///
+/// The skeleton records, for every readable chapter, the spine href, the raw
+/// TOC title handed to the sanitizer and the sanitized word count — exactly the
+/// inputs a later single-chapter read needs to reproduce the chapter without
+/// re-reading the book (see [`super::skeleton`]).
+pub(crate) fn parse_epub_book_with_skeleton(path: &Path) -> FormatResult<(TextBook, EpubSkeleton)> {
     let (mut zip, mut budget) = open_text_archive(path)?;
     let package = open_package(&mut zip, &mut budget)?;
     if package.fixed_layout {
@@ -128,6 +140,7 @@ pub(crate) fn parse_epub_book(path: &Path) -> FormatResult<TextBook> {
     let toc = toc_entries(&mut zip, &package, &mut budget);
     let titles = titles_by_path(&toc);
     let mut chapters: Vec<TextChapter> = Vec::new();
+    let mut chapter_sources: Vec<ChapterSource> = Vec::new();
     let mut path_to_chapter: HashMap<String, u32> = HashMap::new();
     let mut spine_html_items: u32 = 0;
     for entry in spine_entries(&package) {
@@ -144,7 +157,7 @@ pub(crate) fn parse_epub_book(path: &Path) -> FormatResult<TextBook> {
         let source = decode_text(&bytes);
         let title = titles.get(&entry.href).cloned();
         let Ok(chapter) =
-            markup::chapter_from_html_source(&source, title, Some(entry.href.clone()))
+            markup::chapter_from_html_source(&source, title.clone(), Some(entry.href.clone()))
         else {
             // Unsupported/unparsable item: keep the readable chapters.
             tracing::debug!(href = %entry.href, "epub: skipping unparsable spine item");
@@ -159,6 +172,12 @@ pub(crate) fn parse_epub_book(path: &Path) -> FormatResult<TextBook> {
             break;
         };
         path_to_chapter.insert(entry.href.clone(), chapter_idx);
+        chapter_sources.push(ChapterSource {
+            chapter_idx,
+            href: entry.href.clone(),
+            toc_title: title,
+            word_count: chapter.word_count,
+        });
         chapters.push(chapter);
     }
     book.chapters = chapters;
@@ -173,5 +192,6 @@ pub(crate) fn parse_epub_book(path: &Path) -> FormatResult<TextBook> {
                 .map(|chapter_idx| TocEntry::new(title.clone(), *chapter_idx))
         })
         .collect();
-    book.finalize()
+    let book = book.finalize()?;
+    Ok((book, EpubSkeleton::from_sources(chapter_sources)))
 }

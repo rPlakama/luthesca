@@ -58,6 +58,7 @@ pub mod office;
 pub mod plain;
 pub mod rtf;
 
+mod parse_cache;
 mod payload;
 mod registry;
 mod traits;

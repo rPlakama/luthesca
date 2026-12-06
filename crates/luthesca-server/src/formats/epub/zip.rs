@@ -14,6 +14,7 @@
 //!
 //! The concrete size caps (16 MiB XML / 64 MiB image) stay with each caller.
 
+use std::fs::File;
 use std::io::{Cursor, Read};
 use std::path::Path;
 
@@ -111,6 +112,50 @@ pub(crate) fn open_pages_archive(path: &Path) -> FormatResult<(Archive, ReadBudg
     let limits = ArchiveLimits::pages();
     vet_archive(&mut archive, limits)?;
     Ok((archive, ReadBudget::with_limits(limits)))
+}
+
+/// Reads one text entry through a seekable `File` handle (no whole-file read).
+///
+/// Used by the EPUB chapter-skeleton cache on a cache hit: the skeleton was
+/// produced by a full [`open_text_archive`] vetting pass for the same container
+/// version (path + size + mtime), so this read only has to re-apply the
+/// per-entry guards (name, declared size, compression ratio, actual size). The
+/// whole-archive checks cannot have changed for an unchanged version.
+///
+/// Returns `Ok(None)` when the entry does not exist (the caller treats that as a
+/// stale skeleton and falls back to the full parse).
+pub(crate) fn read_text_zip_entry(
+    path: &Path,
+    name: &str,
+    cap: u64,
+) -> FormatResult<Option<Vec<u8>>> {
+    if !safe_entry_name(name) {
+        return Err(FormatError::PathTraversal(name.to_string()));
+    }
+    let file = File::open(path).map_err(FormatError::Io)?;
+    let mut archive = ZipArchive::new(file)
+        .map_err(|err| FormatError::invalid(format!("invalid zip container: {err}")))?;
+    let Ok(entry) = archive.by_name(name) else {
+        return Ok(None);
+    };
+    let declared = entry.size();
+    if declared > cap {
+        return Err(too_large(name, cap));
+    }
+    let compressed = entry.compressed_size();
+    if compressed > 0 && declared > compressed.saturating_mul(MAX_ENTRY_RATIO) {
+        return Err(FormatError::too_large(format!(
+            "archive entry {name:?} compression ratio exceeds {}:1",
+            MAX_ENTRY_RATIO
+        )));
+    }
+    let mut bytes = Vec::with_capacity(usize::try_from(declared.min(cap)).unwrap_or(0) + 1);
+    entry.take(cap + 1).read_to_end(&mut bytes)?;
+    let actual = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    if actual > cap {
+        return Err(too_large(name, cap));
+    }
+    Ok(Some(bytes))
 }
 
 /// Rejects absolute / `..` / NUL archive entry names (threat T2 Zip-Slip).

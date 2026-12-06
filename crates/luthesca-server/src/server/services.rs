@@ -91,6 +91,13 @@ pub struct ScanReport {
     pub pruned: u64,
     /// Discovered files classified as non-media.
     pub non_media: u64,
+    /// Changed loose raster images discovered but deliberately not catalogued
+    /// (`FileClassification::RasterImage`; the `img_dir` grouping stage does not
+    /// exist yet). They are never persisted, so every warm scan re-classifies
+    /// them — this counter makes that skip visible. Diagnostic only: `non_media`
+    /// keeps its existing acceptance semantics (raster skips are not counted
+    /// there).
+    pub raster_images: u64,
     /// Recoverable per-file errors during extraction.
     pub errors: u64,
     /// Roots protected by the empty-root abort guard.
@@ -314,7 +321,7 @@ fn build_registry(config: &Config) -> (Arc<Registry>, Option<Arc<MupdfAdapter>>)
         tracing::warn!(%error, "DjVu adapter disabled");
     }
 
-    let epub: Arc<dyn crate::formats::FormatAdapter> = Arc::new(EpubAdapter);
+    let epub: Arc<dyn crate::formats::FormatAdapter> = Arc::new(EpubAdapter::default());
     registry.register(Arc::clone(&epub));
     // Fixed-layout EPUB is content-detected by the same adapter but persisted
     // under its own `works.format` id.

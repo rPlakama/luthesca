@@ -14,16 +14,19 @@
 //! re-exported for the FB2 (`.fb2.zip`) and OOXML/ODF (`.docx`/`.odt`) adapters.
 
 use std::path::Path;
+use std::sync::Arc;
 
 mod book;
 mod nav;
 mod opf;
 mod pages;
+mod skeleton;
 mod zip;
 
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
 pub(crate) use book::parse_epub_book;
 pub(crate) use zip::{Archive, ReadBudget, entry_names, open_text_archive};
 #[cfg(test)]
@@ -33,7 +36,6 @@ use opf::open_package;
 pub(crate) use opf::resolve_xml_reference;
 use pages::{inspect_fixed_layout, read_fixed_layout_page};
 
-use crate::formats::markup;
 use crate::formats::{
     AcceptCaps, FormatAdapter, FormatError, FormatResult, InspectedWork, PagePayload,
     RenderPipeline, SanitizedChapter, WorkRecord, filename_title_fallback,
@@ -45,8 +47,49 @@ pub(crate) const FORMAT_EPUB: &str = "epub";
 pub(crate) const FORMAT_EPUB_FXL: &str = "epub_fxl";
 
 /// Reflowable EPUB 2/3 adapter; also classifies and serves fixed-layout EPUBs.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct EpubAdapter;
+///
+/// Reflowable chapter reads reuse a bounded in-process skeleton cache ([`skeleton`]):
+/// the first parse of a book stores the chapter locator skeleton, and later
+/// chapter reads fetch + sanitize only that chapter from the zip instead of
+/// re-parsing the whole book. A cache miss runs the same full parse as before.
+#[derive(Debug, Clone)]
+pub struct EpubAdapter {
+    cache: Arc<skeleton::SkeletonCache>,
+}
+
+impl Default for EpubAdapter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl EpubAdapter {
+    /// Create the adapter with the default (bounded) skeleton cache.
+    pub fn new() -> Self {
+        Self {
+            cache: Arc::new(skeleton::new_cache()),
+        }
+    }
+
+    /// Create the adapter with explicit skeleton-cache caps (tests).
+    #[cfg(test)]
+    pub(crate) fn with_cache_caps(entries: usize, bytes: u64) -> Self {
+        Self {
+            cache: Arc::new(crate::formats::parse_cache::FileCache::new(
+                "epub-skeleton",
+                entries,
+                bytes,
+            )),
+        }
+    }
+
+    /// Skeleton-cache counters (tests).
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn cache_stats(&self) -> crate::formats::parse_cache::CacheStats {
+        self.cache.stats()
+    }
+}
 
 #[async_trait::async_trait]
 impl FormatAdapter for EpubAdapter {
@@ -61,6 +104,7 @@ impl FormatAdapter for EpubAdapter {
     async fn inspect(&self, path: &Path) -> FormatResult<InspectedWork> {
         let owned = path.to_path_buf();
         let fallback = filename_title_fallback(path);
+        let cache = Arc::clone(&self.cache);
         tokio::task::spawn_blocking(move || {
             let (mut zip, mut budget) = open_text_archive(&owned)?;
             let package = open_package(&mut zip, &mut budget)?;
@@ -68,7 +112,8 @@ impl FormatAdapter for EpubAdapter {
                 drop(zip);
                 inspect_fixed_layout(&owned, &fallback)
             } else {
-                parse_epub_book(&owned).map(|book| book.to_inspected(&fallback))
+                skeleton::parse_epub_book_cached(&owned, &cache)
+                    .map(|book| book.to_inspected(&fallback))
             }
         })
         .await
@@ -107,6 +152,10 @@ impl FormatAdapter for EpubAdapter {
                 actual: self.pipeline(),
             });
         }
-        markup::read_text_chapter(work, chapter_idx, parse_epub_book).await
+        let path = work.fs_path.clone();
+        let cache = Arc::clone(&self.cache);
+        tokio::task::spawn_blocking(move || skeleton::read_epub_chapter(&path, chapter_idx, &cache))
+            .await
+            .map_err(|err| FormatError::invalid(format!("EPUB parser task failed: {err}")))?
     }
 }

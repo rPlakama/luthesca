@@ -429,6 +429,7 @@ async fn execute(
         updated,
         pruned,
         non_media: stats.non_media,
+        raster_images: stats.raster_images,
         errors,
         aborted_roots: u64::try_from(outcome.aborted_roots.len()).unwrap_or(u64::MAX),
         error: None,

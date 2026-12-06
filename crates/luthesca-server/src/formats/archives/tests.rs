@@ -416,3 +416,170 @@ async fn cbr_rar_probes_comic_info_and_extracts_first_page_cover() {
     assert_eq!(cover.mime, crate::formats::MIME_PNG);
     assert_eq!(cover.bytes, first);
 }
+
+// ---------------------------------------------------------------------------
+// Bounded probe cache (reader latency): caps, eviction, change invalidation
+// and behavior equivalence with the uncached listing path.
+// ---------------------------------------------------------------------------
+
+/// A CBZ fixture with `count` deterministic raster pages.
+fn cbz_with_pages(count: u8) -> Vec<u8> {
+    let pages: Vec<(String, Vec<u8>)> = (0..count)
+        .map(|index| (format!("{index:03}.png"), png_bytes(index)))
+        .collect();
+    let refs: Vec<(&str, &[u8])> = pages
+        .iter()
+        .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+        .collect();
+    zip_bytes(&refs)
+}
+
+fn page_record(path: &Path) -> WorkRecord {
+    WorkRecord::new("w", "cbz", RenderPipeline::Pages, path)
+}
+
+#[tokio::test]
+async fn probe_cache_serves_repeated_page_reads_and_matches_uncached_probe() {
+    let dir = TempDir::new().unwrap();
+    let path = fixture(&dir, "vol.cbz", &cbz_with_pages(3));
+    let adapter =
+        ArchiveAdapter::with_probe_cache_caps(dir.path().join("unpacked"), 1024, 8, 1 << 20)
+            .expect("adapter");
+    assert_eq!(adapter.probe_cache_stats().misses, 0, "cold cache");
+
+    let record = page_record(&path);
+    let first = adapter
+        .read_page(&record, 0, &AcceptCaps::browser())
+        .await
+        .expect("page 0");
+    let cold = adapter.probe_cache_stats();
+    assert_eq!(
+        (cold.misses, cold.hits),
+        (1, 0),
+        "one listing on a cold read"
+    );
+    assert_eq!(first.page_count, 3);
+
+    let second = adapter
+        .read_page(&record, 1, &AcceptCaps::browser())
+        .await
+        .expect("page 1");
+    let warm = adapter.probe_cache_stats();
+    assert_eq!(
+        (warm.misses, warm.hits),
+        (1, 1),
+        "second read reuses the probe"
+    );
+    assert_eq!(second.page_count, 3);
+
+    // The cached probe is exactly what a fresh listing produces.
+    let cached = super::cached_probe(&path, &adapter.probes).expect("cached probe");
+    let direct = probe(&path).expect("direct probe");
+    assert_eq!(*cached, direct, "cache hit equals the miss-path listing");
+    assert_eq!(adapter.probe_cache_stats().hits, 2);
+}
+
+#[tokio::test]
+async fn inspect_seeds_the_probe_cache_for_page_reads() {
+    let dir = TempDir::new().unwrap();
+    let path = fixture(&dir, "vol.cbz", &cbz_with_pages(2));
+    let adapter =
+        ArchiveAdapter::with_probe_cache_caps(dir.path().join("unpacked"), 1024, 8, 1 << 20)
+            .expect("adapter");
+    let inspected = adapter.inspect(&path).await.expect("inspect");
+    assert_eq!(inspected.page_count, 2);
+    assert_eq!(adapter.probe_cache_stats().misses, 1, "inspect listed once");
+
+    let page = adapter
+        .read_page(&page_record(&path), 0, &AcceptCaps::browser())
+        .await
+        .expect("page 0");
+    assert_eq!(page.page_count, 2);
+    let stats = adapter.probe_cache_stats();
+    assert_eq!(
+        (stats.misses, stats.hits),
+        (1, 1),
+        "page read hits the inspect probe"
+    );
+}
+
+#[tokio::test]
+async fn rewritten_archive_invalidates_the_cached_probe() {
+    let dir = TempDir::new().unwrap();
+    let path = fixture(&dir, "vol.cbz", &cbz_with_pages(2));
+    let adapter =
+        ArchiveAdapter::with_probe_cache_caps(dir.path().join("unpacked"), 1024, 8, 1 << 20)
+            .expect("adapter");
+    let record = page_record(&path);
+    let first = adapter
+        .read_page(&record, 0, &AcceptCaps::browser())
+        .await
+        .expect("page 0 before rewrite");
+    assert_eq!(first.page_count, 2);
+
+    // Same path, new bytes: a size change is a new version, so the cached probe
+    // must not be served for the rewritten container.
+    std::fs::write(&path, cbz_with_pages(4)).expect("rewrite cbz");
+    let rewritten = adapter
+        .read_page(&record, 3, &AcceptCaps::browser())
+        .await
+        .expect("page 3 after rewrite");
+    assert_eq!(rewritten.page_count, 4, "must list the rewritten archive");
+    let stats = adapter.probe_cache_stats();
+    assert_eq!(stats.misses, 2, "rewrite is a miss");
+    assert_eq!(stats.hits, 0);
+    assert_eq!(stats.entries, 1, "the stale version of the path is dropped");
+}
+
+#[tokio::test]
+async fn probe_cache_entry_cap_evicts_lru_and_still_serves_correct_pages() {
+    let dir = TempDir::new().unwrap();
+    let path_a = fixture(&dir, "a.cbz", &cbz_with_pages(2));
+    let path_b = fixture(&dir, "b.cbz", &cbz_with_pages(3));
+    let adapter =
+        ArchiveAdapter::with_probe_cache_caps(dir.path().join("unpacked"), 1024, 1, 1 << 20)
+            .expect("adapter");
+    let record_a = page_record(&path_a);
+    let record_b = page_record(&path_b);
+    adapter
+        .read_page(&record_a, 0, &AcceptCaps::browser())
+        .await
+        .expect("page a0");
+    adapter
+        .read_page(&record_b, 0, &AcceptCaps::browser())
+        .await
+        .expect("page b0");
+    assert_eq!(adapter.probe_cache_stats().entries, 1, "entry cap holds");
+    // `a` was evicted: the read misses, re-lists and returns the same payload.
+    let page = adapter
+        .read_page(&record_a, 1, &AcceptCaps::browser())
+        .await
+        .expect("page a1");
+    assert_eq!(page.page_count, 2);
+    let stats = adapter.probe_cache_stats();
+    assert_eq!(stats.misses, 3);
+    assert_eq!(stats.entries, 1);
+}
+
+#[tokio::test]
+async fn removed_archive_is_a_cache_miss_with_the_original_error() {
+    let dir = TempDir::new().unwrap();
+    let path = fixture(&dir, "vol.cbz", &cbz_with_pages(2));
+    let adapter =
+        ArchiveAdapter::with_probe_cache_caps(dir.path().join("unpacked"), 1024, 8, 1 << 20)
+            .expect("adapter");
+    let record = page_record(&path);
+    adapter
+        .read_page(&record, 0, &AcceptCaps::browser())
+        .await
+        .expect("page 0");
+    std::fs::remove_file(&path).expect("remove fixture");
+    let error = adapter
+        .read_page(&record, 0, &AcceptCaps::browser())
+        .await
+        .expect_err("deleted archive cannot be served from a stale probe");
+    assert!(
+        matches!(error, FormatError::Io(_)),
+        "the miss path reports the same I/O error: {error}"
+    );
+}

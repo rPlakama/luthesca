@@ -12,6 +12,12 @@
 //! once into a caller-provided [`HotUnpackCache`] (512 MiB LRU) so later pages
 //! are plain page-cache reads.
 //!
+//! Reader page reads reuse a bounded in-process [`FileCache`] of validated
+//! [`ArchiveProbe`]s keyed by the container version (path + size + mtime), so
+//! opening the second, tenth, ... page of a work skips the central-directory
+//! listing/validation pass entirely; a rewritten container is a miss (see
+//! [`PROBE_CACHE_MAX_ENTRIES`] / [`PROBE_CACHE_MAX_BYTES`]).
+//!
 //! Layout: `probes` (listing backends), `cache` (hot-unpack LRU), `unpack`
 //! (solid-archive streaming extraction), `comic_info` (ComicInfo.xml parser).
 
@@ -22,6 +28,7 @@ use std::sync::Arc;
 use super::images::{
     join_error, read_file_capped, read_stream_capped, render_page_bytes, sniff_image_mime,
 };
+use super::parse_cache::{FileCache, FileVersion};
 use super::{
     AcceptCaps, CoverImage, FormatAdapter, FormatError, FormatResult, InspectedWork, PagePayload,
     Registry, RenderPipeline, WorkRecord, filename_title_fallback, natural_cmp,
@@ -51,6 +58,22 @@ pub const MAX_TOTAL_RATIO: u64 = 500;
 pub const MAX_TOTAL_UNCOMPRESSED: u64 = 4 * 1024 * 1024 * 1024;
 /// Default hot-unpack cache budget (blueprint: 512 MiB).
 pub const HOT_UNPACK_BUDGET_BYTES: u64 = 512 * 1024 * 1024;
+
+/// Default entry cap of the archive probe cache (reader page reads).
+///
+/// One probe is the validated entry listing of one container; the reference
+/// collection's largest CBZ probe is well under 1 MiB, so 128 entries cover a
+/// comfortable reader working set (a series binge) without pinning whole
+/// libraries in memory.
+pub const PROBE_CACHE_MAX_ENTRIES: usize = 128;
+/// Default approximate-byte cap of the archive probe cache (32 MiB).
+///
+/// Both caps are enforced independently; least-recently-used probes are evicted
+/// first and the most recently inserted probe is never evicted.
+pub const PROBE_CACHE_MAX_BYTES: u64 = 32 * 1024 * 1024;
+
+/// Bounded LRU of version-keyed archive probes shared by reader page reads.
+type ProbeCache = FileCache<Arc<ArchiveProbe>>;
 
 pub(crate) const PAGE_DIR: &str = "pages";
 pub(crate) const CACHE_MARKER: &str = ".complete";
@@ -219,6 +242,7 @@ impl ArchiveProbe {
 #[derive(Debug)]
 pub struct ArchiveAdapter {
     cache: Arc<HotUnpackCache>,
+    probes: Arc<ProbeCache>,
 }
 
 impl ArchiveAdapter {
@@ -229,8 +253,24 @@ impl ArchiveAdapter {
 
     /// Create the adapter with an explicit hot-unpack budget (small hosts/tests).
     pub fn with_budget(cache_root: impl Into<PathBuf>, budget: u64) -> FormatResult<Self> {
+        Self::with_probe_cache_caps(
+            cache_root,
+            budget,
+            PROBE_CACHE_MAX_ENTRIES,
+            PROBE_CACHE_MAX_BYTES,
+        )
+    }
+
+    /// Create the adapter with explicit hot-unpack and probe-cache caps.
+    pub(crate) fn with_probe_cache_caps(
+        cache_root: impl Into<PathBuf>,
+        budget: u64,
+        probe_entries: usize,
+        probe_bytes: u64,
+    ) -> FormatResult<Self> {
         Ok(Self {
             cache: Arc::new(HotUnpackCache::new(cache_root, budget)?),
+            probes: Arc::new(FileCache::new("archive-probe", probe_entries, probe_bytes)),
         })
     }
 
@@ -238,6 +278,13 @@ impl ArchiveAdapter {
     #[must_use]
     pub fn cache(&self) -> &HotUnpackCache {
         &self.cache
+    }
+
+    /// Probe-cache counters (tests).
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn probe_cache_stats(&self) -> super::parse_cache::CacheStats {
+        self.probes.stats()
     }
 }
 
@@ -272,7 +319,8 @@ impl FormatAdapter for ArchiveAdapter {
 
     async fn inspect(&self, path: &Path) -> FormatResult<InspectedWork> {
         let path = path.to_path_buf();
-        tokio::task::spawn_blocking(move || inspect_archive(&path))
+        let probes = Arc::clone(&self.probes);
+        tokio::task::spawn_blocking(move || inspect_archive(&path, &probes))
             .await
             .map_err(join_error)?
     }
@@ -285,15 +333,18 @@ impl FormatAdapter for ArchiveAdapter {
     ) -> FormatResult<PagePayload> {
         let path = work.fs_path.clone();
         let cache = Arc::clone(&self.cache);
+        let probes = Arc::clone(&self.probes);
         let accept = *accept;
-        tokio::task::spawn_blocking(move || read_archive_page(&path, page_idx, &accept, &cache))
-            .await
-            .map_err(join_error)?
+        tokio::task::spawn_blocking(move || {
+            read_archive_page(&path, page_idx, &accept, &cache, &probes)
+        })
+        .await
+        .map_err(join_error)?
     }
 }
 
-fn inspect_archive(path: &Path) -> FormatResult<InspectedWork> {
-    let probe = probe(path)?;
+fn inspect_archive(path: &Path, probes: &ProbeCache) -> FormatResult<InspectedWork> {
+    let probe = cached_probe(path, probes)?;
     // Solid RAR backends can only be read sequentially and the listing pass
     // cannot see inside the entries, so ComicInfo metadata + the first-page
     // cover are extracted here in one bounded, best-effort streaming pass.
@@ -359,8 +410,9 @@ fn read_archive_page(
     page_idx: u32,
     accept: &AcceptCaps,
     cache: &HotUnpackCache,
+    probes: &ProbeCache,
 ) -> FormatResult<PagePayload> {
-    let probe = probe(path)?;
+    let probe = cached_probe(path, probes)?;
     let page_count = probe.page_count();
     let Some(page) = probe.pages.get(page_idx as usize) else {
         return Err(FormatError::PageOutOfRange {
@@ -399,6 +451,69 @@ fn read_archive_page(
         rendered.height,
         page_count,
     ))
+}
+
+// ---------------------------------------------------------------------------
+// Probe cache.
+// ---------------------------------------------------------------------------
+
+/// Return the validated listing of `path`, reusing a cached probe when the
+/// container version (path + size + mtime) is unchanged.
+///
+/// A miss runs the exact same [`probe`] the reader always ran, so behavior is
+/// identical when the cache is cold; the entry is only inserted when the
+/// container did not change while it was being listed. Errors are never cached.
+fn cached_probe(path: &Path, cache: &ProbeCache) -> FormatResult<Arc<ArchiveProbe>> {
+    let version = FileVersion::capture(path).ok();
+    if let Some(version) = version.as_ref()
+        && let Some(probe) = cache.get(version)
+    {
+        return Ok(probe);
+    }
+    let probe = Arc::new(probe(path)?);
+    if let Some(version) = version
+        && FileVersion::capture(path).ok().as_ref() == Some(&version)
+    {
+        cache.insert(version, Arc::clone(&probe), probe_weight_bytes(&probe));
+    }
+    Ok(probe)
+}
+
+/// Approximate resident bytes of one probe, for the cache's byte budget.
+fn probe_weight_bytes(probe: &ArchiveProbe) -> u64 {
+    let mut bytes = 256_u64
+        .saturating_add(weight_of_len(probe.entry_names.len(), 40))
+        .saturating_add(weight_of_len(probe.pages.len(), 64));
+    for name in &probe.entry_names {
+        bytes = bytes.saturating_add(u64::try_from(name.len()).unwrap_or(u64::MAX));
+    }
+    for page in &probe.pages {
+        bytes = bytes.saturating_add(u64::try_from(page.name.len()).unwrap_or(u64::MAX));
+    }
+    if let Some(info) = &probe.comic_info {
+        for field in [
+            &info.title,
+            &info.series,
+            &info.number,
+            &info.volume,
+            &info.writer,
+            &info.summary,
+            &info.genre,
+            &info.tags,
+            &info.language,
+        ] {
+            if let Some(value) = field.as_deref() {
+                bytes = bytes.saturating_add(u64::try_from(value.len()).unwrap_or(u64::MAX));
+            }
+        }
+    }
+    bytes
+}
+
+fn weight_of_len(count: usize, per_entry: u64) -> u64 {
+    u64::try_from(count)
+        .unwrap_or(u64::MAX)
+        .saturating_mul(per_entry)
 }
 
 fn read_direct_page(

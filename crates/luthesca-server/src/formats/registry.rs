@@ -50,7 +50,7 @@ impl Registry {
     /// Stage 3 wiring registers the leaf adapters once at startup, e.g.:
     ///
     /// ```text
-    /// let epub: Arc<dyn FormatAdapter> = Arc::new(EpubAdapter);
+    /// let epub: Arc<dyn FormatAdapter> = Arc::new(EpubAdapter::default());
     /// registry.register(epub.clone());
     /// registry.register_alias("epub_fxl", epub);   // fixed-layout routing
     /// registry.register(Arc::new(HtmlAdapter));    // extensions from FORMAT_MATRIX
