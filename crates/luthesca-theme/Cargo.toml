@@ -7,3 +7,15 @@ description = "Shared Material 3 HCT color engine for Luthesca (WASM-safe, no se
 
 [lints]
 workspace = true
+
+[dependencies]
+# Same pin as MUSIKA (`references/musika/Cargo.toml`): the HCT solver,
+# DynamicScheme role tables and the Celebi quantizer live there. `quantize`
+# pulls the Wu + WSMeans quantizers used for cover seed extraction. The crate
+# is `no_std`-capable, pure Rust and builds for `wasm32-unknown-unknown`.
+material-colors = { version = "0.5", features = ["quantize"] }
+
+[dev-dependencies]
+# Integration tests (`tests/scheme.rs`) assert against HCT tones/contrast
+# ratios directly, exactly like the runtime engine does.
+material-colors = { version = "0.5", features = ["quantize"] }
