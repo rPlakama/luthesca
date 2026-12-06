@@ -316,6 +316,59 @@ invisible series/works are reported as `404`.
 - `GET /api/v1/series?cursor=&limit=`,
   `GET /api/v1/series/{id}?cursor=&limit=`
 
+### Adding or changing a library root later
+
+Library roots are **declarative server configuration, not editable from the
+web UI**: the Admin console can trigger scans, manage accounts and grant
+per-account library access, but a root path has to exist in `env.yaml` before
+the server starts (this keeps library paths out of reach of a compromised web
+session). To add a library after logging in as admin:
+
+1. Edit the config and add a `scanner.libraries` entry (or, on NixOS, use the
+   module options shown under “Running on NixOS”):
+
+   ```yaml
+   scanner:
+     libraries:
+       - id: "manga-main"          # stable id; used by per-account grants
+         name: "Manga"
+         media_type: "manga"       # manga | novel | book
+         paths:
+           - "/srv/library/manga"
+       - id: "novels-main"
+         name: "Novels"
+         media_type: "novel"
+         paths:
+           - "/srv/library/novels/EPUB"
+   ```
+
+   Each root is indexed as one library; several paths may be listed under one
+   library, and a single root can be shared by several libraries if needed.
+   The paths must be readable by the service user (`luthesca` by default).
+
+2. Apply the config: `systemctl restart luthesca` (or `nixos-rebuild switch`
+   when using the NixOS module). A scan runs automatically at startup; an
+   incremental rescan can also be triggered from **Admin → Libraries &
+   Scanner** or with `SIGHUP`.
+
+3. Per-account access: an **admin account sees every configured library
+   automatically**. Other accounts only see libraries explicitly granted to
+   them: **Admin → Accounts → (row) Libraries** (or
+   `PATCH /api/v1/admin/accounts/{id}` with the library ids). New works then
+   appear in the library/search/series views for those accounts.
+
+4. Verify: **Admin → Libraries & Scanner** lists the new library after the
+   restart; the scan card reports `discovered`/`updated` counts. If the
+   library appears but a normal account sees nothing, the per-account grant in
+   step 3 is missing. If it does not appear at all, check the server log:
+   a missing/unreadable root is reported at startup, and an empty root aborts
+   without pruning (mount/typo guard).
+
+There is deliberately no “Add library path” button in the web UI; changing
+roots is an operator action because a stale or attacker-controlled path would
+expose the host filesystem. Ask for the admin-managed-library feature if you
+want that workflow added.
+
 ### Triggering and reading a scan
 
 - Restarting the server scans at startup.
