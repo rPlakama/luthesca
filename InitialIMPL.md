@@ -1058,13 +1058,13 @@ lustheca/
 > 2. **Review (`[ ] Review`):** Run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, all task verification gates, and audit against `InitialIMPL.md` (zero `unwrap`, `SAFETY:` on every `unsafe`, zero secret leaks, strict scope hygiene).
 > 3. **Commit (`[ ] Commit`):** Mark `[x]` on all three checkboxes for the task in `InitialIMPL.md` and create a single atomic Git commit with the task's commit subject.
 
-#### Progress Overview (`10 / 21` Tasks Completed)
+#### Progress Overview (`11 / 21` Tasks Completed)
 | Segment | Title | Tasks | Completed |
 | :--- | :--- | :--- | :--- |
 | **M0** | Foundation, Nix & Linux Core | `T0.1` – `T0.3` (3) | `3 / 3` |
 | **M1** | Dual SQLite Engine & Batched `fsync` Durability | `T1.1` – `T1.2` (2) | `2 / 2` |
 | **M2** | OpenSSL Security, Multi-Account Auth & Middleware | `T2.1` – `T2.2` (2) | `2 / 2` |
-| **M3** | `fd` Scanner, Format Adapters, Covers, Colors & Hybrid Search | `T3.1` – `T3.6` (6) | `1 / 6` |
+| **M3** | `fd` Scanner, Format Adapters, Covers, Colors & Hybrid Search | `T3.1` – `T3.6` (6) | `2 / 6` |
 | **M4** | WASM Core & Material 3 Expressive Web Shell (Desktop + Mobile) | `T4.1` – `T4.3` (3) | `1 / 3` |
 | **M5** | High-Speed WASM Readers & Client Text-Only Cache | `T5.1` – `T5.3` (3) | `1 / 3` |
 | **M6** | NixOS Hardening, End-to-End Gates & Release Polish | `T6.1` – `T6.2` (2) | `0 / 2` |
@@ -1134,7 +1134,7 @@ lustheca/
 - **Commit Subject:** `feat(theme): add shared Material 3 HCT dynamic color crate (luthesca-theme)`
 
 ##### `T3.2` — `fd --print0` Incremental Scanner, Archive Classifier & Root Guards
-- **Status:** `[ ] Impl`  `[ ] Review`  `[ ] Commit`
+- **Status:** `[x] Impl`  `[x] Review`  `[x] Commit`
 - **Scope & Files:** `crates/luthesca-server/src/formats/mod.rs` (`FormatAdapter` trait & registry), `crates/luthesca-server/src/scanner/{mod.rs,fd.rs}`. Implements `fd --print0` streaming `OsStr` discovery with `close_range` + `SCHED_IDLE`, `(inode, size, mtime_ns)` stat gate, `.zip`/`.rar`/`.7z`/`.tar` media-vs-nonmedia classifier, symlink-escape canonicalization check, empty-root abort guard, and SSE scan progress events.
 - **Review Gate:** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, integration tests for empty-root abort guard, symlink-escape rejection, non-UTF-8 path handling, and stat-gate skip on unchanged files.
 - **Commit Subject:** `feat(scanner): add fd --print0 incremental scanner and empty-root guard`
