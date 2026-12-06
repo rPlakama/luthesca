@@ -22,8 +22,9 @@
 #   scripts/moontier-test/run-baseline.sh --stop         # graceful SIGTERM
 #   scripts/moontier-test/run-baseline.sh --port 8911 --skip-readers
 #
-# Stages: prepare, scan, verify, readers, robustness, report. The default is
-# `all`. Stages are resumable: existing cold-scan/readers artifacts are reused
+# Stages: prepare, scan, verify, readers, robustness, report, verify-report.
+# The default is
+# `all` (verify-report is post-fix only). Stages are resumable: existing cold-scan/readers artifacts are reused
 # unless --fresh (or the stage's --force flag) is given.
 #
 # Environment knobs: MOONTIER_STATE (root), MOONTIER_PORT, MOONTIER_SKIP_BUILD=1.
@@ -61,6 +62,11 @@ LIBRARIES=(
 ADMIN_USER="admin"
 ADMIN_PASSWORD="moontier-admin-pw"
 SETTLE_SECS=12
+
+SHOTS_DIR="${MOONTIER_SHOTS:-$ROOT/docs/moontier/shots}"
+REPORT_PATH="${MOONTIER_REPORT:-$ROOT/docs/moontier/baseline-report.md}"
+EXTRA_READERS="${MOONTIER_EXTRA_READERS:-}"
+SERIES_SORT="${MOONTIER_SERIES_SORT:-0}"
 
 STAGE="all"
 FRESH=0
@@ -254,8 +260,7 @@ stop_server() {
 }
 
 stage_prepare() {
-    mkdir -p "$STATE/data" "$STATE/cache" "$STATE/logs" \
-             "$ROOT/docs/moontier/shots"
+    mkdir -p "$STATE/data" "$STATE/cache" "$STATE/logs" "$SHOTS_DIR"
     [[ -d "$COLLECTION" ]] || die "collection not found: $COLLECTION"
     stage_build
     if [[ "$FRESH" -eq 1 ]]; then
@@ -360,10 +365,13 @@ stage_readers() {
     fi
     client bootstrap >/dev/null
     log "readers: headless Chromium CDP run"
+    local extras_args=()
+    [[ -n "$EXTRA_READERS" ]] && extras_args+=(--extra-readers "$EXTRA_READERS")
+    [[ "$SERIES_SORT" == "1" ]] && extras_args+=(--series-sort)
     node "$SCRIPT_DIR/readers.mjs" --state "$STATE" --origin "$ORIGIN" \
         --session "$STATE/session.json" --chrome-bin "$CHROME_BIN" \
-        --shots "$ROOT/docs/moontier/shots" --out "$STATE/readers.json" \
-        | tee "$STATE/logs/readers.summary"
+        --shots "$SHOTS_DIR" --out "$STATE/readers.json" \
+        "${extras_args[@]}" | tee "$STATE/logs/readers.summary"
 }
 
 stage_robustness() {
@@ -378,11 +386,17 @@ stage_robustness() {
         | tee "$STATE/logs/robustness.summary"
 }
 
+stage_verify_report() {
+    log "verify-report: docs/moontier/verification-report.md"
+    python3 "$SCRIPT_DIR/verification.py" --state "$STATE" --root "$ROOT" \
+        --report "$REPORT_PATH" --baseline-state "${MOONTIER_BASELINE_STATE:-$ROOT/.nix-state/moontier/test}" \
+        | tee "$STATE/logs/verification.summary"
+}
+
 stage_report() {
     log "report: docs/moontier/baseline-report.md"
     python3 "$SCRIPT_DIR/report.py" --state "$STATE" --root "$ROOT" \
-        --report "$ROOT/docs/moontier/baseline-report.md" \
-        | tee "$STATE/logs/report.summary"
+        --report "$REPORT_PATH" | tee "$STATE/logs/report.summary"
 }
 
 stage_status() {
@@ -409,11 +423,12 @@ case "$STAGE" in
     readers) stage_readers ;;
     robustness) stage_robustness ;;
     report) stage_report ;;
+    verify-report) stage_verify_report ;;
     stop) stop_server ;;
     status) stage_status ;;
     *) die "unknown stage: $STAGE" ;;
 esac
 
-log "done. artifacts: $STATE  report: $ROOT/docs/moontier/baseline-report.md"
+log "done. artifacts: $STATE  report: $REPORT_PATH"
 [[ "$STAGE" == stop ]] && log "server stopped"
 exit 0

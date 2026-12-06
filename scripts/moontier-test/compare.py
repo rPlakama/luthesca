@@ -114,10 +114,8 @@ def coverage_for(rows, gt=None, truth_row_lookup=None):
         stats["works"] += 1
         if title:
             stats["title_nonblank"] += 1
-        if work.get("cover_id"):
-            stats["cover_filled"] += 1
-            if (item.get("cover") or {}).get("status") == 200:
-                stats["cover_http_ok"] += 1
+        cover_ok = bool(work.get("cover_id")) and \
+            (item.get("cover") or {}).get("status") == 200
         if detail.get("palette"):
             stats["palette"] += 1
         if item.get("tags"):
@@ -270,7 +268,10 @@ def coverage_for(rows, gt=None, truth_row_lookup=None):
                         f"{work.get('fs_path')}")
             if expected.get("cover_present"):
                 stats["cover_expected"] += 1
-                if not work.get("cover_id") and len(stats["cover_missing"]) < 200:
+                if cover_ok:
+                    stats["cover_http_ok"] += 1
+                    stats["cover_filled"] += 1
+                elif len(stats["cover_missing"]) < 200:
                     stats["cover_missing"].append(work.get("fs_path"))
             if work.get("media_type") == gt_row.get("media_type"):
                 stats["media_type_ok"] += 1
