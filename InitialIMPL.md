@@ -1058,14 +1058,14 @@ lustheca/
 > 2. **Review (`[ ] Review`):** Run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, all task verification gates, and audit against `InitialIMPL.md` (zero `unwrap`, `SAFETY:` on every `unsafe`, zero secret leaks, strict scope hygiene).
 > 3. **Commit (`[ ] Commit`):** Mark `[x]` on all three checkboxes for the task in `InitialIMPL.md` and create a single atomic Git commit with the task's commit subject.
 
-#### Progress Overview (`11 / 21` Tasks Completed)
+#### Progress Overview (`12 / 21` Tasks Completed)
 | Segment | Title | Tasks | Completed |
 | :--- | :--- | :--- | :--- |
 | **M0** | Foundation, Nix & Linux Core | `T0.1` – `T0.3` (3) | `3 / 3` |
 | **M1** | Dual SQLite Engine & Batched `fsync` Durability | `T1.1` – `T1.2` (2) | `2 / 2` |
 | **M2** | OpenSSL Security, Multi-Account Auth & Middleware | `T2.1` – `T2.2` (2) | `2 / 2` |
 | **M3** | `fd` Scanner, Format Adapters, Covers, Colors & Hybrid Search | `T3.1` – `T3.6` (6) | `2 / 6` |
-| **M4** | WASM Core & Material 3 Expressive Web Shell (Desktop + Mobile) | `T4.1` – `T4.3` (3) | `1 / 3` |
+| **M4** | WASM Core & Material 3 Expressive Web Shell (Desktop + Mobile) | `T4.1` – `T4.3` (3) | `2 / 3` |
 | **M5** | High-Speed WASM Readers & Client Text-Only Cache | `T5.1` – `T5.3` (3) | `1 / 3` |
 | **M6** | NixOS Hardening, End-to-End Gates & Release Polish | `T6.1` – `T6.2` (2) | `0 / 2` |
 
@@ -1168,7 +1168,7 @@ lustheca/
 #### Segment M4 — WASM Core & Material 3 Expressive Web Shell (Desktop + Mobile)
 
 ##### `T4.1` — `luthesca-wasm` Core & Zero-Bundler Asset Embedding
-- **Status:** `[ ] Impl`  `[ ] Review`  `[ ] Commit`
+- **Status:** `[x] Impl`  `[x] Review`  `[x] Commit`
 - **Scope & Files:** `crates/luthesca-wasm/src/{lib.rs,theme.rs,grid.rs}`, `crates/luthesca-server/src/server/assets.rs`. Builds WASM dynamic M3 CSS generator + `PaletteMotion` and virtualized library grid calculator via `wasm-bindgen` + `wasm-opt -Oz`, embedded in `luthesca-server` with content hashes, `ETag`, and `zstd`/`gzip`.
 - **Review Gate:** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, WASM build + `wasm-opt -Oz` size gate verifying **`luthesca_wasm_bg.wasm` < 350 KiB gzipped**, and `assets.rs` `ETag`/`304` test.
 - **Commit Subject:** `feat(wasm): build luthesca-wasm core and zero-bundler static asset delivery`

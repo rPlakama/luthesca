@@ -7,3 +7,34 @@ description = "wasm-bindgen client core for Luthesca (canvas manga/PDF reader, r
 
 [lints]
 workspace = true
+
+[lib]
+# `cdylib` produces the `wasm32-unknown-unknown` artifact consumed by
+# `wasm-bindgen`; `rlib` keeps the pure-Rust core unit-testable on the host.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# Shared Material 3 HCT palette engine, compiled to WASM by this crate
+# (§A.1.7: real-time 32 `--md-sys-color-*` variables + PaletteMotion).
+luthesca-theme = { path = "../luthesca-theme" }
+
+# The browser bindings are only part of the wasm32 graph: native unit tests and
+# `cargo clippy --all-targets` on the host stay dependency-free.
+#
+# wasm-bindgen is pinned to the exact devShell CLI version
+# (`nix develop -c wasm-bindgen --version` = 0.2.127): the CLI refuses WASM
+# artifacts produced by a different bindgen schema. js-sys/web-sys 0.3.104 are
+# the paired releases (they require `wasm-bindgen =0.2.127`).
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "=0.2.127"
+js-sys = "=0.3.104"
+web-sys = { version = "=0.3.104", features = [
+    "MediaQueryList",
+    "Performance",
+    "Window",
+] }
+# `material-colors`' quantizer pulls `ahash` with its `runtime-rng` feature,
+# which needs `getrandom`'s browser (`Crypto.getRandomValues`) backend on
+# `wasm32-unknown-unknown`. Enabling the feature here unifies it for the whole
+# wasm32 graph; it is not linked into the native build.
+getrandom = { version = "0.4", features = ["wasm_js"] }
