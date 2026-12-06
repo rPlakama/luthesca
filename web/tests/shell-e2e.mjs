@@ -36,6 +36,7 @@
  */
 
 import { spawn } from "node:child_process";
+import { rmSync } from "node:fs";
 import { mkdir, rm } from "node:fs/promises";
 import path from "node:path";
 
@@ -86,6 +87,15 @@ function describeError(error) {
 /* Chromium launcher (fresh profile per run)                                 */
 /* ------------------------------------------------------------------------- */
 function launchChromium() {
+  // A previously crashed run can leave Chromium's process-singleton lock in the
+  // shared profile dir; the next launch then aborts before DevTools is ready.
+  for (const name of ["SingletonLock", "SingletonSocket", "SingletonCookie"]) {
+    try {
+      rmSync(path.join(PROFILE_DIR, name), { force: true });
+    } catch {
+      /* best effort — the launch error below reports the real failure */
+    }
+  }
   const args = [
     "--headless=new",
     "--no-sandbox",
