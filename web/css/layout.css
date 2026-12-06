@@ -1,11 +1,16 @@
 /* ==========================================================================
-   Luthesca — responsive layout primitives (T4.2)
+   Luthesca — responsive layout primitives (T4.2 + F3 fixes)
    --------------------------------------------------------------------------
-   M3 window size classes (InitialIMPL.md §B.1.4):
+   M3 window size classes (InitialIMPL.md §B.1.4 merges Large/XL into 1200px+):
      Compact  : < 600px          — bottom navigation, 2–3 col library grid
      Medium   : 600–839px        — collapsed navigation rail (80px), 3–4 cols
      Expanded : 840–1199px       — navigation rail, 4–5 cols, split panes
-     Large/XL : 1200px+          — 240px drawer/expanded rail, 5–8 cols
+     Large/XL : 1200px+          — 240px expanded drawer/rail, 5–8 cols
+   Window margins follow M3-L02: 16px compact, 24px medium/expanded/large/XL
+   (the blueprint is silent on window margins, so the M3 value wins). The app
+   bar is the 64px small top app bar at every class (M3-CO18). An explicit M3
+   extra-large (≥1600px) class remains a pending product decision because
+   §B.1.4 merges Large and XL.
    Breakpoints are expressed as min-width media queries because custom
    properties cannot be used inside `@media`; the tables above are the source
    of truth for every number used in this file.
@@ -171,6 +176,16 @@ hr {
 }
 
 /* --------------------------------------------------------------------------
+   Scroll container / chrome measurement contract
+   --------------------------------------------------------------------------
+   Compact navigation-bar total height (80px content + 1px hairline + bottom
+   safe-area). Sibling chrome that must sit above the fixed compact bar (e.g.
+   the F5 reader HUD) consumes this instead of hard-coding 81px. */
+:root {
+  --md-sys-compact-nav-height: calc(81px + var(--md-sys-safe-area-bottom));
+}
+
+/* --------------------------------------------------------------------------
    Page container — M3 responsive gutters and capped reading widths.
    -------------------------------------------------------------------------- */
 .page {
@@ -188,22 +203,16 @@ hr {
   max-inline-size: var(--reading-measure, 68ch);
 }
 
+/* M3-L02 window margins: 16px compact, 24px for every larger window class. */
 @media (min-width: 600px) {
   .page {
     padding-inline: 24px;
   }
 }
 
-@media (min-width: 840px) {
-  .page {
-    padding-inline: 32px;
-  }
-}
-
 @media (min-width: 1200px) {
   .page {
     max-inline-size: 1600px;
-    padding-inline: 40px;
   }
 }
 
@@ -214,31 +223,11 @@ hr {
   display: initial;
 }
 
-.wsc-medium-up,
-.wsc-expanded-up,
-.wsc-large-up {
-  display: none;
-}
-
+/* U5-10: this helper must beat shell.css's `.appbar__brand { display:inline-flex }`
+   (equal specificity, later file), hence the `.app-shell` ancestor here. */
 @media (min-width: 600px) {
-  .wsc-compact-only {
+  .app-shell .wsc-compact-only {
     display: none;
-  }
-
-  .wsc-medium-up {
-    display: initial;
-  }
-}
-
-@media (min-width: 840px) {
-  .wsc-expanded-up {
-    display: initial;
-  }
-}
-
-@media (min-width: 1200px) {
-  .wsc-large-up {
-    display: initial;
   }
 }
 
@@ -304,8 +293,8 @@ hr {
   align-items: center;
   gap: 8px;
   min-block-size: 64px;
-  padding: 8px 16px;
-  padding-block-start: calc(8px + var(--md-sys-safe-area-top));
+  padding: 4px 16px;
+  padding-block-start: calc(4px + var(--md-sys-safe-area-top));
   background: var(--md-sys-color-surface);
   border-block-end: 1px solid var(--md-sys-color-outline-variant);
 }
@@ -390,13 +379,24 @@ hr {
   background: transparent;
 }
 
+/* M3-CO15 / U4-10: selection is not conveyed by colour alone — the active
+   destination keeps the 64×32 indicator pill (shape) and switches its label
+   to a bold weight, in addition to aria-current=page for assistive tech. */
+.bottom-nav__item[aria-current="page"] .bottom-nav__label,
+.bottom-nav__item[aria-selected="true"] .bottom-nav__label {
+  font-weight: 700;
+}
+
 .nav-rail {
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 8px;
   inline-size: var(--md-sys-nav-rail-width);
-  padding: 8px;
+  /* The 80px rail keeps its full width for items: the 12px label-medium
+     destination labels ("Collections") need the extra 8px and otherwise
+     overflow the rail edge. Vertical padding only. */
+  padding: 8px 0;
   background: var(--md-sys-color-surface-container-low);
   border-inline-end: 1px solid var(--md-sys-color-outline-variant);
 }
@@ -539,7 +539,8 @@ hr {
   position: relative;
   aspect-ratio: 2 / 3;
   inline-size: 100%;
-  border-radius: var(--md-sys-shape-sm);
+  /* U3-08 optical nested radius: outer card 12px − 8px padding = 4px inner. */
+  border-radius: var(--md-sys-shape-xs);
   background: var(--md-sys-color-surface-container-lowest);
   overflow: hidden;
 }

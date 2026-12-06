@@ -1,9 +1,11 @@
 /* ==========================================================================
-   Luthesca — T4.3 app shell
+   Luthesca — T4.3 app shell (+ F3 adaptive fixes)
    --------------------------------------------------------------------------
    Concrete shell layer on top of the T4.2 design system: document reset
-   guard, sticky app bar, compact bottom navigation / collapsed rail /
-   expanded drawer, page + view composition primitives.
+   guard, 64px sticky app bar (M3-CO18), compact bottom navigation / 80px
+   collapsed rail (medium/expanded) / 240px expanded drawer (large+), page +
+   view composition primitives. Window margins and window-size-class policy
+   live in layout.css.
    ========================================================================== */
 
 /* --------------------------------------------------------------------------
@@ -82,6 +84,21 @@ body {
   margin-inline-start: auto;
 }
 
+/* U6-02 / M3-A01: shell-owned app-bar controls keep a ≥48×48 CSS-px hit area
+   at every pointer type; the visible affordance may stay smaller, but the
+   interactive box must not fall below the M3 target floor. */
+.app-shell__appbar .icon-button {
+  min-inline-size: 48px;
+  min-block-size: 48px;
+}
+
+.appbar__brand {
+  justify-content: center;
+  min-inline-size: 48px;
+  min-block-size: 48px;
+}
+
+
 .search-pill {
   display: flex;
   flex: 1 1 320px;
@@ -89,7 +106,7 @@ body {
   gap: 10px;
   min-inline-size: 0;
   max-inline-size: 640px;
-  min-block-size: 48px;
+  min-block-size: 56px;
   padding: 0 12px 0 16px;
   border: 1px solid var(--md-sys-color-outline-variant);
   border-radius: var(--md-sys-shape-full);
@@ -106,8 +123,8 @@ body {
 
 .search-pill .md-icon {
   flex: none;
-  inline-size: 20px;
-  block-size: 20px;
+  inline-size: 24px;
+  block-size: 24px;
 }
 
 .search-pill__label {
@@ -126,7 +143,9 @@ body {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-block-size: 40px;
+  /* U6-02: 48×48 minimum target even though the pill's visual height is 40. */
+  min-inline-size: 48px;
+  min-block-size: 48px;
   max-inline-size: 220px;
   padding: 4px 10px 4px 4px;
   border: 1px solid var(--md-sys-color-outline-variant);
@@ -222,11 +241,14 @@ body {
   flex-direction: column;
   align-items: center;
   gap: 4px;
-  min-block-size: 56px;
-  padding: 8px 4px;
+  inline-size: 100%;
+  min-block-size: 64px;
+  /* 2px inline padding leaves enough label width for "Collections" at
+     label-medium inside the fixed 80px M3 rail (no ellipsis). */
+  padding: 6px 2px;
   border-radius: var(--md-sys-shape-lg);
   color: var(--md-sys-color-on-surface-variant);
-  font: var(--md-sys-typescale-label-small);
+  font: var(--md-sys-typescale-label-medium);
   text-decoration: none;
   text-align: center;
 }
@@ -237,21 +259,29 @@ body {
 
 .nav-rail__item[aria-current="page"],
 .nav-rail__item[aria-selected="true"] {
-  background: var(--md-sys-color-secondary-container);
   color: var(--md-sys-color-on-secondary-container);
 }
 
+/* M3-CO16 / U4-05 / U3-12: the active indicator is a dedicated 56×32 `full`
+   pill behind the icon — not the whole rail item. U4-10: the selected label
+   also becomes bold so selection is not conveyed by colour alone. */
 .nav-rail__icon {
   display: grid;
   place-items: center;
-  inline-size: 40px;
-  block-size: 28px;
+  inline-size: 56px;
+  block-size: 32px;
   border-radius: var(--md-sys-shape-full);
+  background: transparent;
+}
+
+.nav-rail__item[aria-current="page"] .nav-rail__icon,
+.nav-rail__item[aria-selected="true"] .nav-rail__icon {
+  background: var(--md-sys-color-secondary-container);
 }
 
 .nav-rail__icon .md-icon {
-  inline-size: 22px;
-  block-size: 22px;
+  inline-size: 24px;
+  block-size: 24px;
 }
 
 .nav-rail__label {
@@ -259,6 +289,11 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.nav-rail__item[aria-current="page"] .nav-rail__label,
+.nav-rail__item[aria-selected="true"] .nav-rail__label {
+  font-weight: 700;
 }
 
 .nav-rail__footer {
@@ -294,6 +329,12 @@ body {
 .nav-drawer__item[aria-current="page"] .md-icon,
 .nav-drawer__item[aria-selected="true"] .md-icon {
   color: inherit;
+}
+
+/* U4-10: second, non-colour selection cue for the large-window drawer. */
+.nav-drawer__item[aria-current="page"] span,
+.nav-drawer__item[aria-selected="true"] span {
+  font-weight: 700;
 }
 
 .nav-drawer__footer {
@@ -396,8 +437,10 @@ body {
     overflow-y: auto;
   }
 
-  .app-shell__appbar {
-    min-block-size: 72px;
+  /* U5-07: the rail owns the leading edge on medium+ and must honour the top
+     window inset (notch/status bar) exactly like the app bar does. */
+  .app-shell__rail > .nav-rail {
+    padding-block-start: calc(8px + var(--md-sys-safe-area-top));
   }
 }
 
@@ -413,6 +456,11 @@ body {
     inset-block-start: 0;
     block-size: 100dvh;
     overflow-y: auto;
+  }
+
+  /* U5-07: same top-inset treatment for the expanded drawer. */
+  .app-shell__drawer > .nav-drawer {
+    padding-block-start: calc(8px + var(--md-sys-safe-area-top));
   }
 }
 
@@ -502,4 +550,56 @@ body {
   gap: 8px 16px;
   color: var(--md-sys-color-on-surface-variant);
   font: var(--md-sys-typescale-body-small);
+}
+
+/* --------------------------------------------------------------------------
+   U6-05 — 200 % zoom / very narrow compact window
+   --------------------------------------------------------------------------
+   At 200 % zoom a 390px phone exposes ≈195 CSS px. The app-bar brand is
+   redundant there (the compact navigation bar already links Home), so drop it
+   and tighten gaps to keep the document at the viewport width; the four nav
+   labels wrap instead of clipping (M3-A08: labels stay fully visible and the
+   bar grows for text scaling). */
+@media (max-width: 320px) {
+  .app-shell__appbar {
+    gap: 4px;
+    padding-inline: 4px;
+  }
+
+  .appbar__brand {
+    display: none;
+  }
+
+  .bottom-nav__item {
+    padding-inline: 2px;
+  }
+}
+
+@media (max-width: 260px) {
+  /* The 64px M3 indicator pill cannot fit a 195/4 ≈ 42px slot; keep the pill
+     shape but let it shrink to the slot so it never spills past the viewport. */
+  .bottom-nav__pill {
+    inline-size: min(64px, 100%);
+  }
+
+  .bottom-nav__label {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    line-height: 1.1;
+  }
+
+  .app-shell__main {
+    padding-block-end: calc(112px + var(--md-sys-safe-area-bottom));
+  }
+
+  .snackbar-host {
+    inset-block-end: calc(112px + var(--md-sys-safe-area-bottom));
+  }
+}
+
+/* U6-09: the only shell-owned transition (account chevron rotation). */
+@media (prefers-reduced-motion: reduce) {
+  .account-pill__chevron {
+    transition: none;
+  }
 }

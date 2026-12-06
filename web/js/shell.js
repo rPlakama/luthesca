@@ -633,7 +633,10 @@ export function createShell(handlers = {}) {
   }
 
   function updateBreakpoint() {
-    const width = doc.documentElement.clientWidth;
+    // `window.innerWidth` matches the width the CSS min-width media queries
+    // evaluate against; `documentElement.clientWidth` excludes a classic
+    // scrollbar and can disagree with the painted layout class (U5-14).
+    const width = window.innerWidth;
     const windowSize = width < 600 ? "compact" : width < 840 ? "medium" : width < 1200 ? "expanded" : "large";
     doc.documentElement.dataset.windowSize = windowSize;
     if (refs.appShell) refs.appShell.dataset.windowSize = windowSize;
@@ -668,6 +671,14 @@ export function createShell(handlers = {}) {
     refs.accountSwitchOther?.addEventListener("click", () => {
       closeDialog(refs.accountSwitchDialog);
       handlers.onSwitchAccount?.("");
+    });
+    // U6-10: the account-switch dialog is opened from a popover menu item, so
+    // the native dialog restore target is hidden; return focus to the account
+    // pill on every close (Esc, Cancel, or item selection).
+    refs.accountSwitchDialog?.addEventListener("close", () => {
+      if (refs.accountButton && !refs.accountButton.hidden) {
+        refs.accountButton.focus({ preventScroll: true });
+      }
     });
     refs.bottomNav?.addEventListener("click", (event) => {
       const action = event.target instanceof Element
