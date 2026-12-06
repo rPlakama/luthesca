@@ -155,7 +155,7 @@ operator-level summary. Sizes are MiB unless stated.
 | `fd_bin` | `fd` | `fd` binary name or absolute Nix store path |
 | `parallel_workers` | `4` | metadata/classifier workers |
 | `follow_symlinks` | `false` | keep false; symlink traversal is rejected |
-| `min_scan_interval_secs` | `60` | debounce for manual/SIGHUP scans |
+| `min_scan_interval_secs` | `60` | debounce for manual (Admin/API) scans |
 | `empty_root_abort_guard` | `true` | refuse a bulk prune when a root returns 0 files |
 | `libraries` | — | list of `{id, name, media_type, paths[]}`, see [Library roots](#library-roots-and-scanning) |
 
@@ -323,8 +323,9 @@ metadata service):
 
 ### Catalog API (used by the UI)
 
-Authenticated like the rest of the app; per-account library ACLs apply, and
-invisible series/works are reported as `404`.
+Authenticated like the rest of the app; per-account library ACLs apply.
+Invisible series are reported as `404`; work/media endpoints for libraries the
+account cannot read answer `403`.
 
 - `GET /api/v1/libraries` — enabled roots visible to the account (catalog
   shape: no host paths, no `configured`/`created_at` fields)
@@ -427,9 +428,9 @@ and is applied at startup:
 1. Edit the configuration (or the NixOS module options under "Running on
    NixOS") and add/change the `scanner.libraries` entries.
 2. Apply it: `systemctl restart luthesca` (or `nixos-rebuild switch` when
-   using the NixOS module). A scan runs automatically at startup; an
-   incremental rescan can also be triggered from **Admin → Libraries &
-   Scanner** or with `SIGHUP`.
+   using the NixOS module). The server does **not** scan automatically at
+   startup: trigger a scan from **Admin → Libraries & Scanner** (Scan All or
+   the per-library action) after the restart.
 3. Configure per-account grants as in step 4 above.
 
 Removing a configured root from `env.yaml` does **not** delete its row from
@@ -444,12 +445,11 @@ library is available directly under **Admin → Libraries & Scanner**.
 
 ### Triggering and reading a scan
 
-- Restarting the server scans at startup.
-- `SIGHUP` logs a diagnostics summary and requests an **incremental scan**
-  without dropping open HTTP connections.
-- **Admin → Libraries & Scanner → Scan All** (or a per-library split-button
-  action) triggers a scan; `min_scan_interval_secs` debounces repeated
-  requests.
+- Scans are operator-triggered: **Admin → Libraries & Scanner → Scan All**
+  (or a per-library split-button action) starts one; `min_scan_interval_secs`
+  debounces repeated requests. The server does not scan at startup.
+- `SIGHUP` starts the same graceful drain + WAL checkpoint shutdown as
+  `SIGTERM`/`SIGINT`; it does not trigger a scan.
 - Live progress is streamed over SSE (`GET /api/v1/events`): `discovered`,
   `updated`, `thumbnails`, `errors`, `elapsed_ms`, plus a terminal completion
   event. The admin card shows the same numbers with an M3 wavy progress
@@ -473,8 +473,8 @@ What to look at when a scan seems wrong:
 - **Progress looks jumpy / the wave restarts** — `fd` streams paths, so the
   total is unknown up front and the UI shows “discovered so far”; archive
   unpacking/thumbnailing runs in a later stage (indeterminate wave). A
-  `SIGHUP` or admin-triggered scan restarts an incremental pass, which can
-  reset counters.
+  An admin-triggered scan restarts an incremental pass, which can reset
+  counters.
 - **Scan crawls while reading** — worker threads and the scan SQLite pool are
   deliberately demoted to `SCHED_IDLE` + `IOPRIO_CLASS_IDLE`, so interactive
   page reads always win. A huge first scan can take a while; that is expected.
@@ -679,8 +679,8 @@ WantedBy=multi-user.target
 ```
 
 `systemctl stop` sends `SIGTERM`; the drain + checkpoint sequence usually
-finishes well inside the 30 s stop timeout. `SIGHUP` triggers an incremental
-scan; `SIGINT` is the interactive Ctrl-C equivalent.
+finishes well inside the 30 s stop timeout. `SIGHUP` and `SIGINT` are treated
+like `SIGTERM` (graceful shutdown), not as a rescan trigger.
 
 ## Security notes
 
@@ -727,7 +727,7 @@ scan; `SIGINT` is the interactive Ctrl-C equivalent.
 - `GET /api/v1/events` (SSE) — scan progress, checkpoint notices, shutdown
   events.
 - Logs: `journalctl -u luthesca` on NixOS/systemd, otherwise stdout/stderr.
-  `SIGHUP` prints a diagnostics summary.
+  (Use the Admin diagnostics panels; `SIGHUP` is a graceful-shutdown signal.)
 
 ## Troubleshooting
 
@@ -736,7 +736,7 @@ scan; `SIGINT` is the interactive Ctrl-C equivalent.
 | `failed to spawn fd` / scan never starts | `fd` not installed or not on the service `PATH` | install it (dev shell/module do) or pin `scanner.fd_bin` to an absolute path |
 | scan aborts with an empty-root warning | root unmounted, wrong path, permission lost | fix mount/permissions, then rescan; the guard intentionally refuses to prune |
 | catalog lost works after a scan | never happens for the above: guard aborts instead | check the warning; restore the root and rescan |
-| scan progress jumps/resets or stays indeterminate | `fd` streams an unknown total; unpacking/thumbnail stages are indeterminate; SIGHUP/admin scans are incremental | watch `discovered`/`updated`/`errors`; this is normal for large trees |
+| scan progress jumps/resets or stays indeterminate | `fd` streams an unknown total; unpacking/thumbnail stages are indeterminate; admin scans are incremental | watch `discovered`/`updated`/`errors`; this is normal for large trees |
 | scan is slow while reading pages | scan workers are demoted to `SCHED_IDLE`/`IOPRIO_CLASS_IDLE` by design | expected; first scans finish eventually, later scans are stat-gated |
 | `io_uring_setup: EPERM/ENOSYS` in logs | kernel/container/seccomp blocks io_uring | none — the reader falls back to buffered reads automatically |
 | `-wal` keeps growing past `max_wal_mib` | a long-lived reader holds back checkpoints; a filesystem is slow | check the admin card; the batcher escalates to `RESTART`; restart when convenient |
