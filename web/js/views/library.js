@@ -102,7 +102,7 @@ export async function renderHome(ctx) {
   const recentSection = section("Recently added", "Fresh scans from your libraries", "plus");
   sections.append(continueSection.element, recentSection.element);
 
-  const skeletons = loadingSkeletonGrid(8);
+  const skeletons = loadingSkeletonGrid(8, "Loading your catalog");
   recentSection.body.append(skeletons);
 
   try {
@@ -191,7 +191,7 @@ export async function renderLibrary(ctx) {
   header.append(headerText);
   page.append(header);
 
-  const toolbar = h("div", { class: "library-toolbar", attrs: { role: "search", "aria-label": "Library filters" } });
+  const toolbar = h("div", { class: "library-toolbar", attrs: { role: "group", "aria-label": "Library filters" } });
   const chips = h("div", { class: "chip-set", attrs: { "data-filter-group": "single", role: "group", "aria-label": "Media type" } });
   const mediaTypes = [
     { value: "", label: "All" },
@@ -200,16 +200,18 @@ export async function renderLibrary(ctx) {
     { value: "book", label: "Books" },
   ];
   for (const entry of mediaTypes) {
-    chips.append(h("button", {
+    const chip = h("button", {
       class: "filter-chip",
       type: "button",
-      text: entry.label,
       attrs: {
         "data-filter-chip": "",
         "data-media-type": entry.value,
         "aria-pressed": entry.value === "" ? "true" : "false",
       },
-    }));
+    });
+    // M3 two-cue selection (U2-4): leading checkmark + tonal fill.
+    chip.append(svg("check", "filter-chip__check"), h("span", { class: "filter-chip__label", text: entry.label }));
+    chips.append(chip);
   }
   const sortSplit = buildSortSplit(state.sort);
   const spacer = h("div", { class: "library-toolbar__spacer" });
@@ -218,25 +220,37 @@ export async function renderLibrary(ctx) {
   initMenus(page);
   initSplitButtons(page);
 
-  const gridContainer = h("div", { class: "virtual-grid", attrs: { tabindex: "0", "aria-label": "Library works grid" } });
+  const gridContainer = h("div", { class: "virtual-grid", attrs: { tabindex: "0", "aria-label": "Library works", "aria-describedby": "library-grid-help" } });
   const gridStatus = h("div", { class: "grid-status", attrs: { role: "status", "aria-live": "polite" } });
   const statusText = h("span", { text: "Loading catalog…" });
   gridStatus.append(statusText);
-  const skeleton = loadingSkeletonGrid(12);
-  page.append(skeleton, gridContainer, gridStatus);
+  const skeleton = loadingSkeletonGrid(12, "Loading library catalog");
+  const gridHelp = h("p", {
+    class: "visually-hidden",
+    id: "library-grid-help",
+    text: "Use arrow keys or J and K to move between works, then Enter to open.",
+  });
+  page.append(skeleton, gridContainer, gridHelp, gridStatus);
   view.append(page);
   ctx.root.append(view);
   ctx.setTitle("Library");
 
-  const config = {
+  // F3 density hand-off: at large/XL the shell shows a 240px navigation
+  // surface, so the grid trades a little card width for a non-decreasing
+  // column count across the 1199→1200 breakpoint (U5-02). A function config is
+  // re-evaluated on every relayout so live resizes pick the right minimum.
+  const baseConfig = {
     ...(await safeGridConfig()),
-    minCardWidth: 140,
     // Cover is 2:3; the caption block needs extra height below it.
     cardAspect: 1.85,
     padding: 0,
     overscanRows: 1,
     maxColumns: 8,
   };
+  const config = () => ({
+    ...baseConfig,
+    minCardWidth: window.innerWidth >= 1200 ? 120 : 140,
+  });
   let grid = null;
 
   const renderItem = (work) => workCard(work);

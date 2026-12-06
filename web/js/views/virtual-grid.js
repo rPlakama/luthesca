@@ -10,7 +10,7 @@
  * so sticky app bar/rail keep working); pass `scroller` for a nested pane.
  */
 
-import { gridLayout } from "./wasm-client.js";
+import { gridLayout, prefersReducedMotion } from "./wasm-client.js";
 
 export class VirtualGrid {
   /**
@@ -36,7 +36,10 @@ export class VirtualGrid {
     this.columns = 0;
 
     this.container.classList.add("virtual-grid");
-    this.container.setAttribute("role", "grid");
+    // U6-19: the mount is a list of link cards (virtualized window), not an
+    // ARIA grid without rows. The container is the single tab stop and
+    // j/k/h/l/arrow keys move roving focus between the mounted cards.
+    this.container.setAttribute("role", "list");
     this.container.addEventListener("keydown", (event) => this.handleKeydown(event));
 
     this.onScroll = () => this.scheduleLayout();
@@ -62,8 +65,8 @@ export class VirtualGrid {
     this.items[index] = item;
     const element = this.mounted.get(index);
     if (element) {
-      const next = this.renderItem(item, index);
-      next.dataset.index = String(index);
+      const next = this.wrapItem(this.renderItem(item, index), index);
+      if (!next) return;
       this.positionElement(next, this.lastPositions?.[index] ?? null);
       element.replaceWith(next);
       this.mounted.set(index, next);
@@ -111,12 +114,15 @@ export class VirtualGrid {
     const version = ++this.layoutVersion;
     const { viewportWidth, viewportHeight, scrollTop } = this.measure();
     if (viewportWidth <= 0) return;
+    // A function config is re-evaluated per layout so responsive hand-offs
+    // (e.g. the large/XL minCardWidth switch) track live window resizes.
+    const config = typeof this.config === "function" ? this.config() : this.config;
     const slice = await gridLayout(
       this.items.length,
       viewportWidth,
       viewportHeight,
       scrollTop,
-      { config: this.config ?? undefined },
+      { config: config ?? undefined },
     );
     if (this.destroyed || version !== this.layoutVersion) return;
     this.lastGeometry = slice;
@@ -146,11 +152,8 @@ export class VirtualGrid {
       if (!this.items[index]) continue;
       let element = this.mounted.get(index);
       if (!element) {
-        element = this.renderItem(this.items[index], index);
-        if (!(element instanceof HTMLElement)) continue;
-        element.classList.add("virtual-grid__item");
-        element.dataset.index = String(index);
-        element.setAttribute("role", "gridcell");
+        element = this.wrapItem(this.renderItem(this.items[index], index), index);
+        if (!element) continue;
         this.mounted.set(index, element);
         this.container.append(element);
       }
@@ -158,6 +161,21 @@ export class VirtualGrid {
     }
     if (this.onLayout) this.onLayout(slice);
     this.maybeAskForMore(slice, scrollTop, viewportHeight);
+  }
+
+  /** Wrap a rendered card in the positioned list item (roving card list). */
+  wrapItem(rendered, index) {
+    if (!(rendered instanceof HTMLElement)) return null;
+    const wrapper = document.createElement("div");
+    wrapper.className = "virtual-grid__item";
+    wrapper.dataset.index = String(index);
+    wrapper.setAttribute("role", "listitem");
+    // The container owns the single tab stop; cards are focus targets for the
+    // j/k/h/l roving model only.
+    for (const node of rendered.querySelectorAll("a[href], button")) node.tabIndex = -1;
+    if (rendered.matches("a[href], button")) rendered.tabIndex = -1;
+    wrapper.append(rendered);
+    return wrapper;
   }
 
   positionElement(element, position, cardWidth, cardHeight) {
@@ -196,10 +214,12 @@ export class VirtualGrid {
       ? this.container.getBoundingClientRect().top + (window.scrollY || 0)
       : null;
     const y = 16 + row * rowHeight;
+    const reduceMotion = prefersReducedMotion();
+    const behavior = reduceMotion ? "instant" : "smooth";
     if (this.scroller === window) {
-      window.scrollTo({ top: containerTop + y - 96, behavior: "smooth" });
+      window.scrollTo({ top: containerTop + y - 96, behavior });
     } else {
-      this.scroller.scrollTo({ top: y - 96, behavior: "smooth" });
+      this.scroller.scrollTo({ top: y - 96, behavior });
     }
     setTimeout(() => {
       const late = this.mounted.get(target);
@@ -207,7 +227,7 @@ export class VirtualGrid {
         const focusable = late.querySelector("a, button") ?? late;
         if (focusable && typeof focusable.focus === "function") focusable.focus({ preventScroll: true });
       }
-    }, 240);
+    }, reduceMotion ? 0 : 240);
   }
 
   /** j/k/↑/↓ move by a row, h/l/←/→ by a column (§B.1.4 keyboard map). */

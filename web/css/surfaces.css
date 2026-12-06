@@ -8,7 +8,11 @@
 /* --------------------------------------------------------------------------
    Search overlay
    -------------------------------------------------------------------------- */
-.search-dialog {
+/* M3 search view: 360–720 dp wide. `.dialog.search-dialog` outranks the
+   shared `dialog.dialog` baseline (U4-08 specificity bug) so the 720 px
+   maximum actually applies; compact keeps the modal presentation (M3
+   "full-screen on compact" is guidance, not a MUST). */
+.dialog.search-dialog {
   inline-size: min(720px, calc(100vw - 32px));
   max-block-size: min(78dvh, 720px);
 }
@@ -28,7 +32,7 @@
 .search-dialog__input {
   flex: 1 1 auto;
   min-inline-size: 0;
-  min-block-size: 48px;
+  min-block-size: 56px;
   padding: 8px 4px;
   border: 0;
   background: transparent;
@@ -41,7 +45,9 @@
 }
 
 .search-dialog__input:focus-visible {
-  outline: none;
+  outline: 2px solid var(--md-sys-color-primary);
+  outline-offset: -2px;
+  border-radius: var(--md-sys-shape-xs);
 }
 
 .search-dialog__body {
@@ -151,6 +157,20 @@
   flex-wrap: wrap;
   gap: 8px;
   margin-block-end: 16px;
+}
+
+.admin-tab {
+  font: var(--md-sys-typescale-label-large);
+}
+
+.admin-tab[aria-selected="true"] {
+  border-color: transparent;
+  background: var(--md-sys-color-secondary-container);
+  color: var(--md-sys-color-on-secondary-container);
+}
+
+.admin-tab[aria-selected="true"] .filter-chip__check {
+  display: block;
 }
 
 .admin-panel {
@@ -301,7 +321,7 @@
   align-items: stretch;
   gap: 6px;
   padding: 6px;
-  border: 1px solid var(--md-sys-color-outline-variant);
+  border: 1px solid var(--md-sys-color-outline);
   border-radius: var(--md-sys-shape-md);
   background: transparent;
   color: var(--md-sys-color-on-surface);
@@ -398,7 +418,7 @@
   inline-size: 100%;
   min-block-size: 56px;
   padding: 8px 12px;
-  border: 1px solid var(--md-sys-color-outline-variant);
+  border: 1px solid var(--md-sys-color-outline);
   border-radius: var(--md-sys-shape-md);
   background: transparent;
   color: var(--md-sys-color-on-surface);

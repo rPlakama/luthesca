@@ -46,14 +46,43 @@ function field({ id, label, type = "text", autocomplete, placeholder, value = ""
   return wrapper;
 }
 
-function submissionError() {
-  return h("p", { class: "form-error", attrs: { role: "alert", hidden: true } });
+function submissionError(id) {
+  return h("p", { class: "form-error", id, attrs: { role: "alert", hidden: true } });
 }
 
 function showError(element, message) {
   if (!element) return;
   element.textContent = message ?? "";
   element.hidden = message === null || message === undefined || message === "";
+}
+
+/** U6-21: associate the error message with the offending field. */
+function markInvalid(inputs, invalidInput, errorBox) {
+  const errorId = errorBox?.id;
+  for (const input of inputs) {
+    if (!input) continue;
+    const describedBy = String(input.getAttribute("aria-describedby") ?? "").split(/\s+/).filter(Boolean);
+    const withoutError = describedBy.filter((id) => id !== errorId);
+    if (input === invalidInput) {
+      input.setAttribute("aria-invalid", "true");
+      if (errorId) input.setAttribute("aria-describedby", [...withoutError, errorId].join(" "));
+    } else if (withoutError.length !== describedBy.length) {
+      if (withoutError.length > 0) input.setAttribute("aria-describedby", withoutError.join(" "));
+      else input.removeAttribute("aria-describedby");
+    }
+  }
+  if (invalidInput && typeof invalidInput.focus === "function") invalidInput.focus();
+}
+
+function clearInvalid(inputs, errorBox) {
+  const errorId = errorBox?.id;
+  for (const input of inputs) {
+    if (!input) continue;
+    input.removeAttribute("aria-invalid");
+    const describedBy = String(input.getAttribute("aria-describedby") ?? "").split(/\s+/).filter((id) => id && id !== errorId);
+    if (describedBy.length > 0) input.setAttribute("aria-describedby", describedBy.join(" "));
+    else input.removeAttribute("aria-describedby");
+  }
 }
 
 /** Render the one-time admin creation form. */
@@ -63,7 +92,7 @@ export async function renderSetup(ctx) {
     title: "Welcome to Luthesca",
     subtitle: "Create the first administrator account. This one-time screen locks as soon as an account exists.",
   });
-  const errorBox = submissionError();
+  const errorBox = submissionError("setup-error");
   const form = h("form", { class: "auth-form", attrs: { novalidate: "" } });
   form.append(
     field({
@@ -113,26 +142,29 @@ export async function renderSetup(ctx) {
   const confirmInput = form.querySelector("#setup-password-confirm");
   usernameInput?.focus();
 
+  const inputs = [usernameInput, displayInput, passwordInput, confirmInput];
+
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     showError(errorBox, null);
+    clearInvalid(inputs, errorBox);
     const username = String(usernameInput?.value ?? "").trim();
     const displayName = String(displayInput?.value ?? "").trim() || username;
     const password = String(passwordInput?.value ?? "");
     const confirm = String(confirmInput?.value ?? "");
     if (!/^[a-zA-Z0-9._-]{3,64}$/.test(username)) {
       showError(errorBox, "Username must be 3–64 characters (letters, digits, dot, dash, underscore).");
-      usernameInput?.focus();
+      markInvalid(inputs, usernameInput, errorBox);
       return;
     }
     if (password.length < 10) {
       showError(errorBox, "Password must be at least 10 characters.");
-      passwordInput?.focus();
+      markInvalid(inputs, passwordInput, errorBox);
       return;
     }
     if (password !== confirm) {
       showError(errorBox, "Passwords do not match.");
-      confirmInput?.focus();
+      markInvalid(inputs, confirmInput, errorBox);
       return;
     }
     submit.disabled = true;
@@ -171,7 +203,7 @@ export async function renderLogin(ctx) {
       : "Your library, reading progress and collections are waiting.",
   });
   const prefill = String(ctx.query.username ?? ctx.shell.pendingUsername?.() ?? ctx.auth?.pendingUsername?.() ?? "");
-  const errorBox = submissionError();
+  const errorBox = submissionError("login-error");
   const form = h("form", { class: "auth-form", attrs: { novalidate: "" } });
   form.append(
     field({ id: "login-username", label: "Username", autocomplete: "username", value: prefill }),
@@ -196,13 +228,17 @@ export async function renderLogin(ctx) {
   if (prefill) passwordInput?.focus();
   else usernameInput?.focus();
 
+  const inputs = [usernameInput, passwordInput];
+
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     showError(errorBox, null);
+    clearInvalid(inputs, errorBox);
     const username = String(usernameInput?.value ?? "").trim();
     const password = String(passwordInput?.value ?? "");
     if (!username || !password) {
       showError(errorBox, "Enter your username and password.");
+      markInvalid(inputs, !username ? usernameInput : passwordInput, errorBox);
       return;
     }
     submit.disabled = true;

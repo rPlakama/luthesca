@@ -27,7 +27,7 @@ import {
   svg,
 } from "./ui.js";
 import { initMenus, initSplitButtons } from "../components.js";
-import { applyWorkPalette } from "./wasm-client.js";
+import { applyWorkPalette, paintThemeNow } from "./wasm-client.js";
 
 export async function renderSeries(ctx) {
   clear(ctx.root);
@@ -39,17 +39,84 @@ export async function renderSeries(ctx) {
   ctx.setTitle("Title");
 
   let paletteHandle = null;
+  let paletteCancel = null;
+  let paletteWork = null;
+  let swatchRow = null;
+  let disposed = false;
+
+  const currentMode = () => (ctx.themeMode?.() === "light" ? "light" : "dark");
+
+  /** Re-paint the cover-adaptive palette for the newly selected mode (U2-1). */
+  function applyPaletteMode(mode) {
+    if (disposed || !paletteWork) return;
+    if (paletteHandle && paletteHandle.mode !== mode) {
+      try {
+        const theme = paletteHandle.theme;
+        if (theme && typeof theme.setMode === "function") {
+          theme.setMode(mode, performance.now() / 1000, true);
+          if (typeof paletteCancel === "function") {
+            paletteCancel();
+          }
+          paletteCancel = null;
+          if (typeof paintThemeNow === "function") {
+            paletteCancel = paintThemeNow(theme, { animate: true }) || null;
+          }
+          paletteHandle.mode = mode;
+          refreshSwatches(mode);
+          return;
+        }
+      } catch (error) {
+        console.info("[series] palette mode switch failed, re-applying:", error?.message ?? error);
+      }
+      // Fallback: rebuild the engine in the new mode (cached maps: no sampling).
+      const previous = paletteHandle;
+      paletteHandle = null;
+      if (typeof previous.destroy === "function") previous.destroy();
+      applyWorkPalette(paletteWork, { mode }).then((handle) => {
+        if (disposed) {
+          if (handle && typeof handle.destroy === "function") handle.destroy();
+          return;
+        }
+        paletteHandle = handle;
+        refreshSwatches(mode);
+      }).catch(() => { /* keep the resting palette on failure */ });
+      return;
+    }
+    refreshSwatches(mode);
+  }
+
+  function refreshSwatches(mode) {
+    if (!swatchRow || !paletteWork) return;
+    fillPaletteSwatches(swatchRow, paletteWork.palette, mode);
+  }
+
+  const onThemeModeChange = () => applyPaletteMode(currentMode());
+  window.addEventListener("luthesca:thememodechange", onThemeModeChange);
+  ctx.onDispose(() => {
+    disposed = true;
+    window.removeEventListener("luthesca:thememodechange", onThemeModeChange);
+    if (typeof paletteCancel === "function") paletteCancel();
+    paletteCancel = null;
+    if (paletteHandle && typeof paletteHandle.destroy === "function") paletteHandle.destroy();
+    paletteHandle = null;
+  });
+
   try {
     const work = await api.works.get(workId, { signal: ctx.signal });
     if (!work) throw new Error("empty response");
     loading.remove();
     ctx.setTitle(work.title);
-    paletteHandle = await applyWorkPalette(work, { mode: ctx.themeMode?.() ?? "dark" });
-    if (paletteHandle) ctx.onDispose(() => paletteHandle.destroy());
+    paletteWork = work;
+    paletteHandle = await applyWorkPalette(work, { mode: currentMode() });
+    // A theme switch may have landed while the engine was starting.
+    if (paletteHandle && paletteHandle.mode !== currentMode()) applyPaletteMode(currentMode());
 
     const page = h("div", { class: "page" });
     const layout = h("div", { class: "series-layout" });
-    const aside = h("aside", { class: "series-layout__aside series-layout__aside--sticky" });
+    const aside = h("aside", {
+      class: "series-layout__aside series-layout__aside--sticky",
+      attrs: { "aria-label": `About ${work.title}` },
+    });
     const main = h("section", { class: "series-layout__main", attrs: { "aria-label": `${work.title} chapters` } });
     aside.append(buildHero(work, ctx));
     main.append(buildChapterPane(work, ctx));
@@ -64,8 +131,8 @@ export async function renderSeries(ctx) {
         ),
       );
     }
-    const paletteSwatches = buildPaletteSwatches(work);
-    if (paletteSwatches) aside.append(paletteSwatches);
+    swatchRow = buildPaletteSwatches(work, currentMode());
+    if (swatchRow) aside.append(swatchRow);
   } catch (error) {
     loading.remove();
     view.append(
@@ -78,7 +145,12 @@ export async function renderSeries(ctx) {
   }
 
   return () => {
+    disposed = true;
+    window.removeEventListener("luthesca:thememodechange", onThemeModeChange);
+    if (typeof paletteCancel === "function") paletteCancel();
+    paletteCancel = null;
     if (paletteHandle) paletteHandle.destroy();
+    paletteHandle = null;
   };
 }
 
@@ -235,6 +307,10 @@ function buildChapterPane(work, ctx) {
         "aria-current": chapter.idx === activeChapter ? "true" : null,
       },
     });
+    if (chapter.idx === activeChapter) {
+      link.append(svg("play", "chapter-row__cue"));
+      link.append(h("span", { class: "visually-hidden", text: "Current chapter" }));
+    }
     link.append(h("span", { class: "chapter-row__index", text: String(chapter.idx).padStart(2, "0") }));
     link.append(h("span", { class: "chapter-row__text", text: chapter.title || `Chapter ${chapter.idx}` }));
     const meta = chapter.wordCount
@@ -249,18 +325,39 @@ function buildChapterPane(work, ctx) {
   return pane;
 }
 
-function buildPaletteSwatches(work) {
+const SWATCH_ROLES = ["primary", "secondary", "tertiary", "surface"];
+
+/** Build the cover-palette swatch row for the *active* scheme (U2-8). */
+function buildPaletteSwatches(work, mode) {
   const palette = work.palette;
-  if (!palette || !palette.dark) return null;
-  const row = h("div", { class: "series-hero__palette", attrs: { "aria-label": "Cover palette" } });
-  for (const role of ["primary", "secondary", "tertiary", "surface"]) {
-    const value = palette.dark[role] ?? palette.dark[`md-sys-color-${role}`];
+  if (!palette || (!palette.dark && !palette.light)) return null;
+  const row = h("div", { class: "series-hero__palette", attrs: { role: "group" } });
+  row.dataset.mode = mode;
+  fillPaletteSwatches(row, palette, mode);
+  return row.childElementCount > 0 ? row : null;
+}
+
+/** Recolour an existing swatch row from `palette[mode]` (theme-mode change). */
+function fillPaletteSwatches(row, palette, mode) {
+  const roleMap = palette?.[mode === "light" ? "light" : "dark"] ?? palette?.dark;
+  if (!row || !roleMap) return;
+  row.dataset.mode = mode;
+  row.setAttribute("aria-label", `Cover palette (${mode} mode)`);
+  clear(row);
+  for (const role of SWATCH_ROLES) {
+    const value = roleMap[role] ?? roleMap[`md-sys-color-${role}`];
     if (typeof value !== "string") continue;
-    const swatch = h("span", { class: "palette-swatch", attrs: { title: `${role} ${value}` } });
+    const swatch = h("span", {
+      class: "palette-swatch",
+      attrs: {
+        role: "img",
+        title: `${role} ${value}`,
+        "aria-label": `${role} ${value}`,
+      },
+    });
     swatch.style.setProperty("background-color", value);
     row.append(swatch);
   }
-  return row.childElementCount > 0 ? row : null;
 }
 
 function safeId(value) {

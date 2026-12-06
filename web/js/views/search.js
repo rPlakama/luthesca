@@ -52,12 +52,12 @@ export function installSearch(options) {
       : "";
   }
 
-  function renderEmpty(query) {
+  // U4-22: the `#search-status` live region is the single source of the
+  // empty/no-match hint — do not render a duplicate copy in the results body.
+  function renderEmpty() {
     input.removeAttribute("aria-activedescendant");
+    input.setAttribute("aria-expanded", "false");
     clear(resultsList);
-    resultsList.append(
-      h("p", { class: "muted", text: query ? `No matches for “${query}”.` : "Type to search the catalog." }),
-    );
     setPosition();
   }
 
@@ -72,6 +72,7 @@ export function installSearch(options) {
           id: optionId,
           role: "option",
           "aria-selected": index === state.index ? "true" : "false",
+          tabindex: "-1",
           "data-index": String(index),
         },
       });
@@ -97,8 +98,13 @@ export function installSearch(options) {
       option.addEventListener("click", () => { choose(index); });
       resultsList.append(option);
     });
-    if (state.results.length === 0) renderEmpty(state.query);
+    if (state.results.length === 0) renderEmpty();
     setPosition();
+    // U4-22: announce the initially selected option to assistive tech.
+    if (state.index >= 0 && state.results.length > 0) {
+      input.setAttribute("aria-activedescendant", `search-option-${state.index}`);
+      input.setAttribute("aria-expanded", "true");
+    }
   }
 
   function updateSelection(nextIndex) {
@@ -130,7 +136,7 @@ export function installSearch(options) {
     if (trimmed === "") {
       state.results = [];
       state.index = -1;
-      renderEmpty("");
+      renderEmpty();
       setStatus("Type to search the catalog.");
       state.loading = false;
       return;
@@ -182,7 +188,7 @@ export function installSearch(options) {
     if (!dialog.open) openDialog(dialog);
     const query = String(initialQuery ?? "");
     if (input.value !== query) input.value = query;
-    renderEmpty("");
+    renderEmpty();
     setStatus("Type to search the catalog.");
     setPosition();
     state.index = -1;
@@ -195,6 +201,7 @@ export function installSearch(options) {
 
   function close() {
     input.removeAttribute("aria-activedescendant");
+    input.setAttribute("aria-expanded", "false");
     if (state.controller) state.controller.abort();
     state.controller = null;
     state.sequence += 1;
@@ -267,7 +274,7 @@ export function installSearch(options) {
     close();
   });
   input.setAttribute("aria-controls", resultsList.id || "search-results");
-  renderEmpty("");
+  renderEmpty();
 
   const controller = { open, close, state, destroy() {
     input.removeEventListener("input", onInput);

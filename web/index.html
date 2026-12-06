@@ -4,6 +4,8 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="color-scheme" content="dark light" />
+    <meta name="theme-color" content="#141218" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#FAF8F5" media="(prefers-color-scheme: light)" />
     <meta name="description" content="Luthesca — a fast local manga, novel and book library." />
     <meta
       http-equiv="Content-Security-Policy"
@@ -65,7 +67,7 @@
     </svg>
 
     <div class="app-shell" id="app-shell">
-      <aside
+      <nav
         class="app-shell__drawer"
         id="nav-drawer"
         aria-label="Primary navigation (expanded)"
@@ -76,7 +78,7 @@
           <svg class="md-icon" aria-hidden="true"><use href="#i-logo" /></svg>
           <span>Luthesca</span>
         </a>
-        <div class="nav-drawer__list" id="nav-drawer-list" role="list" aria-label="Destinations"></div>
+        <div class="nav-drawer__list" id="nav-drawer-list"></div>
         <div class="nav-drawer__footer" id="nav-drawer-footer">
           <div class="scan-status scan-status--drawer" id="scan-status-drawer" hidden>
             <span class="scan-status__label" id="scan-status-label-drawer">Scanning…</span>
@@ -92,14 +94,14 @@
           </div>
         </div>
         </div>
-      </aside>
+      </nav>
 
       <nav class="app-shell__rail" id="nav-rail" aria-label="Primary navigation" data-nav-region="rail">
         <div class="nav-rail">
         <a class="nav-rail__brand" href="/" aria-label="Luthesca home" data-nav-link>
           <svg class="md-icon" aria-hidden="true"><use href="#i-logo" /></svg>
         </a>
-        <div class="nav-rail__list" id="nav-rail-list" role="list" aria-label="Destinations"></div>
+        <div class="nav-rail__list" id="nav-rail-list"></div>
         <div class="nav-rail__footer" id="nav-rail-footer">
           <div class="scan-status scan-status--rail" id="scan-status-rail" hidden>
             <span class="progress-circular" id="scan-progress-rail" role="progressbar" aria-label="Library scan progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
@@ -162,7 +164,7 @@
       </main>
 
       <nav class="app-shell__bottom-nav bottom-nav" id="nav-bottom" aria-label="Primary navigation (compact)" data-nav-region="bottom">
-        <div class="bottom-nav__list" id="nav-bottom-list" role="list" aria-label="Destinations"></div>
+        <div class="bottom-nav__list" id="nav-bottom-list"></div>
       </nav>
     </div>
 
@@ -222,7 +224,7 @@
       </div>
       <div class="dialog__body">
         <p class="muted">Accounts seen in this browser. Switching starts a fresh session.</p>
-        <div class="account-switch-list" id="account-switch-list" role="list"></div>
+        <div class="account-switch-list" id="account-switch-list"></div>
       </div>
       <div class="dialog__actions">
         <button class="button button--text" type="button" data-dialog-close>Cancel</button>
@@ -244,8 +246,12 @@
           autocomplete="off"
           spellcheck="false"
           enterkeyhint="search"
+          aria-label="Search works, authors, tags"
           aria-controls="search-results"
           aria-describedby="search-status"
+          role="combobox"
+          aria-autocomplete="list"
+          aria-expanded="false"
         />
         <button class="icon-button" type="button" data-dialog-close aria-label="Close search">
           <svg class="md-icon" aria-hidden="true"><use href="#i-close" /></svg>

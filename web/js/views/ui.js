@@ -273,10 +273,17 @@ export function errorState({ title = "Could not load this view", text = "", onRe
   return wrapper;
 }
 
-export function loadingSkeletonGrid(count = 12) {
-  const grid = h("div", { class: "skeleton-grid", attrs: { "aria-hidden": "true" } });
+export function loadingSkeletonGrid(count = 12, label = null) {
+  // U4-28: expose a purpose-labelled progressbar for initial loads; the
+  // decorative shimmer cards themselves stay hidden from assistive tech.
+  const grid = h("div", {
+    class: "skeleton-grid",
+    attrs: label
+      ? { role: "progressbar", "aria-label": label }
+      : { "aria-hidden": "true" },
+  });
   for (let index = 0; index < count; index += 1) {
-    grid.append(h("div", { class: "skeleton skeleton-card" }));
+    grid.append(h("div", { class: "skeleton skeleton-card", attrs: { "aria-hidden": "true" } }));
   }
   return grid;
 }

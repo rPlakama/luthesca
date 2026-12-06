@@ -28,6 +28,7 @@ import {
   formatTime,
   h,
   progressLinear,
+  svg,
   updateWavy,
   wavyProgress,
 } from "./ui.js";
@@ -51,29 +52,34 @@ export async function renderAdmin(ctx) {
   header.append(headerText);
   page.append(header);
 
+  // ARIA tabs pattern (U4-09): one tab in the tab sequence (roving tabindex),
+  // aria-selected instead of aria-pressed, Arrow/Home/End navigation and
+  // aria-labelledby-linked panels.
   const tabs = h("div", { class: "admin-tabs chip-set", attrs: { role: "tablist", "aria-label": "Admin sections" } });
   const panels = h("div", { class: "admin-panel-host" });
   const panelById = new Map();
   for (const tab of TABS) {
+    const selected = tab.id === "accounts";
     const tabButton = h("button", {
-      class: "filter-chip",
+      class: "filter-chip admin-tab",
       type: "button",
-      text: tab.label,
       attrs: {
-        "data-filter-chip": "",
         "data-admin-tab": tab.id,
+        id: `admin-tab-${tab.id}`,
         role: "tab",
-        "aria-pressed": tab.id === "accounts" ? "true" : "false",
+        "aria-selected": selected ? "true" : "false",
         "aria-controls": `admin-panel-${tab.id}`,
+        tabindex: selected ? "0" : "-1",
       },
     });
+    tabButton.append(svg("check", "filter-chip__check"), h("span", { class: "filter-chip__label", text: tab.label }));
     tabs.append(tabButton);
     const panel = h("section", {
       class: "admin-panel",
       id: `admin-panel-${tab.id}`,
-      attrs: { role: "tabpanel", "aria-label": tab.label },
+      attrs: { role: "tabpanel", "aria-labelledby": `admin-tab-${tab.id}`, tabindex: "0" },
     });
-    panel.hidden = tab.id !== "accounts";
+    panel.hidden = !selected;
     panelById.set(tab.id, panel);
     panels.append(panel);
   }
@@ -86,11 +92,19 @@ export async function renderAdmin(ctx) {
   const disposers = [];
   const addDisposer = (fn) => { if (typeof fn === "function") disposers.push(fn); };
 
-  function selectTab(id) {
+  function tabButtons() {
+    return [...tabs.querySelectorAll("[data-admin-tab]")];
+  }
+
+  function selectTab(id, { focus = false } = {}) {
+    if (!panelById.has(id)) return;
     state.tab = id;
     for (const [panelId, panel] of panelById) panel.hidden = panelId !== id;
-    for (const tabButton of tabs.querySelectorAll("[data-admin-tab]")) {
-      tabButton.setAttribute("aria-pressed", String(tabButton.dataset.adminTab === id));
+    for (const tabButton of tabButtons()) {
+      const selected = tabButton.dataset.adminTab === id;
+      tabButton.setAttribute("aria-selected", String(selected));
+      tabButton.tabIndex = selected ? 0 : -1;
+      if (selected && focus) tabButton.focus();
     }
     if (id === "accounts") loadAccounts(panelById.get("accounts"));
     else if (id === "libraries") loadLibraries(panelById.get("libraries"));
@@ -99,11 +113,43 @@ export async function renderAdmin(ctx) {
 
   const onTabsClick = (event) => {
     const tabButton = event.target instanceof Element ? event.target.closest("[data-admin-tab]") : null;
-    if (!tabButton) return;
-    queueMicrotask(() => selectTab(tabButton.dataset.adminTab));
+    if (!tabButton || !tabs.contains(tabButton)) return;
+    selectTab(tabButton.dataset.adminTab);
   };
+
+  const onTabsKeyDown = (event) => {
+    const current = event.target instanceof Element ? event.target.closest("[data-admin-tab]") : null;
+    if (!current || !tabs.contains(current)) return;
+    const buttons = tabButtons();
+    const index = buttons.indexOf(current);
+    if (index < 0) return;
+    let next = null;
+    switch (event.key) {
+      case "ArrowRight":
+      case "ArrowDown":
+        next = buttons[(index + 1) % buttons.length];
+        break;
+      case "ArrowLeft":
+      case "ArrowUp":
+        next = buttons[(index - 1 + buttons.length) % buttons.length];
+        break;
+      case "Home":
+        next = buttons[0];
+        break;
+      case "End":
+        next = buttons[buttons.length - 1];
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    selectTab(next.dataset.adminTab, { focus: true });
+  };
+
   tabs.addEventListener("click", onTabsClick);
+  tabs.addEventListener("keydown", onTabsKeyDown);
   addDisposer(() => tabs.removeEventListener("click", onTabsClick));
+  addDisposer(() => tabs.removeEventListener("keydown", onTabsKeyDown));
 
   /* --------------------------------------------------------------------- */
   /* Accounts                                                              */

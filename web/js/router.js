@@ -191,6 +191,7 @@ export class Router {
     }
     this.current = context;
     this.lastSequence = sequence;
+    const titleBeforeView = this.doc.title;
     try {
       await this.onNavigate(context);
     } catch (error) {
@@ -198,10 +199,13 @@ export class Router {
     }
     if (sequence === this.sequence) {
       this.emitRouteChange(context);
+      // U6-24: detail routes set a dynamic document title from the loaded
+      // work (`ctx.setTitle`); only fall back to the static route title when
+      // the mounted view did not name the page itself.
       const title = typeof match.route.title === "function"
         ? match.route.title(context)
         : match.route.title;
-      if (title) this.doc.title = `${title} · Luthesca`;
+      if (title && this.doc.title === titleBeforeView) this.doc.title = `${title} · Luthesca`;
     }
     return context;
   }

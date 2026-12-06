@@ -207,7 +207,24 @@
   block-size: 100%;
 }
 
+/* Work-card cover composition (F4 defect fix).
+   The 2:3 cover box is a stacking context with `overflow:hidden`; the
+   decorative gradient layer and the <img> were both normal-flow children, so
+   the image started below the full-height gradient and was clipped away
+   entirely (empty covers on Home/Library). The gradient becomes an absolute
+   backdrop and the image fills the box above it; the badge (absolute, later
+   in the tree) still paints on top. */
+.work-card__cover-art {
+  position: absolute;
+  inset: 0;
+}
+
 .work-card__cover img {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: cover;
   background: var(--md-sys-color-surface-container-lowest);
 }
 
@@ -300,7 +317,7 @@
   gap: 12px;
   min-block-size: 56px;
   min-inline-size: 0;
-  padding: 8px 12px;
+  padding: 8px 16px;
   border-radius: var(--md-sys-shape-md);
   color: var(--md-sys-color-on-surface);
   text-decoration: none;
@@ -310,9 +327,23 @@
   background: var(--md-sys-color-surface-container);
 }
 
+/* Current chapter: tonal fill + weight change + leading play cue, i.e. a
+   non-colour selection cue as well as the colour change (U4-10). */
 .chapter-row[aria-current="true"] {
+  border-radius: var(--md-sys-shape-lg);
   background: var(--md-sys-color-secondary-container);
   color: var(--md-sys-color-on-secondary-container);
+}
+
+.chapter-row[aria-current="true"] .chapter-row__text {
+  font-weight: 600;
+}
+
+.chapter-row__cue {
+  flex: none;
+  inline-size: 18px;
+  block-size: 18px;
+  fill: currentColor;
 }
 
 .chapter-row__index {
@@ -333,9 +364,13 @@
 }
 
 .chapter-row__meta {
-  flex: none;
+  flex: 0 1 auto;
+  min-inline-size: 0;
+  overflow: hidden;
   color: var(--md-sys-color-on-surface-variant);
   font: var(--md-sys-typescale-label-small);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .info-grid {
