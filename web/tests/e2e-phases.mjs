@@ -48,7 +48,7 @@ const EXPECTED_HTTP = [
   { status: 401, includes: "/api/v1/auth/me" },
   { status: 401, includes: "/api/v1/auth/login" },
   { status: 410, includes: "/api/v1/setup" },
-  { status: 404, includes: "/api/v1/history" },
+  { status: 404, includes: "/api/v1/history" }, { status: 404, includes: "/api/v1/series/series-hollow" },
 ];
 
 export function isExpectedHttp(status, url) {

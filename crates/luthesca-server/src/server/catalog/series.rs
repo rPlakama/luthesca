@@ -1,0 +1,424 @@
+//! Series browse API: `GET /api/v1/series` (keyset list) and
+//! `GET /api/v1/series/{id}` (series row + the first page of its works).
+//!
+//! Visibility follows the works listing exactly: only series with at least one
+//! work inside one of the account's readable libraries are returned, and every
+//! count/cover/format summary is computed over those visible works only (threat
+//! T5 — a series must never leak a title from an unpermitted library).
+//! Unknown *and* invisible series both answer `404 not_found`, so the endpoint
+//! cannot be used to probe hidden series.
+//!
+//! Both pages reuse the catalog keyset machinery: the internal
+//! [`Sort::SeriesList`] / [`Sort::SeriesWorks`] orderings carry the cursor kind
+//! (`series_list` / `series_works`), so a cursor minted for one page can never
+//! be replayed against another. The detail works page reuses
+//! [`LIST_SELECT`](super::LIST_SELECT) + [`build_summaries`](super::build_summaries),
+//! keeping the work projection, tag batching and progress mapping in one place.
+
+use axum::Router;
+use axum::extract::{Path, Query, State};
+use axum::response::Json;
+use axum::routing::get;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sqlx::AssertSqlSafe;
+use sqlx::sqlite::SqliteRow;
+
+use super::keyset::{
+    Cursor, Sort, apply_binds, decode_cursor, encode_cursor, key_arity, keyset_clause, page_limit,
+};
+use super::{LIST_SELECT, WorkSummary, build_summaries, push_placeholders, readable_library_ids};
+use crate::server::auth::Authenticated;
+use crate::server::services::{decode, decode_opt};
+use crate::server::{ApiError, AppState};
+
+/// The series browse routes (merged into the catalog router).
+pub(super) fn router() -> Router<AppState> {
+    Router::new()
+        .route("/api/v1/series", get(list_series))
+        .route("/api/v1/series/{id}", get(series_detail))
+}
+
+/// Query string shared by the list and detail works page (`keyset` paging).
+#[derive(Debug, Default, Deserialize)]
+struct SeriesQuery {
+    cursor: Option<String>,
+    limit: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+struct SeriesListResponse {
+    items: Vec<SeriesSummary>,
+    next_cursor: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct SeriesSummary {
+    id: String,
+    library_id: String,
+    title: String,
+    author: Option<String>,
+    work_count: i64,
+    cover_work_id: Option<String>,
+    cover_url: Option<String>,
+    media_types: Vec<String>,
+    formats: Vec<String>,
+    updated_at: i64,
+}
+
+#[derive(Debug, Serialize)]
+struct SeriesDetailResponse {
+    series: SeriesDetail,
+    works: Vec<WorkSummary>,
+    next_cursor: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct SeriesDetail {
+    id: String,
+    library_id: String,
+    title: String,
+    author: Option<String>,
+    summary: Option<String>,
+    work_count: i64,
+    cover_work_id: Option<String>,
+    cover_url: Option<String>,
+    media_types: Vec<String>,
+    formats: Vec<String>,
+    updated_at: i64,
+}
+
+/// One decoded series projection row (shared by the list and the detail page).
+struct SeriesRow {
+    id: String,
+    library_id: String,
+    title: String,
+    author: Option<String>,
+    summary: Option<String>,
+    updated_at: i64,
+    work_count: i64,
+    cover_work_id: Option<String>,
+    media_types: Vec<String>,
+    formats: Vec<String>,
+}
+
+impl SeriesRow {
+    /// Serializes the row for the series index (no long summary).
+    fn summary_view(&self) -> SeriesSummary {
+        SeriesSummary {
+            id: self.id.clone(),
+            library_id: self.library_id.clone(),
+            title: self.title.clone(),
+            author: self.author.clone(),
+            work_count: self.work_count,
+            cover_work_id: self.cover_work_id.clone(),
+            cover_url: series_cover_url(self.cover_work_id.as_deref()),
+            media_types: self.media_types.clone(),
+            formats: self.formats.clone(),
+            updated_at: self.updated_at,
+        }
+    }
+
+    /// Serializes the row for the series detail hero.
+    fn detail_view(&self) -> SeriesDetail {
+        SeriesDetail {
+            id: self.id.clone(),
+            library_id: self.library_id.clone(),
+            title: self.title.clone(),
+            author: self.author.clone(),
+            summary: self.summary.clone(),
+            work_count: self.work_count,
+            cover_work_id: self.cover_work_id.clone(),
+            cover_url: series_cover_url(self.cover_work_id.as_deref()),
+            media_types: self.media_types.clone(),
+            formats: self.formats.clone(),
+            updated_at: self.updated_at,
+        }
+    }
+}
+
+/// `GET /api/v1/series`: keyset-paginated series index ordered by sort title.
+async fn list_series(
+    State(state): State<AppState>,
+    Authenticated(session): Authenticated,
+    Query(query): Query<SeriesQuery>,
+) -> Result<Json<SeriesListResponse>, ApiError> {
+    let account = &session.account;
+    let limit = page_limit(query.limit);
+    let cursor = decode_page_cursor(query.cursor.as_deref(), Sort::SeriesList)?;
+    let allowed = readable_library_ids(&state, account).await?;
+    if allowed.is_empty() {
+        return Ok(Json(SeriesListResponse {
+            items: Vec::new(),
+            next_cursor: None,
+        }));
+    }
+
+    let mut sql = series_select(allowed.len());
+    sql.push_str(
+        " WHERE EXISTS (SELECT 1 FROM works v WHERE v.series_id = s.id AND v.library_id IN (",
+    );
+    push_placeholders(&mut sql, allowed.len());
+    sql.push_str("))");
+    let (keyset_sql, keyset_binds) = keyset_clause(Sort::SeriesList, cursor.as_ref());
+    sql.push_str(&keyset_sql);
+    sql.push(' ');
+    sql.push_str(Sort::SeriesList.order_by());
+    sql.push_str(" LIMIT ?");
+
+    let statement = sqlx::query(AssertSqlSafe(sql));
+    // Five `IN (...)` placeholder sets in the projection + the visibility EXISTS.
+    let statement = bind_library_sets(statement, &allowed, 5);
+    let statement = apply_binds(statement, keyset_binds);
+    let rows = statement
+        .bind(limit + 1)
+        .fetch_all(&state.databases.library_read)
+        .await
+        .map_err(|error| ApiError::database("list series", error))?;
+
+    let mut page = rows;
+    let has_more = page.len() as i64 > limit;
+    if has_more {
+        page.truncate(limit as usize);
+    }
+    let next_cursor = if has_more {
+        page.last().map(series_cursor).transpose()?
+    } else {
+        None
+    };
+    let mut items = Vec::with_capacity(page.len());
+    for row in &page {
+        items.push(parse_series_row(row)?.summary_view());
+    }
+    Ok(Json(SeriesListResponse { items, next_cursor }))
+}
+
+/// `GET /api/v1/series/{id}`: series hero + the first page of its works,
+/// ordered by `series_order` (NULLs last) and then title.
+async fn series_detail(
+    State(state): State<AppState>,
+    Authenticated(session): Authenticated,
+    Path(series_id): Path<String>,
+    Query(query): Query<SeriesQuery>,
+) -> Result<Json<SeriesDetailResponse>, ApiError> {
+    let account = &session.account;
+    let limit = page_limit(query.limit);
+    let cursor = decode_page_cursor(query.cursor.as_deref(), Sort::SeriesWorks)?;
+    let allowed = readable_library_ids(&state, account).await?;
+    if allowed.is_empty() {
+        return Err(ApiError::NotFound);
+    }
+
+    // Series row + visible-only stats (NULL author/summary/cover are fine).
+    let mut sql = series_select(allowed.len());
+    sql.push_str(" WHERE s.id = ?");
+    let statement = sqlx::query(AssertSqlSafe(sql));
+    let statement = bind_library_sets(statement, &allowed, 4);
+    let row = statement
+        .bind(&series_id)
+        .fetch_optional(&state.databases.library_read)
+        .await
+        .map_err(|error| ApiError::database("load series", error))?
+        .ok_or(ApiError::NotFound)?;
+    let series = parse_series_row(&row)?;
+    // A series whose every work sits in unpermitted libraries is invisible.
+    if series.work_count == 0 {
+        return Err(ApiError::NotFound);
+    }
+
+    // First (and subsequent) page of works, scoped to the readable libraries.
+    let mut works_sql = String::from(LIST_SELECT);
+    works_sql.push_str(" WHERE w.series_id = ? AND w.library_id IN (");
+    push_placeholders(&mut works_sql, allowed.len());
+    works_sql.push(')');
+    let (keyset_sql, keyset_binds) = keyset_clause(Sort::SeriesWorks, cursor.as_ref());
+    works_sql.push_str(&keyset_sql);
+    works_sql.push(' ');
+    works_sql.push_str(Sort::SeriesWorks.order_by());
+    works_sql.push_str(" LIMIT ?");
+
+    let statement = sqlx::query(AssertSqlSafe(works_sql)).bind(&account.id);
+    let statement = statement.bind(&series_id);
+    let statement = bind_library_sets(statement, &allowed, 1);
+    let statement = apply_binds(statement, keyset_binds);
+    let rows = statement
+        .bind(limit + 1)
+        .fetch_all(&state.databases.library_read)
+        .await
+        .map_err(|error| ApiError::database("list series works", error))?;
+
+    let mut page = rows;
+    let has_more = page.len() as i64 > limit;
+    if has_more {
+        page.truncate(limit as usize);
+    }
+    let next_cursor = if has_more {
+        page.last().map(series_works_cursor).transpose()?
+    } else {
+        None
+    };
+    let works = build_summaries(&state, page).await?;
+    Ok(Json(SeriesDetailResponse {
+        series: series.detail_view(),
+        works,
+        next_cursor,
+    }))
+}
+
+/// One SELECT projection for a series row, with `allowed` readable libraries.
+///
+/// The four `IN (...)` sets are bound left-to-right; callers re-bind the same
+/// library id list for each set (see [`bind_library_sets`]).
+fn series_select(allowed_count: usize) -> String {
+    let mut in_list = String::new();
+    push_placeholders(&mut in_list, allowed_count);
+    format!(
+        "SELECT s.id, s.library_id, s.title, s.sort_title, s.author, s.summary, s.updated_at, \
+         (SELECT COUNT(*) FROM works w WHERE w.series_id = s.id AND w.library_id IN ({in_list})) \
+           AS work_count, \
+         (SELECT w.id FROM works w WHERE w.series_id = s.id AND w.library_id IN ({in_list}) \
+            AND w.cover_id IS NOT NULL \
+            ORDER BY COALESCE(w.series_order, 1e18) ASC, w.sort_title ASC, w.id ASC LIMIT 1) \
+           AS cover_work_id, \
+         (SELECT GROUP_CONCAT(DISTINCT w.media_type) FROM works w \
+            WHERE w.series_id = s.id AND w.library_id IN ({in_list})) AS media_types, \
+         (SELECT GROUP_CONCAT(DISTINCT w.format) FROM works w \
+            WHERE w.series_id = s.id AND w.library_id IN ({in_list})) AS formats \
+         FROM series s"
+    )
+}
+
+/// Decodes a keyset cursor for one of the internal series orderings.
+fn decode_page_cursor(raw: Option<&str>, sort: Sort) -> Result<Option<Cursor>, ApiError> {
+    match raw.filter(|raw| !raw.is_empty()) {
+        Some(raw) => Ok(Some(decode_cursor(raw, sort, key_arity(sort))?)),
+        None => Ok(None),
+    }
+}
+
+/// Binds the readable-library list `times` times (one per `IN (...)` set).
+fn bind_library_sets<'q>(
+    mut statement: sqlx::query::Query<'q, sqlx::Sqlite, sqlx::sqlite::SqliteArguments>,
+    allowed: &'q [String],
+    times: usize,
+) -> sqlx::query::Query<'q, sqlx::Sqlite, sqlx::sqlite::SqliteArguments> {
+    for _ in 0..times {
+        for library_id in allowed {
+            statement = statement.bind(library_id.as_str());
+        }
+    }
+    statement
+}
+
+/// Decodes one projection row into [`SeriesRow`].
+fn parse_series_row(row: &SqliteRow) -> Result<SeriesRow, ApiError> {
+    Ok(SeriesRow {
+        id: decode(row, "id")?,
+        library_id: decode(row, "library_id")?,
+        title: decode(row, "title")?,
+        author: decode_opt(row, "author")?,
+        summary: decode_opt(row, "summary")?,
+        updated_at: decode(row, "updated_at")?,
+        work_count: decode(row, "work_count")?,
+        cover_work_id: decode_opt(row, "cover_work_id")?,
+        media_types: split_summary_list(decode_opt::<String>(row, "media_types")?),
+        formats: split_summary_list(decode_opt::<String>(row, "formats")?),
+    })
+}
+
+/// Next-page cursor for the series index (`series.sort_title`, id).
+fn series_cursor(row: &SqliteRow) -> Result<String, ApiError> {
+    let id: String = decode(row, "id")?;
+    let sort_title: String = decode(row, "sort_title")?;
+    Ok(encode_cursor(&Cursor::new(
+        Sort::SeriesList,
+        vec![Value::String(sort_title)],
+        id,
+    )))
+}
+
+/// Next-page cursor for a series' works page
+/// (`series_order` COALESCEd to the NULLs-last sentinel, `sort_title`, id).
+fn series_works_cursor(row: &SqliteRow) -> Result<String, ApiError> {
+    let id: String = decode(row, "id")?;
+    let sort_title: String = decode(row, "sort_title")?;
+    let position = decode_opt::<f64>(row, "series_order")?.unwrap_or(1e18);
+    Ok(encode_cursor(&Cursor::new(
+        Sort::SeriesWorks,
+        vec![Value::from(position), Value::String(sort_title)],
+        id,
+    )))
+}
+
+/// `GROUP_CONCAT(DISTINCT …)` → a sorted, de-duplicated `Vec<String>`.
+fn split_summary_list(raw: Option<String>) -> Vec<String> {
+    let Some(raw) = raw else {
+        return Vec::new();
+    };
+    let mut values: Vec<String> = raw
+        .split(',')
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .collect();
+    values.sort();
+    values.dedup();
+    values
+}
+
+/// Series cover URL: the first visible work (by series order) with a cover.
+fn series_cover_url(cover_work_id: Option<&str>) -> Option<String> {
+    cover_work_id.map(|work_id| format!("/api/v1/works/{work_id}/cover?size=thumb"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn summary_lists_are_split_sorted_and_deduped() {
+        assert_eq!(
+            split_summary_list(Some("novel,manga,novel".to_owned())),
+            vec!["manga".to_owned(), "novel".to_owned()]
+        );
+        assert_eq!(
+            split_summary_list(Some("cbz, cbr,".to_owned())),
+            vec!["cbr".to_owned(), "cbz".to_owned()]
+        );
+        assert!(split_summary_list(None).is_empty());
+        assert!(split_summary_list(Some(String::new())).is_empty());
+    }
+
+    #[test]
+    fn cover_urls_require_a_cover_work() {
+        assert_eq!(series_cover_url(None), None);
+        assert_eq!(
+            series_cover_url(Some("w1")),
+            Some("/api/v1/works/w1/cover?size=thumb".to_owned())
+        );
+    }
+
+    #[test]
+    fn projection_repeats_the_library_set_once_per_subquery() {
+        let sql = series_select(3);
+        assert_eq!(sql.matches("w.library_id IN (?,?,?)").count(), 4);
+        assert!(sql.contains("AS cover_work_id"));
+        assert!(sql.contains("AS media_types"));
+        assert!(sql.contains("AS formats"));
+    }
+
+    #[test]
+    fn invalid_cursors_are_rejected_for_each_page_kind() {
+        assert!(decode_page_cursor(Some("not-a-cursor"), Sort::SeriesList).is_err());
+        assert!(decode_page_cursor(Some(""), Sort::SeriesList).is_ok());
+        let list_cursor = encode_cursor(&Cursor::new(
+            Sort::SeriesList,
+            vec![Value::String("a".into())],
+            "s1",
+        ));
+        assert!(
+            decode_page_cursor(Some(&list_cursor), Sort::SeriesWorks).is_err(),
+            "a series-index cursor cannot page a works list"
+        );
+    }
+}

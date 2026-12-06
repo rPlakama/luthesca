@@ -61,6 +61,17 @@ export function makeWorks() {
     // F3: every 10th fixture work belongs to one shared series, with a mix of
     // integer (w0001 → #2) and half (w0011 → #2.5) f64 orders.
     const seriesIndex = index % 10 === 0 ? index / 10 : -1;
+    // W2 series browser: extra series with a known library split — "Tide"
+    // (lib-manga) is manga-only, "Hollow" (lib-novels) novel-only, so
+    // per-account series visibility is deterministic.
+    const tideIndex = [3, 6, 9, 12, 15].indexOf(index);
+    const hollowIndex = [8, 14, 26, 32].indexOf(index);
+    const extraSeries = tideIndex >= 0
+      ? { id: "series-tide", title: "Tide of Small Gods", order: tideIndex + 1 }
+      : hollowIndex >= 0 ? { id: "series-hollow", title: "The Hollow Fleet", order: hollowIndex + 1 } : null;
+    const seriesId = seriesIndex >= 0 ? "series-lantern" : extraSeries?.id ?? null;
+    const seriesTitle = seriesIndex >= 0 ? "The Lantern Sea Cycle" : extraSeries?.title ?? null;
+    const seriesOrder = seriesIndex >= 0 ? 2 + seriesIndex * 0.5 : extraSeries?.order ?? null;
     const chapters = Array.from({ length: chapterCount }, (_, chapterIndex) => ({
       idx: chapterIndex + 1,
       title: isManga ? `Volume ${chapterIndex + 1}` : `Chapter ${chapterIndex + 1}: ${["Dawn", "Rain", "The Letter", "Crossing", "Harbor Lights"][(index + chapterIndex) % 5]}`,
@@ -71,9 +82,9 @@ export function makeWorks() {
     works.push({
       id: `w${String(index + 1).padStart(4, "0")}`,
       library_id: libraryIndex === 0 ? "lib-manga" : "lib-novels",
-      series_id: seriesIndex >= 0 ? "series-lantern" : null,
-      series_title: seriesIndex >= 0 ? "The Lantern Sea Cycle" : null,
-      series_order: seriesIndex >= 0 ? 2 + seriesIndex * 0.5 : null,
+      series_id: seriesId,
+      series_title: seriesTitle,
+      series_order: seriesOrder,
       media_type: isManga ? "manga" : index % 2 === 0 ? "novel" : "book",
       format: isManga ? FORMATS_PAGES[index % FORMATS_PAGES.length] : FORMATS_TEXT[index % FORMATS_TEXT.length],
       render_pipeline: isManga ? "pages" : "text",
@@ -105,6 +116,10 @@ export function makeWorks() {
   }
   // F2 corpus: a chapter body containing literal "/pages/" and "/cover" tokens.
   works[4].chapters[0].f2_policy_trap = true;
+  // W2 chapter-count semantics: w0100 keeps 4 materialized chapter rows but a
+  // raw source spine count of 7 (image-only front/back matter), so the work
+  // detail must show one consistent row-based count plus the explicit hint.
+  works[99].chapter_count = works[99].chapters.length + 3;
   return works;
 }
 

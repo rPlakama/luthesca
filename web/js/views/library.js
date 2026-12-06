@@ -31,7 +31,7 @@ import { defaultGridConfig } from "./wasm-client.js";
 const PAGE_SIZE = 60;
 const SORT_KEYS = ["updated", "title", "added", "series"];
 
-/** `/library?sort=series` (linked from the work-detail Series row) wins over the default. */
+/** `/library?sort=series` (the library's own Series sort option) wins over the default. */
 function initialSort(ctx) {
   const raw = typeof ctx.query?.sort === "string" ? ctx.query.sort.trim() : "";
   return SORT_KEYS.includes(raw) ? raw : "updated";
@@ -251,7 +251,15 @@ export async function renderLibrary(ctx) {
   }
   const sortSplit = buildSortSplit(state.sort);
   const spacer = h("div", { class: "library-toolbar__spacer" });
-  toolbar.append(chips, spacer, sortSplit.element);
+  // W2: discoverability for the new series browser. A text-button link sits
+  // beside the sort split button; it is a real 48dp target and never wraps the
+  // toolbar on compact widths (the toolbar already wraps its groups).
+  const seriesLink = h("a", {
+    class: "button button--text library-toolbar__series",
+    attrs: { href: "/series", "aria-label": "Browse all series" },
+  });
+  seriesLink.append(svg("toc"), h("span", { text: "Series" }));
+  toolbar.append(chips, spacer, seriesLink, sortSplit.element);
   page.append(toolbar, sortSplit.menu);
   initMenus(page);
   initSplitButtons(page);

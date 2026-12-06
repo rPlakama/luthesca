@@ -262,152 +262,28 @@ export async function requestRaw(path, options = {}) {
   }
 }
 
-export function pickList(payload, keys = []) {
-  if (Array.isArray(payload)) return payload;
-  if (!payload || typeof payload !== "object") return [];
-  for (const key of keys) if (Array.isArray(payload[key])) return payload[key];
-  if (payload.data !== undefined) return pickList(payload.data, keys);
-  return [];
-}
+import {
+  normalizeAccount,
+  normalizeChapter,
+  normalizeLibrary,
+  normalizeProgress,
+  normalizeSearchResults,
+  normalizeSeries,
+  normalizeWork,
+  pickList,
+} from "./api_normalize.js";
 
-function parseJsonString(value, fallback) {
-  if (typeof value !== "string") return fallback;
-  try { return JSON.parse(value); } catch { return fallback; }
-}
-
-export function normalizeAccount(raw) {
-  if (!raw || typeof raw !== "object") return null;
-  const id = raw.id ?? raw.account_id ?? raw.accountId;
-  if (id === undefined || id === null || id === "") return null;
-  const prefs = raw.prefs ?? parseJsonString(raw.prefs_json, {}) ?? {};
-  return {
-    id: String(id),
-    username: String(raw.username ?? raw.name ?? ""),
-    displayName: String(raw.display_name ?? raw.displayName ?? raw.username ?? ""),
-    role: String(raw.role ?? "user"),
-    active: raw.is_active === undefined ? true : Boolean(raw.is_active),
-    prefs: prefs && typeof prefs === "object" ? prefs : {},
-    createdAt: raw.created_at ?? null,
-    libraries: Array.isArray(raw.libraries) ? raw.libraries.map(normalizeLibrary) : [],
-  };
-}
-
-export function normalizeLibrary(raw) {
-  if (!raw || typeof raw !== "object") return null;
-  return {
-    id: String(raw.id ?? raw.library_id ?? ""),
-    name: String(raw.name ?? raw.title ?? "Library"),
-    mediaType: String(raw.media_type ?? raw.mediaType ?? ""),
-    enabled: raw.enabled === undefined ? true : Boolean(raw.enabled),
-    paths: Array.isArray(raw.paths) ? raw.paths : parseJsonString(raw.paths_json, []),
-    lastScanAt: raw.last_scan_at ?? null,
-    lastScanMs: raw.last_scan_ms ?? null,
-  };
-}
-
-export function normalizeProgress(raw) {
-  if (!raw || typeof raw !== "object") return null;
-  return {
-    chapterIdx: Number(raw.chapter_idx ?? raw.chapterIdx ?? 1) || 1,
-    pageIdx: Number(raw.page_idx ?? raw.pageIdx ?? 0) || 0,
-    blockIdx: Number(raw.block_idx ?? raw.blockIdx ?? 0) || 0,
-    charOffset: Number(raw.char_offset ?? raw.charOffset ?? 0) || 0,
-    pct: Number(raw.pct ?? 0) || 0,
-    completed: Boolean(raw.completed),
-    updatedAt: raw.updated_at ?? raw.updatedAt ?? null,
-  };
-}
-
-export function normalizeWork(raw) {
-  if (!raw || typeof raw !== "object") return null;
-  const id = raw.id ?? raw.work_id;
-  if (id === undefined || id === null) return null;
-  const chapters = Array.isArray(raw.chapters) ? raw.chapters.map(normalizeChapter) : [];
-  const palette = normalizePalette(raw.palette ?? raw.cover_palette ?? null);
-  const seedValue = raw.cover_seed ?? raw.coverSeed ?? raw.seed ?? palette?.seed ?? null;
-  return {
-    id: String(id),
-    libraryId: raw.library_id ?? null,
-    seriesId: raw.series_id ?? null,
-    seriesTitle: raw.series_title ?? null,
-    seriesOrder: raw.series_order ?? null,
-    mediaType: String(raw.media_type ?? raw.mediaType ?? "book"),
-    format: String(raw.format ?? ""),
-    renderPipeline: String(raw.render_pipeline ?? raw.renderPipeline ?? "text"),
-    title: String(raw.title ?? "Untitled"),
-    author: raw.author ?? null,
-    summary: raw.summary ?? null,
-    language: raw.language ?? null,
-    coverUrl: raw.cover_url ?? raw.coverUrl ?? raw.cover?.thumb_url ?? raw.cover?.full_url ?? null,
-    coverSeed: normalizeSeed(seedValue),
-    colorfulness: Number(raw.colorfulness ?? raw.cover_colorfulness ?? palette?.colorfulness ?? 0) || 0,
-    palette,
-    pageCount: Number(raw.page_count ?? raw.pageCount ?? 0) || 0,
-    chapterCount: Number(raw.chapter_count ?? raw.chapterCount ?? chapters.length ?? 0) || 0,
-    tags: Array.isArray(raw.tags) ? raw.tags.map((tag) => (typeof tag === "string" ? tag : String(tag?.name ?? ""))).filter(Boolean) : [],
-    addedAt: raw.added_at ?? raw.addedAt ?? null,
-    updatedAt: raw.updated_at ?? raw.updatedAt ?? null,
-    progress: normalizeProgress(raw.progress),
-    chapters,
-  };
-}
-
-export function normalizeChapter(raw) {
-  if (!raw || typeof raw !== "object") return null;
-  return {
-    idx: Number(raw.idx ?? raw.chapter_idx ?? raw.chapterIdx ?? 0) || 0,
-    title: String(raw.title ?? `Chapter ${raw.idx ?? ""}`),
-    href: raw.href ?? null,
-    pageCount: Number(raw.page_count ?? raw.pageCount ?? 0) || 0,
-    wordCount: Number(raw.word_count ?? raw.wordCount ?? 0) || 0,
-  };
-}
-
-function normalizePalette(raw) {
-  if (!raw || typeof raw !== "object") return null;
-  const dark = raw.dark ?? raw.dark_json ?? null;
-  const light = raw.light ?? raw.light_json ?? null;
-  const parse = (value) => (typeof value === "string" ? parseJsonString(value, null) : value);
-  const darkMap = parse(dark);
-  const lightMap = parse(light);
-  if (!darkMap && !lightMap) return null;
-  return {
-    dark: darkMap,
-    light: lightMap,
-    seed: raw.seed ?? null,
-    colorfulness: Number(raw.colorfulness ?? 0) || 0,
-    generator: raw.generator ?? null,
-  };
-}
-
-/** Server palette seeds are ARGB u32/i32 numbers; accept hex strings too. */
-function normalizeSeed(value) {
-  if (typeof value === "string") return /^#[0-9a-f]{6}$/i.test(value) ? value : null;
-  const numeric = Number(value);
-  if (Number.isFinite(numeric) && numeric !== 0) {
-    const rgb = (numeric >>> 0) & 0xffffff;
-    return `#${rgb.toString(16).padStart(6, "0")}`;
-  }
-  return null;
-}
-
-export function normalizeSearchResults(payload) {
-  if (!payload || typeof payload !== "object") {
-    const list = Array.isArray(payload) ? payload : [];
-    return { results: list.map(normalizeWork).filter(Boolean), total: list.length, engine: null, tookMs: null };
-  }
-  const list = pickList(payload, ["results", "works", "items", "hits"]);
-  const engine = payload.engine
-    ?? payload.backend
-    ?? (payload.nucleo_used ? "nucleo" : null)
-    ?? (payload.fts_used ? "fts5" : null);
-  return {
-    results: list.map(normalizeWork).filter(Boolean),
-    total: Number(payload.total ?? payload.count ?? list.length) || 0,
-    engine,
-    tookMs: payload.took_ms ?? payload.tookMs ?? null,
-  };
-}
+// Re-exported for the views that imported them from `api.js` before the split.
+export {
+  normalizeAccount,
+  normalizeChapter,
+  normalizeLibrary,
+  normalizeProgress,
+  normalizeSearchResults,
+  normalizeSeries,
+  normalizeWork,
+  pickList,
+};
 
 export const auth = {
   /** GET /api/v1/setup — `{ needs_setup, registration_enabled }` or 404/410 when locked. */
@@ -483,6 +359,45 @@ export const libraries = {
   async list(options = {}) {
     const data = await requestData("/libraries", options);
     return pickList(data, ["libraries", "roots", "items"]).map(normalizeLibrary).filter(Boolean);
+  },
+};
+
+export const series = {
+  /**
+   * GET /api/v1/series — keyset-paginated series index ordered by sort title.
+   * Items carry visible-only `work_count`, `cover_work_id`/`cover_url` and the
+   * distinct `media_types`/`formats` of the account's readable works.
+   */
+  async list(params = {}, options = {}) {
+    const { cursor, limit = 60, signal } = params;
+    const data = await requestData("/series", {
+      ...options,
+      signal: signal ?? options.signal,
+      query: { cursor, limit },
+    });
+    return {
+      series: pickList(data, ["series", "items"]).map(normalizeSeries).filter(Boolean),
+      nextCursor: data?.next_cursor ?? data?.nextCursor ?? null,
+    };
+  },
+
+  /**
+   * GET /api/v1/series/{id} — series hero plus the first page of its works,
+   * ordered by `series_order` (NULLs last) then title. Unknown/invisible
+   * series is a typed 404 (`ApiError.status === 404`).
+   */
+  async get(seriesId, params = {}, options = {}) {
+    const { cursor, limit = 60, signal } = params;
+    const data = await requestData(`/series/${encodeURIComponent(String(seriesId))}`, {
+      ...options,
+      signal: signal ?? options.signal,
+      query: { cursor, limit },
+    });
+    return {
+      series: normalizeSeries(data?.series ?? data),
+      works: pickList(data, ["works", "items"]).map(normalizeWork).filter(Boolean),
+      nextCursor: data?.next_cursor ?? data?.nextCursor ?? null,
+    };
   },
 };
 
@@ -779,6 +694,7 @@ export const api = {
   getCsrfToken,
   auth,
   libraries,
+  series,
   works,
   progress,
   bookmarks,

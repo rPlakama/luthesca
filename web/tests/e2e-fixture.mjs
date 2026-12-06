@@ -36,6 +36,7 @@ import {
   issueSession,
   FIXTURE_PASSWORD_MIN_CHARS,
 } from "./e2e-fixture-support.mjs";
+import { handleSeriesRoutes } from "./e2e-fixture-series.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 /** Must match `luthesca-server`'s SESSION_COOKIE constant. */
@@ -376,6 +377,11 @@ async function handleApi({ request, response, pathname, requestUrl, state, finis
     account.updated_at = Date.now();
     json(response, 200, { prefs: account.prefs });
     finish(200);
+    return true;
+  }
+
+  // --- Series ------------------------------------------------------------
+  if (handleSeriesRoutes({ request, response, pathOnly, requestUrl, state, account, finish })) {
     return true;
   }
 

@@ -6,7 +6,7 @@
  * `runShellPhases`, whose last probe leaves the page anonymous on /login. The
  * phase signs in as the fixture admin, then asserts:
  *   - the work-detail "Series" row (`series_title` + well-formatted `#order`,
- *     linked to `/library?sort=series`, non-colour cues, 48 dp target, M3
+ *     linked to the canonical `/series/{id}` page, non-colour cues, 48 dp target, M3
  *     2px primary focus ring);
  *   - the compact series label on library cards (and the untouched
  *     author · format meta line on standalone works);
@@ -101,8 +101,8 @@ export async function runSeriesMetadataPhase(page, check) {
     JSON.stringify({ label: detail.label, text: detail.text }),
   );
   check(
-    "Series row is an accessible /library?sort=series link with a 48dp target and non-colour cue",
-    detail.href === "/library?sort=series" && /series/i.test(detail.aria)
+    "Series row is an accessible /series/{id} link with a 48dp target and non-colour cue",
+    detail.href === "/series/series-lantern" && /series page/i.test(detail.aria)
       && detail.underline && detail.height >= 48,
     JSON.stringify({ href: detail.href, aria: detail.aria, underline: detail.underline, height: detail.height }),
   );
@@ -156,18 +156,19 @@ export async function runSeriesMetadataPhase(page, check) {
   await page.click("#theme-toggle");
   await page.waitFor(`document.documentElement.dataset.theme === "dark"`, 6000, "dark theme restored");
 
-  // The link is the navigation affordance: /library must honour sort=series.
+  // The chip is the navigation affordance to the canonical series page.
   await page.click(".info-grid .series-link");
-  await page.waitFor(`location.pathname === "/library" && location.search === "?sort=series"`, 15000, "series link navigation");
-  await page.waitFor("window.__luthesca.state.debug.library?.sort === 'series'", 20000, "library series sort");
+  await page.waitFor(`location.pathname === "/series/series-lantern"`, 15000, "series link navigation");
+  await page.waitFor("Boolean(document.querySelector('.series-hero__title'))", 15000, "series detail hero");
   await sleep(260);
-  const sorted = await page.evaluate(`(() => ({
-    sort: window.__luthesca.state.debug.library?.sort ?? "",
-    label: document.querySelector(".library-toolbar .split-button__label")?.textContent?.trim() ?? "",
-    search: location.search,
+  const seriesPage = await page.evaluate(`(() => ({
+    path: location.pathname,
+    title: document.querySelector(".series-hero__title")?.textContent?.trim() ?? "",
+    works: document.querySelectorAll(".series-work").length,
   }))()`);
-  check("Series link opens /library?sort=series and the grid applies the series sort",
-    sorted.sort === "series" && /series/i.test(sorted.label) && sorted.search === "?sort=series", JSON.stringify(sorted));
+  check("Series chip opens the canonical series detail page",
+    seriesPage.path === "/series/series-lantern" && seriesPage.title === "The Lantern Sea Cycle"
+      && seriesPage.works === 24, JSON.stringify(seriesPage));
 
   /* --- Library cards: compact series label ---------------------------- */
   await navigate(page, "/library");

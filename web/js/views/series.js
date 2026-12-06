@@ -178,9 +178,10 @@ function buildHero(work, ctx) {
   if (work.author) subtitleBits.push(work.author);
   subtitleBits.push(mediaTypeLabel(work.mediaType));
   heading.append(h("p", { class: "page-subtitle", text: subtitleBits.join(" · ") }));
+  const chapterInfo = chapterSummary(work);
   const tags = h("div", { class: "tag-row" });
   tags.append(badge(formatLabel(work.format)));
-  tags.append(badge(`${work.chapterCount || work.chapters.length} chapters`));
+  tags.append(badge(`${chapterInfo.rows} ${chapterInfo.rows === 1 ? "chapter" : "chapters"}`));
   if (work.pageCount) tags.append(badge(`${work.pageCount} pages`));
   if (work.language) tags.append(badge(work.language));
   for (const tag of work.tags.slice(0, 4)) tags.append(badge(tag));
@@ -226,7 +227,13 @@ function buildHero(work, ctx) {
   addInfo("Pipeline", work.renderPipeline === "pages" ? "Fixed pages" : "Reflowable text");
   addInfo("Added", formatTime(work.addedAt, { relative: false }));
   addInfo("Updated", formatTime(work.updatedAt, { relative: false }));
-  addInfo("Chapters", String(work.chapters.length || work.chapterCount || "—"));
+  // F3 follow-up: the header chip and this row must agree. Both report the
+  // materialized chapter rows (the list the reader can actually open); the raw
+  // source spine count only appears when it differs, as an explicit hint.
+  addInfo("Chapters", String(chapterInfo.rows || "—"));
+  if (chapterInfo.delta) {
+    addInfo("Source index", `${chapterInfo.raw} items (includes front/back matter)`);
+  }
   if (progress) {
     addInfo("Progress", `${Math.round(pct(progress))}%`);
     if (progress.updatedAt) addInfo("Last read", formatTime(progress.updatedAt));
@@ -240,27 +247,46 @@ function buildHero(work, ctx) {
 }
 
 /**
- * F3 — "Series" metadata row: `series_title` + a nicely formatted `#order`,
- * linked to the existing server-supported series sort. The visible "Series"
+ * F3/W2 — "Series" metadata row: `series_title` + a nicely formatted `#order`,
+ * linked to the canonical series page (`/series/{id}`). The visible "Series"
  * label, the `#` marker and the underlined link are all non-colour cues.
+ *
+ * Defensive fallback: older rows without `series_id` render the same chip as
+ * plain, non-interactive text instead of inventing a link target.
  */
 function buildSeriesRow(work) {
   const title = String(work.seriesTitle ?? "").trim();
   if (!title) return null;
   const order = formatSeriesOrder(work.seriesOrder);
-  const link = h("a", {
-    class: "series-link",
-    attrs: {
-      href: "/library?sort=series",
-      "aria-label": `Browse series: ${title}${order ? ` (#${order})` : ""} — all works sorted by series`,
-    },
-  });
-  link.append(svg("toc", "md-icon series-link__icon"));
-  link.append(h("span", { class: "series-link__title", text: title }));
+  const seriesId = String(work.seriesId ?? "").trim();
+  const chip = seriesId
+    ? h("a", {
+      class: "series-link",
+      attrs: {
+        href: `/series/${encodeURIComponent(seriesId)}`,
+        "aria-label": `Open series page: ${title}${order ? ` (${order} in the series)` : ""}`,
+      },
+    })
+    : h("span", { class: "series-link series-link--static" });
+  chip.append(svg("toc", "md-icon series-link__icon"));
+  chip.append(h("span", { class: "series-link__title", text: title }));
   if (order) {
-    link.append(h("span", { class: "series-link__order", attrs: { "aria-hidden": "true" }, text: `#${order}` }));
+    chip.append(h("span", { class: "series-link__order", attrs: { "aria-hidden": "true" }, text: `#${order}` }));
   }
-  return h("div", { class: "info-grid__row--wide" }, h("dt", { text: "Series" }), h("dd", {}, link));
+  return h("div", { class: "info-grid__row--wide" }, h("dt", { text: "Series" }), h("dd", {}, chip));
+}
+
+/**
+ * Chapter count semantics (verification-report follow-up): `chapter_count` is
+ * the raw source spine count and may exceed the materialized `chapters` rows
+ * (image-only front/back matter). Every user-facing count reports the readable
+ * rows; the raw count is surfaced only through `delta` as an explicit hint.
+ */
+function chapterSummary(work) {
+  const rows = Array.isArray(work.chapters) ? work.chapters.length : 0;
+  const raw = Number(work.chapterCount) || 0;
+  const total = rows || raw;
+  return { rows: total, raw, delta: raw > rows && rows > 0 && raw !== total };
 }
 
 /** 2 → "2", 13.5 → "13.5"; f64 noise and the 1e18 sort sentinel are dropped. */
@@ -321,9 +347,15 @@ function buildSeriesActionsMenu(work, ctx, startChapter) {
 function buildChapterPane(work, ctx) {
   const pane = h("div", { class: "stack" });
   const header = h("div", { class: "section__header" });
+  const chapterInfo = chapterSummary(work);
   header.append(
     h("h2", { class: "section__title", text: "Chapters" }),
-    h("p", { class: "section__subtitle", text: `${work.chapters.length || work.chapterCount} total` }),
+    h("p", {
+      class: "section__subtitle",
+      text: chapterInfo.delta
+        ? `${chapterInfo.rows} listed · source index ${chapterInfo.raw}`
+        : `${chapterInfo.rows} total`,
+    }),
   );
   pane.append(header);
   if (!work.chapters || work.chapters.length === 0) {

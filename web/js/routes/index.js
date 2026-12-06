@@ -7,8 +7,9 @@
  *
  *   /                    Home dashboard (continue reading + recent)
  *   /library             virtualized catalog grid
- *   /series/:id          series/work detail (stacked ↔ 2-pane split)
- *   /works/:id           alias of the work detail route
+ *   /series              series index (series cards, keyset paged)
+ *   /series/:id          series detail: hero + ordering works page
+ *   /works/:id           work detail (stacked ↔ 2-pane split + chapters)
  *   /reader/:id          reader chrome (?chapter=N)
  *   /collections         collections index
  *   /collections/:id     collection detail
@@ -43,10 +44,16 @@ export const ROUTES = [
     view: lazy(() => import("../views/library.js"), "renderLibrary"),
   },
   {
+    name: "series-index",
+    path: "/series",
+    title: "Series",
+    view: lazy(() => import("../views/series_index.js"), "renderSeriesIndex"),
+  },
+  {
     name: "series",
     path: "/series/:id",
-    title: "Title",
-    view: lazy(() => import("../views/series.js"), "renderSeries"),
+    title: "Series",
+    view: lazy(() => import("../views/series_detail.js"), "renderSeriesDetail"),
   },
   {
     name: "work",

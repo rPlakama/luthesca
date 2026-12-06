@@ -31,6 +31,13 @@ pub(crate) enum Sort {
     Updated,
     /// series title, series order, then id.
     Series,
+    /// Series index order (`series.sort_title`, `series.id`); internal only —
+    /// [`Sort::parse`] never returns it (the public `?sort=` surface is fixed
+    /// to the four works orderings).
+    SeriesList,
+    /// Works inside one series: `series_order` (NULLs last), then
+    /// `sort_title`, then id. Internal only, used by the series detail page.
+    SeriesWorks,
 }
 
 impl Sort {
@@ -55,6 +62,8 @@ impl Sort {
             Self::Added => "added",
             Self::Updated => "updated",
             Self::Series => "series",
+            Self::SeriesList => "series_list",
+            Self::SeriesWorks => "series_works",
         }
     }
 
@@ -67,6 +76,10 @@ impl Sort {
             Self::Series => {
                 "ORDER BY COALESCE(s.title, '') ASC, \
                  COALESCE(w.series_order, 1e18) ASC, w.id ASC"
+            }
+            Self::SeriesList => "ORDER BY s.sort_title ASC, s.id ASC",
+            Self::SeriesWorks => {
+                "ORDER BY COALESCE(w.series_order, 1e18) ASC, w.sort_title ASC, w.id ASC"
             }
         }
     }
@@ -167,7 +180,8 @@ pub(crate) fn decode_cursor(
 pub(crate) fn key_arity(sort: Sort) -> usize {
     match sort {
         Sort::Title | Sort::Added | Sort::Updated => 1,
-        Sort::Series => 2,
+        Sort::Series | Sort::SeriesWorks => 2,
+        Sort::SeriesList => 1,
     }
 }
 
@@ -237,6 +251,45 @@ pub(crate) fn keyset_clause(sort: Sort, cursor: Option<&Cursor>) -> (String, Vec
                 ],
             )
         }
+        Sort::SeriesList => {
+            let (Some(Value::String(sort_title)), Some(id)) =
+                (cursor.key.first(), Some(&cursor.id))
+            else {
+                return (String::new(), Vec::new());
+            };
+            (
+                " AND (s.sort_title > ? OR (s.sort_title = ? AND s.id > ?))".to_owned(),
+                vec![
+                    Bind::Text(sort_title.clone()),
+                    Bind::Text(sort_title.clone()),
+                    Bind::Text(id.clone()),
+                ],
+            )
+        }
+        Sort::SeriesWorks => {
+            let (Some(position), Some(Value::String(sort_title)), Some(id)) =
+                (cursor.key.first(), cursor.key.get(1), Some(&cursor.id))
+            else {
+                return (String::new(), Vec::new());
+            };
+            let Some(position) = position.as_f64() else {
+                return (String::new(), Vec::new());
+            };
+            (
+                " AND (COALESCE(w.series_order, 1e18) > ? \
+                 OR (COALESCE(w.series_order, 1e18) = ? \
+                     AND (w.sort_title > ? \
+                          OR (w.sort_title = ? AND w.id > ?))))"
+                    .to_owned(),
+                vec![
+                    Bind::Float(position),
+                    Bind::Float(position),
+                    Bind::Text(sort_title.clone()),
+                    Bind::Text(sort_title.clone()),
+                    Bind::Text(id.clone()),
+                ],
+            )
+        }
     }
 }
 
@@ -281,6 +334,16 @@ mod tests {
             decode_cursor(&encoded, Sort::Series, 2).is_err(),
             "arity mismatch"
         );
+        let series_cursor = Cursor::new(
+            Sort::SeriesList,
+            vec![Value::String("frieren".into())],
+            "series-2",
+        );
+        let encoded_series = encode_cursor(&series_cursor);
+        assert!(
+            decode_cursor(&encoded_series, Sort::SeriesList, 1).is_ok(),
+            "series list cursors round-trip"
+        );
         assert!(decode_cursor("not base64!!", Sort::Title, 1).is_err());
         assert!(decode_cursor(&"A".repeat(4096), Sort::Title, 1).is_err());
     }
@@ -306,6 +369,26 @@ mod tests {
         assert!(clause.contains("COALESCE(w.series_order, 1e18) > ?"));
         assert_eq!(binds.len(), 5);
 
+        let series_list = Cursor::new(
+            Sort::SeriesList,
+            vec![Value::String("the lantern sea cycle".into())],
+            "series-1",
+        );
+        let (clause, binds) = keyset_clause(Sort::SeriesList, Some(&series_list));
+        assert!(clause.contains("s.sort_title > ?"));
+        assert_eq!(binds.len(), 3);
+
+        let series_works = Cursor::new(
+            Sort::SeriesWorks,
+            vec![Value::from(1.5_f64), Value::String("volume one".into())],
+            "w1",
+        );
+        let (clause, binds) = keyset_clause(Sort::SeriesWorks, Some(&series_works));
+        assert!(clause.contains("COALESCE(w.series_order, 1e18) > ?"));
+        assert_eq!(binds.len(), 5);
+        assert_eq!(key_arity(Sort::SeriesList), 1);
+        assert_eq!(key_arity(Sort::SeriesWorks), 2);
+
         assert_eq!(
             keyset_clause(Sort::Title, None),
             (String::new(), Vec::new())
@@ -321,5 +404,10 @@ mod tests {
         assert_eq!(Sort::parse(None).expect("default"), Sort::Title);
         assert_eq!(Sort::parse(Some("series")).expect("series"), Sort::Series);
         assert!(Sort::parse(Some("author")).is_err());
+        // The series-page orderings are internal cursors, never `?sort=` values.
+        assert!(Sort::parse(Some("series_list")).is_err());
+        assert!(Sort::parse(Some("series_works")).is_err());
+        assert_eq!(Sort::SeriesList.as_str(), "series_list");
+        assert_eq!(Sort::SeriesWorks.as_str(), "series_works");
     }
 }

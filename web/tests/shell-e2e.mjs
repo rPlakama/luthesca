@@ -58,6 +58,7 @@ import {
 import { startFixtureServer } from "./e2e-fixture.mjs";
 import { captureEvidence, probeRegistrationContract } from "./e2e-fixture-support.mjs";
 import { runSeriesMetadataPhase } from "./e2e-series-phase.mjs";
+import { runSeriesBrowsePhase } from "./e2e-series-browse.mjs";
 import { DESKTOP, MOBILE, isExpectedHttp, runShellPhases } from "./e2e-phases.mjs";
 
 const PROFILE_DIR = path.join(STATE_ROOT, "chrome-profile-t43-e2e");
@@ -702,7 +703,7 @@ async function main() {
     const entry = params.entry ?? {};
     if (entry.level !== "error") return;
     if (entry.url && isExpectedHttp(entry.source === "network" ? 401 : 0, entry.url)) return;
-    if (entry.url && entry.url.includes("/api/v1/history")) return;
+    if (entry.url && (entry.url.includes("/api/v1/history") || entry.url.includes("/api/v1/series/series-hollow"))) return;
     consoleErrors.push(`${entry.source ?? "log"}: ${entry.text ?? ""}`.slice(0, 300));
   });
   client.on("Network.responseReceived", (params) => {
@@ -723,6 +724,7 @@ async function main() {
   // server's registration config is operator-owned and not asserted here).
   if (fixture) {
     await runSeriesMetadataPhase(page, check);
+    await runSeriesBrowsePhase(page, check, fixture);
     await runRegistrationPhase(page);
     await probeRegistrationContract({
       origin: targetBase,

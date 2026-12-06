@@ -38,6 +38,7 @@ use super::{ApiError, AppState};
 mod detail;
 mod keyset;
 mod search;
+mod series;
 
 pub(crate) use detail::load_progress;
 
@@ -55,6 +56,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/works", get(list_works))
         .route("/api/v1/works/{id}", get(detail::work_detail))
         .route("/api/v1/search", get(search::search_works))
+        .merge(series::router())
 }
 
 // ---------------------------------------------------------------------------
@@ -467,6 +469,12 @@ fn list_cursor(sort: Sort, row: &SqliteRow) -> Result<String, ApiError> {
                 ],
                 id,
             )
+        }
+        // Internal series-page orderings never reach this public list cursor
+        // builder; reporting a bad request keeps the match total without a
+        // wildcard arm hiding future sort additions.
+        Sort::SeriesList | Sort::SeriesWorks => {
+            return Err(ApiError::BadRequest("invalid sort"));
         }
     };
     Ok(encode_cursor(&cursor))
