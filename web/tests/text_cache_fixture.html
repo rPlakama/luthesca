@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Luthesca text_cache.js — headless CDP fixture</title>
+</head>
+<body>
+<p id="status">loading text_cache.js…</p>
+<script type="module">
+  // Minimal fixture: load the zero-bundler ES module once, then expose it so
+  // text_cache.test.mjs can drive assertions over the Chrome DevTools Protocol.
+  try {
+    const mod = await import('/js/text_cache.js');
+    window.__textCacheModule = mod;
+    window.__fixtureReady = true;
+    document.getElementById('status').textContent = 'ready';
+  } catch (error) {
+    window.__fixtureError = String((error && error.stack) || error);
+    document.getElementById('status').textContent = 'error';
+  }
+</script>
+</body>
+</html>

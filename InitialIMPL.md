@@ -1058,7 +1058,7 @@ lustheca/
 > 2. **Review (`[ ] Review`):** Run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, all task verification gates, and audit against `InitialIMPL.md` (zero `unwrap`, `SAFETY:` on every `unsafe`, zero secret leaks, strict scope hygiene).
 > 3. **Commit (`[ ] Commit`):** Mark `[x]` on all three checkboxes for the task in `InitialIMPL.md` and create a single atomic Git commit with the task's commit subject.
 
-#### Progress Overview (`1 / 21` Tasks Completed)
+#### Progress Overview (`2 / 21` Tasks Completed)
 | Segment | Title | Tasks | Completed |
 | :--- | :--- | :--- | :--- |
 | **M0** | Foundation, Nix & Linux Core | `T0.1` – `T0.3` (3) | `1 / 3` |
@@ -1066,7 +1066,7 @@ lustheca/
 | **M2** | OpenSSL Security, Multi-Account Auth & Middleware | `T2.1` – `T2.2` (2) | `0 / 2` |
 | **M3** | `fd` Scanner, Format Adapters, Covers, Colors & Hybrid Search | `T3.1` – `T3.6` (6) | `0 / 6` |
 | **M4** | WASM Core & Material 3 Expressive Web Shell (Desktop + Mobile) | `T4.1` – `T4.3` (3) | `0 / 3` |
-| **M5** | High-Speed WASM Readers & Client Text-Only Cache | `T5.1` – `T5.3` (3) | `0 / 3` |
+| **M5** | High-Speed WASM Readers & Client Text-Only Cache | `T5.1` – `T5.3` (3) | `1 / 3` |
 | **M6** | NixOS Hardening, End-to-End Gates & Release Polish | `T6.1` – `T6.2` (2) | `0 / 2` |
 
 ---
@@ -1190,7 +1190,7 @@ lustheca/
 #### Segment M5 — High-Speed WASM Readers & Client Text-Only Cache
 
 ##### `T5.1` — IndexedDB Text-Only Cache & Offline Progress Replay (`text_cache.js`)
-- **Status:** `[ ] Impl`  `[ ] Review`  `[ ] Commit`
+- **Status:** `[x] Impl`  `[x] Review`  `[x] Commit`
 - **Scope & Files:** `web/js/text_cache.js`. Implements IndexedDB store scoped by `(account_id, work_id, chapter_idx)` caching strictly `render_pipeline = 'text'` chapter payloads, TOCs, and metadata (`50 MiB` LRU cap, `ETag` revalidation, `[N+1, N+2]` prefetch, offline progress queue, Settings "Clear Text Cache").
 - **Review Gate:** Browser integration tests verifying offline reading of cached EPUB/TXT/FB2 chapters, LRU eviction at cap, automatic progress replay on reconnect, and strict assertion that `/pages/*` and `/cover` binary URLs are **never** stored in IndexedDB.
 - **Commit Subject:** `feat(client): add IndexedDB text-only chapter cache and offline progress queue`
