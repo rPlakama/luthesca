@@ -14,6 +14,11 @@
 //!   returns `202` immediately; the `SCHED_IDLE` pipeline runs in the
 //!   background and streams `scan` SSE events. A second concurrent scan is
 //!   rejected with `409`.
+//! * **Libraries** — `GET`/`POST /admin/libraries` and
+//!   `PATCH`/`DELETE /admin/libraries/{id}` manage database-backed library
+//!   roots added from the web UI (the LIBUI contract). `env.yaml`
+//!   (`scanner.libraries`) roots stay declarative/read-only and are reported
+//!   with `configured: true`; see [`libraries`].
 //! * **Flush** — `POST /admin/flush` runs an immediate
 //!   `PRAGMA wal_checkpoint(TRUNCATE)` on `library.db` and `media.db` (the
 //!   "Checkpoint (fsync) Now" admin action) and announces the outcome on SSE.
@@ -40,6 +45,7 @@ use super::services::{Services, decode, now_ms};
 use super::{ApiError, AppState};
 use scan::ScanAccepted;
 
+mod libraries;
 mod scan;
 mod write;
 
@@ -54,6 +60,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/admin/scan", post(trigger_scan))
         .route("/api/v1/admin/flush", post(flush_wal))
         .route("/api/v1/admin/diagnostics", get(diagnostics))
+        .merge(libraries::router())
 }
 
 // ---------------------------------------------------------------------------

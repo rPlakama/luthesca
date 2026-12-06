@@ -246,7 +246,17 @@ e-mail address or an invite token.
 
 ## Library roots and scanning
 
-Library roots are configured declaratively, per library:
+A library root is a directory (or a small group of directories) the scanner
+indexes as one library for one media family. Roots can be added in two ways:
+
+- **Declaratively in `env.yaml`** (`scanner.libraries`) — re-applied on every
+  start and therefore read-only in the web UI (see "Declarative roots" below).
+- **From the web UI** — an administrator adds them at runtime under
+  **Admin → Libraries & Scanner → Add library**; they are stored in
+  `library.db` and **persist across restarts without editing `env.yaml`**
+  (see "Adding or changing a library root later").
+
+Declarative configuration looks like this:
 
 ```yaml
 scanner:
@@ -276,6 +286,12 @@ scanner:
   FB2/FB2.zip, MOBI/AZW/AZW3/KF8, HTML/Markdown/TXT, DOCX/ODT and RTF.
 - Scans are incremental: a `(inode, size, mtime_ns)` stat gate skips unchanged
   files, and missing works are removed only after the root is verified healthy.
+- UI-managed roots are validated before they are stored: every path must be
+  absolute, exist, be a readable directory and resolve to a canonical path
+  that is **not** inside the server's `storage.data_dir`, `storage.cache_dir`
+  or `storage.covers_dir`; duplicate paths and the filesystem root `/` are
+  rejected. An `enabled: false` UI root is hidden from the catalog/search
+  views and the scan candidate set, but keeps its catalogue rows.
 
 ### File metadata, series grouping and covers
 
@@ -310,64 +326,121 @@ metadata service):
 Authenticated like the rest of the app; per-account library ACLs apply, and
 invisible series/works are reported as `404`.
 
+- `GET /api/v1/libraries` — enabled roots visible to the account (catalog
+  shape: no host paths, no `configured`/`created_at` fields)
 - `GET /api/v1/works?library_id=&media_type=&tag=&sort=title|added|updated|series&cursor=&limit=`
 - `GET /api/v1/works/{id}`, `GET /api/v1/works/{id}/cover`,
   `GET /api/v1/works/{id}/pages/{idx}`, `GET /api/v1/works/{id}/chapters/{idx}`
 - `GET /api/v1/series?cursor=&limit=`,
   `GET /api/v1/series/{id}?cursor=&limit=`
 
+Admin library management (admin role only; every mutating call needs the
+session cookie, the `X-Luthesca-CSRF` token and a same-origin `Origin`; errors
+use the usual `{"error":{"code","message"}}` envelope):
+
+- `GET /api/v1/admin/libraries` →
+  `{"libraries":[{id,name,media_type,paths:[…],enabled,configured,created_at,last_scan_at,last_scan_ms,work_count}],"total":N}`
+  ordered by name/id. Only this admin route exposes `paths`.
+- `POST /api/v1/admin/libraries` body
+  `{"id":optional,"name":"…","media_type":"manga|novel|book","paths":["/abs/dir",…]}`
+  → `201 {"library":{…}}`. Without `id`, a unique slug is derived from `name`
+  (`-2`, `-3`, … on a clash).
+- `PATCH /api/v1/admin/libraries/{id}` body any of
+  `{"name"?,"media_type"?,"paths"?,"enabled"?}` → `200 {"library":{…}}`.
+  The id is immutable (`scanner.libraries`-derived ids answer
+  `409 configured_library`).
+- `DELETE /api/v1/admin/libraries/{id}` →
+  `200 {"deleted":true,"works_removed":N}` (catalogue rows are removed,
+  **files are never touched**); configured ids → `409 configured_library`,
+  missing ids → `404 not_found`.
+
+Validation failures are `400` with `invalid_library` (id/name/media type/path
+list shape) or `invalid_library_path` (a specific path failed the filesystem
+checks); a taken id is `409 library_exists`. These paths are canonicalized and
+the server's own data/cache/covers directories are rejected, so a web session
+cannot point the scanner at the database or cache.
+
 ### Adding or changing a library root later
 
-Library roots are **declarative server configuration, not editable from the
-web UI**: the Admin console can trigger scans, manage accounts and grant
-per-account library access, but a root path has to exist in `env.yaml` before
-the server starts (this keeps library paths out of reach of a compromised web
-session). To add a library after logging in as admin:
+Library roots are no longer locked to `env.yaml`: an administrator can add,
+edit, disable and delete roots from the web UI while the server runs. There
+are two ownership modes, and the UI shows both in
+**Admin → Libraries & Scanner**:
 
-1. Edit the config and add a `scanner.libraries` entry (or, on NixOS, use the
-   module options shown under “Running on NixOS”):
+- **UI-managed** (stored in `library.db`): editable/deletable from the admin
+  console, survives restarts, no `env.yaml` entry needed.
+- **Configured** (`configured: true`, declared in `scanner.libraries`):
+  declarative and read-only in the UI. `PATCH`/`DELETE` answer
+  `409 configured_library`; change them in `env.yaml` (or the NixOS module
+  options) and restart. At every start the declarative definition wins:
+  `name`, `paths` and `enabled` are re-applied (a manually disabled configured
+  root is re-enabled).
 
-   ```yaml
-   scanner:
-     libraries:
-       - id: "manga-main"          # stable id; used by per-account grants
-         name: "Manga"
-         media_type: "manga"       # manga | novel | book
-         paths:
-           - "/srv/library/manga"
-       - id: "novels-main"
-         name: "Novels"
-         media_type: "novel"
-         paths:
-           - "/srv/library/novels/EPUB"
-   ```
+#### Add a root from the web UI (recommended)
 
-   Each root is indexed as one library; several paths may be listed under one
-   library, and a single root can be shared by several libraries if needed.
-   The paths must be readable by the service user (`luthesca` by default).
-
-2. Apply the config: `systemctl restart luthesca` (or `nixos-rebuild switch`
-   when using the NixOS module). A scan runs automatically at startup; an
-   incremental rescan can also be triggered from **Admin → Libraries &
-   Scanner** or with `SIGHUP`.
-
-3. Per-account access: an **admin account sees every configured library
+1. Sign in as an administrator and open **Admin → Libraries & Scanner → Add
+   library**. Enter a display name (1–120 characters), pick the media family
+   (`manga`, `novel` or `book`) and one or more absolute paths (1–16). Each
+   path must already exist, be a directory and be readable by the service user
+   (`luthesca` by default). The root path itself is canonicalized (a symlink is
+   stored as its target); symlinks **inside** the root are still never
+   followed. Paths inside the server's data/cache/covers directories,
+   duplicate paths and `/` are rejected.
+2. Click **Add**. Without an explicit id the server derives a URL-safe slug
+   from the name (`-2`, `-3`, … when it is already taken); the id is
+   immutable afterwards. The new library appears in the list with
+   `configured: false` and `work_count: 0`.
+3. Trigger a scan: **Scan All** or the per-library scan action (API:
+   `POST /api/v1/admin/scan` or `POST /api/v1/admin/scan?library_id=<id>`).
+   The new works then appear in the catalog, search and series views, and the
+   admin list's `work_count`/`last_scan_*` fields update.
+4. Per-account access: an **admin account sees every enabled library
    automatically**. Other accounts only see libraries explicitly granted to
    them: **Admin → Accounts → (row) Libraries** (or
-   `PATCH /api/v1/admin/accounts/{id}` with the library ids). New works then
-   appear in the library/search/series views for those accounts.
+   `PATCH /api/v1/admin/accounts/{id}` with the library ids).
 
-4. Verify: **Admin → Libraries & Scanner** lists the new library after the
-   restart; the scan card reports `discovered`/`updated` counts. If the
-   library appears but a normal account sees nothing, the per-account grant in
-   step 3 is missing. If it does not appear at all, check the server log:
-   a missing/unreadable root is reported at startup, and an empty root aborts
-   without pruning (mount/typo guard).
+Editing a UI-managed root (name, media family, path list) has the same
+validation and no restart; the id cannot change. Disabling it hides the
+library — and its works — from the catalog and search listings and removes it
+from the scan candidate set, while its catalogue rows stay in the database so
+re-enabling restores them immediately.
 
-There is deliberately no “Add library path” button in the web UI; changing
-roots is an operator action because a stale or attacker-controlled path would
-expose the host filesystem. Ask for the admin-managed-library feature if you
-want that workflow added.
+#### Delete a UI-managed root (destructive, never touches files)
+
+**Admin → Libraries & Scanner → (row) Delete** (API:
+`DELETE /api/v1/admin/libraries/{id}`) removes the root row in one
+transaction. The foreign-key cascade also removes the library's works,
+series, chapters, tag links, per-account reading progress/bookmarks/
+collections/read history and access grants, and the search projection is
+cleared; the response reports how many works were removed
+(`{"deleted":true,"works_removed":N}`). **The directories and files on disk
+are never touched.** Re-adding the same path later starts from an empty
+catalogue: a new scan rediscovers the files, but the removed reading progress
+and user state are not restored. Configured (`env.yaml`) roots cannot be
+deleted this way; remove them from the configuration instead.
+
+#### Declarative `env.yaml` roots (NixOS module / immutable deployments)
+
+The `scanner.libraries` configuration shown earlier is still fully supported
+and is applied at startup:
+
+1. Edit the configuration (or the NixOS module options under "Running on
+   NixOS") and add/change the `scanner.libraries` entries.
+2. Apply it: `systemctl restart luthesca` (or `nixos-rebuild switch` when
+   using the NixOS module). A scan runs automatically at startup; an
+   incremental rescan can also be triggered from **Admin → Libraries &
+   Scanner** or with `SIGHUP`.
+3. Configure per-account grants as in step 4 above.
+
+Removing a configured root from `env.yaml` does **not** delete its row from
+`library.db`; after the next restart it is simply no longer marked
+`configured` and becomes editable/deletable in the UI. Adding a configured
+entry whose id matches an existing UI-managed root takes the id over (the
+declarative name/paths/enabled win).
+
+The old workaround — ask the operator to edit `env.yaml` and restart — is
+therefore only needed for declarative roots; adding a path to an existing
+library is available directly under **Admin → Libraries & Scanner**.
 
 ### Triggering and reading a scan
 

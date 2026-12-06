@@ -152,6 +152,19 @@ pub enum ApiError {
     /// Malformed input; the message is a fixed, non-secret explanation.
     #[error("{0}")]
     BadRequest(&'static str),
+    /// A library definition (id, name, media type or path list) is invalid.
+    #[error("{0}")]
+    InvalidLibrary(&'static str),
+    /// One library root path failed filesystem validation; the message is a
+    /// fixed, non-secret explanation (never the rejected path itself).
+    #[error("{0}")]
+    InvalidLibraryPath(&'static str),
+    /// The requested library id is already in use.
+    #[error("a library with this id already exists")]
+    LibraryExists,
+    /// The library root is declared in `env.yaml` and therefore read-only.
+    #[error("this library is managed by the server configuration")]
+    ConfiguredLibrary,
     /// `/api/v1/setup` is permanently locked because an account exists.
     #[error("setup is permanently locked")]
     SetupLocked,
@@ -204,6 +217,10 @@ impl ApiError {
             Self::CrossOriginBlocked => "cross_origin_blocked",
             Self::CsrfRejected => "csrf_rejected",
             Self::BadRequest(_) => "invalid_request",
+            Self::InvalidLibrary(_) => "invalid_library",
+            Self::InvalidLibraryPath(_) => "invalid_library_path",
+            Self::LibraryExists => "library_exists",
+            Self::ConfiguredLibrary => "configured_library",
             Self::SetupLocked => "setup_locked",
             Self::SetupRequired => "setup_required",
             Self::RegistrationDisabled => "registration_disabled",
@@ -225,11 +242,12 @@ impl ApiError {
             }
             Self::RegistrationDisabled => StatusCode::FORBIDDEN,
             Self::BadRequest(_) => StatusCode::BAD_REQUEST,
+            Self::InvalidLibrary(_) | Self::InvalidLibraryPath(_) => StatusCode::BAD_REQUEST,
             Self::SetupLocked => StatusCode::GONE,
             Self::SetupRequired | Self::UsernameTaken => StatusCode::CONFLICT,
             Self::TooManyRequests { .. } => StatusCode::TOO_MANY_REQUESTS,
             Self::NotFound => StatusCode::NOT_FOUND,
-            Self::Conflict => StatusCode::CONFLICT,
+            Self::Conflict | Self::LibraryExists | Self::ConfiguredLibrary => StatusCode::CONFLICT,
             Self::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -350,6 +368,26 @@ mod tests {
                 ApiError::BadRequest("bad input"),
                 StatusCode::BAD_REQUEST,
                 "invalid_request",
+            ),
+            (
+                ApiError::InvalidLibrary("bad library"),
+                StatusCode::BAD_REQUEST,
+                "invalid_library",
+            ),
+            (
+                ApiError::InvalidLibraryPath("bad path"),
+                StatusCode::BAD_REQUEST,
+                "invalid_library_path",
+            ),
+            (
+                ApiError::LibraryExists,
+                StatusCode::CONFLICT,
+                "library_exists",
+            ),
+            (
+                ApiError::ConfiguredLibrary,
+                StatusCode::CONFLICT,
+                "configured_library",
             ),
             (ApiError::SetupLocked, StatusCode::GONE, "setup_locked"),
             (
