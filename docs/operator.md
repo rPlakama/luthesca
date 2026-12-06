@@ -1,0 +1,530 @@
+# Operator guide
+
+Luthesca is a self-hosted, multi-account library and reader for **mangas,
+novels and books**. One `luthesca-server` process owns a library directory
+tree, indexes it with `fd`, stores the catalog in SQLite, and serves a
+zero-bundler HTML/CSS/WASM web UI. This page is for whoever runs it.
+
+The project is **Linux-only** and **Nix-first**: `flake.nix` pins the Rust
+toolchain, `wasm32-unknown-unknown`, `wasm-bindgen`, `wasm-opt`, `fd`,
+OpenSSL, SQLite, MuPDF, DjVuLibre and libunrar. There is no Windows or macOS
+build, and no supported non-Nix build path.
+
+- Configuration reference: [`env.yaml.example`](../env.yaml.example)
+- Task/milestone tracker: [`InitialIMPL.md`](../InitialIMPL.md)
+
+## Requirements
+
+- Linux (x86_64; the server hard-fails to compile on other operating systems).
+- Nix with flakes enabled (the dev shell and the packaged module both come
+  from [`flake.nix`](../flake.nix)).
+- A writable data directory and cache directory for the service user.
+- At least one library root readable by the service user.
+- The `fd` binary (provided by the flake dev shell / NixOS module; a store
+  path can be pinned with `scanner.fd_bin`).
+- A modern browser for the UI (ES2022 modules + WebAssembly).
+
+`io_uring` support is optional and runtime-detected: when the kernel,
+container seccomp profile or NixOS hardening blocks `io_uring_setup` with
+`EPERM`/`ENOSYS`, Luthesca falls back to ordinary buffered reads. No
+configuration change is needed.
+
+## Quick start
+
+Development / first run from the repository:
+
+```sh
+nix develop
+# built-in safe defaults, loopback only:
+cargo run -p luthesca-server
+# or with an explicit config:
+cargo run -p luthesca-server -- --config /path/to/env.yaml
+```
+
+Release builds are packaged by the flake and verified (`nix build .#default`,
+`nix flake check`, and the NixOS VM checks):
+
+```sh
+nix run .#default -- --config /path/to/env.yaml
+nix build .#default          # single self-contained server binary
+```
+
+The default listener is `127.0.0.1:8088`. Open <http://127.0.0.1:8088/>; a
+fresh instance redirects to `/setup` until the first administrator exists.
+
+## Configuration
+
+### Discovery and precedence
+
+Configuration is resolved **once at startup** into an immutable config. The
+first match wins:
+
+1. `--config /path/to/env.yaml` (CLI flag)
+2. `$LUTHESCA_CONFIG` (environment variable)
+3. `$XDG_CONFIG_HOME/luthesca/env.yaml` (default `~/.config/luthesca/env.yaml`)
+4. `/etc/luthesca/env.yaml` (system service)
+5. Built-in safe defaults (loopback, `/var/lib/luthesca`-style paths are
+   **not** defaulted; the defaults are per-user XDG paths)
+
+Every key can also be supplied through the environment for NixOS/container
+deployments, either sectioned or flat:
+
+```sh
+LUTHESCA_SERVER_PORT=9090          # sectioned: LUTHESCA_<SECTION>_<FIELD>
+LUTHESCA_WRITE_BATCH_ENABLED=false
+LUTHESCA_PORT=9090                 # flat alias; sectioned spelling wins
+LUTHESCA_KEY_FILE=/run/secrets/luthesca-key
+```
+
+A `.env`-style file, when loaded, may only supply allowlisted keys; it can
+never set `LUTHESCA_KEY_FILE` or `LUTHESCA_CONFIG`.
+
+### File security (S5)
+
+Before parsing, the loader checks the config file with `symlink_metadata`:
+
+- it must be a **regular file** — symlinks are refused;
+- it must be owned by `geteuid()` (or `root` for `/etc/luthesca/env.yaml`
+  loaded by the system service);
+- it must not be group- or world-writable (`mode & 0o022 == 0`). Use `0600`
+  or `0640`.
+
+Parsing is strict: an unknown key (a typo such as `flush_intervel_secs`) is a
+**startup error**, not a silently ignored line. `serde(deny_unknown_fields)`
+reports the offending key so a bad deploy fails fast.
+
+### Reference
+
+Copy [`env.yaml.example`](../env.yaml.example) to a discovery location and
+edit it. The full annotated schema lives there; the tables below are the
+operator-level summary. Sizes are MiB unless stated.
+
+**`server`**
+
+| key | default | meaning |
+| --- | --- | --- |
+| `bind` | `127.0.0.1` | listener address; keep loopback unless behind a proxy |
+| `port` | `8088` | listener port |
+| `base_url` | `http://127.0.0.1:8088` | public origin, no trailing slash |
+| `trust_proxy` | `false` | trust `X-Forwarded-For`/`X-Forwarded-Proto` **only** behind a TLS reverse proxy |
+| `cookie_secure` | `"auto"` | `auto` = true when https is detected; otherwise `"true"`/`"false"` |
+| `max_upload_mib` | `64` | request body cap for future uploads |
+| `shutdown_drain_secs` | `15` | drain window for in-flight requests on SIGTERM/SIGINT |
+
+**`storage`**
+
+| key | default | meaning |
+| --- | --- | --- |
+| `data_dir` | — | persistent state (`library.db`, `media.db`, `key`, WAL) |
+| `cache_dir` | — | rebuildable data (covers, unpacked archives, PDF tiles) |
+| `key_file` | `<data_dir>/key` | 32-byte hex AES-256-GCM key, mode `0600` |
+| `covers_dir` | `<cache_dir>/covers` | cover thumbnails/originals |
+| `unpacked_archive_cache_mib` | `512` | LRU hot-unpack cache for solid `.cb7`/`.cbr` chapters |
+| `pdf_tile_cache_mib` | `256` | LRU cache for MuPDF-rendered page tiles |
+| `thumbnail_max_edge` | `320` | thumbnail long edge (px) |
+| `cover_max_edge` | `4096` | stored cover long edge (px); `8192 px` pre-decode guard is separate |
+
+**`database`**
+
+| key | default | meaning |
+| --- | --- | --- |
+| `library_db` | `<data_dir>/library.db` | catalog, accounts, progress, writes |
+| `media_db` | `<data_dir>/media.db` | covers, palette seeds, archive offsets |
+| `read_pool_max` | `4` | read-only SQLite pool |
+| `media_pool_max` | `2` | media pool |
+| `cache_size_kib` | `2048` | `PRAGMA cache_size` |
+| `mmap_size_mib` | `256` | `PRAGMA mmap_size` |
+| `journal_size_limit_mib` | `16` | `PRAGMA journal_size_limit` |
+| `busy_timeout_ms` | `5000` | `PRAGMA busy_timeout` |
+
+**`write_batch`** — the 20 s durability contract; see
+[Backup, WAL and durability](#backup-wal-and-durability).
+
+| key | default | meaning |
+| --- | --- | --- |
+| `enabled` | `true` | batched writes; `false` = `synchronous=FULL` per commit |
+| `fsync_interval_secs` | `20` | checkpoint/fsync cadence; `0` = synchronous commits |
+| `max_wal_mib` | `16` | escalate `PASSIVE` → `RESTART` checkpoint above this WAL size |
+| `checkpoint_on_shutdown` | `true` | `PRAGMA wal_checkpoint(TRUNCATE)` on SIGTERM/SIGINT |
+| `idle_skip_checkpoint` | `true` | skip the disk wakeup when nothing was written |
+
+**`scanner`**
+
+| key | default | meaning |
+| --- | --- | --- |
+| `fd_bin` | `fd` | `fd` binary name or absolute Nix store path |
+| `parallel_workers` | `4` | metadata/classifier workers |
+| `follow_symlinks` | `false` | keep false; symlink traversal is rejected |
+| `min_scan_interval_secs` | `60` | debounce for manual/SIGHUP scans |
+| `empty_root_abort_guard` | `true` | refuse a bulk prune when a root returns 0 files |
+| `libraries` | — | list of `{id, name, media_type, paths[]}`, see [Library roots](#library-roots-and-scanning) |
+
+**`search`**
+
+| key | default | meaning |
+| --- | --- | --- |
+| `engine` | `"hybrid"` | `hybrid` (nucleo + FTS5) \| `nucleo` \| `fts` |
+| `nucleo_budget_mib` | `64` | fuzzy catalog memory cap; overflow falls back to FTS5 |
+
+**`security`**
+
+| key | default | meaning |
+| --- | --- | --- |
+| `scrypt_log_n` | `15` | scrypt N = 2^15 = 32 768 |
+| `scrypt_r` / `scrypt_p` | `8` / `1` | scrypt parameters |
+| `max_concurrent_kdf` | `4` | semaphore bounding scrypt CPU/RAM bursts |
+| `session_ttl_days` | `30` | session lifetime |
+| `login_rate_limit_per_min` | `10` | per-IP/username sliding window |
+
+**`ui`**
+
+| key | default | meaning |
+| --- | --- | --- |
+| `default_theme` | `"dark"` | `dark` \| `light` \| `auto` |
+| `color_spec` | `"dms"` | `dms` \| `2025` \| `2021` |
+| `color_variant` | `"smart"` | `smart` \| `tonal_spot` \| `vibrant` \| `expressive` \| `neutral` |
+| `color_contrast` | `0.4` | Material 3 contrast level |
+| `dynamic_cover_color` | `true` | derive the palette from the work cover |
+| `client_text_cache_mib` | `50` | browser IndexedDB text-only cache cap |
+
+## First run: `/setup` and accounts
+
+1. Start the server and open <http://127.0.0.1:8088/>.
+2. While `accounts` is empty, the UI (and `GET /api/v1/setup`) exposes the
+   one-time **admin creation** screen. There are **no default passwords**.
+3. Creating the first administrator permanently locks `/setup`
+   (`404`/`410` afterwards). The only way to re-run bootstrap is an empty
+   `accounts` table on a fresh data directory.
+4. Sign in at `/login`. Additional accounts are created from
+   **Admin → Accounts**; each account (role, disabled flag, password reset)
+   is scoped to the library roots granted through `account_library_access`.
+5. Each account has isolated reading progress, bookmarks, collections,
+   history, preferences and library-root access. The administrator account
+   can scan libraries, manage accounts and view diagnostics.
+
+There is **no password recovery flow** by design: the server never stores a
+password it could hand back. An administrator resets a forgotten password
+from the admin console.
+
+## Library roots and scanning
+
+Library roots are configured declaratively, per library:
+
+```yaml
+scanner:
+  libraries:
+    - id: "manga-main"
+      name: "Manga Library"
+      media_type: "manga"        # "manga" | "novel" | "book"
+      paths:
+        - "/srv/library/manga"
+    - id: "novels-main"
+      name: "Novels"
+      media_type: "novel"
+      paths:
+        - "/srv/library/novels"
+```
+
+- `id` is stable and appears in the API/UI; renaming the display name is safe,
+  changing `id` creates a new library.
+- Every path must exist and be readable by the service user. A physical root
+  may be shared by several accounts; access is filtered per account through
+  `account_library_access`.
+- **Symlinks are never followed** (`follow_symlinks: false` is the only safe
+  setting): inside a root, symlinks that escape the canonical root are
+  rejected, closing the “symlink to `/etc/shadow`” hole.
+- Media detection is content-first, extension-aware: archives (CBZ/CBR/CB7/
+  CBT/zip/rar/7z/tar), loose image folders, PDF/XPS/OXPS, DjVu, EPUB/EPUB-FXL,
+  FB2/FB2.zip, MOBI/AZW/AZW3/KF8, HTML/Markdown/TXT, DOCX/ODT and RTF.
+- Scans are incremental: a `(inode, size, mtime_ns)` stat gate skips unchanged
+  files, and missing works are removed only after the root is verified healthy.
+
+### Triggering and reading a scan
+
+- Restarting the server scans at startup.
+- `SIGHUP` logs a diagnostics summary and requests an **incremental scan**
+  without dropping open HTTP connections.
+- **Admin → Libraries & Scanner → Scan All** (or a per-library split-button
+  action) triggers a scan; `min_scan_interval_secs` debounces repeated
+  requests.
+- Live progress is streamed over SSE (`GET /api/v1/events`): `discovered`,
+  `updated`, `thumbnails`, `errors`, `elapsed_ms`, plus a terminal completion
+  event. The admin card shows the same numbers with an M3 wavy progress
+  indicator.
+
+### Scan diagnostics
+
+What to look at when a scan seems wrong:
+
+- **`discovered`/`updated`/`errors`** in the admin scan card or SSE. `errors`
+  counts unreadable entries (permissions, corrupt archives, decode failures);
+  the scan continues instead of aborting.
+- **Empty-root guard** — if a configured root returns 0 files (unmounted,
+  typo, permission loss), the scan aborts **without pruning** works and
+  surfaces a warning. Fix the mount/permissions, then rescan. This is
+  intentional: a transient empty mount must never wipe the catalog.
+- **Progress looks jumpy / the wave restarts** — `fd` streams paths, so the
+  total is unknown up front and the UI shows “discovered so far”; archive
+  unpacking/thumbnailing runs in a later stage (indeterminate wave). A
+  `SIGHUP` or admin-triggered scan restarts an incremental pass, which can
+  reset counters.
+- **Scan crawls while reading** — worker threads and the scan SQLite pool are
+  deliberately demoted to `SCHED_IDLE` + `IOPRIO_CLASS_IDLE`, so interactive
+  page reads always win. A huge first scan can take a while; that is expected.
+- **`fd` missing** — the server reports the spawn error in the scan event; set
+  `scanner.fd_bin` to an absolute path or run inside the Nix dev shell/module,
+  which provide `fd`.
+
+## Backup, WAL and durability
+
+### Where the data lives
+
+| path | contents | backup? |
+| --- | --- | --- |
+| `<data_dir>/library.db` | catalog, accounts, progress, bookmarks, sessions | **yes** |
+| `<data_dir>/library.db-wal` | SQLite WAL (normally truncated on clean stop) | while running, with care |
+| `<data_dir>/media.db` | covers, palette seeds, archive offsets | **yes** |
+| `<data_dir>/key` | 32-byte AES key (`0600`) | **yes, secret** |
+| `<cache_dir>/` | covers, unpacked archives, PDF tiles | no (rebuildable) |
+| `env.yaml` | configuration (no secrets until external connectors exist) | yes |
+
+### WAL / fsync semantics (why a clean stop matters)
+
+Luthesca commits every mutation immediately to SQLite in WAL mode with
+`synchronous=NORMAL` and `wal_autocheckpoint=0`, so reads never wait for a
+disk flush. A separate `FsyncBatcher`:
+
+- every `write_batch.fsync_interval_secs` (20 s) runs
+  `PRAGMA wal_checkpoint(PASSIVE)` — flushing and fsyncing WAL frames —
+  and skips the disk wakeup entirely when nothing was written
+  (`idle_skip_checkpoint`);
+- if `-wal` grows past `write_batch.max_wal_mib` (16 MiB), escalates to
+  `PRAGMA wal_checkpoint(RESTART)` so readers can never hold the WAL back
+  indefinitely;
+- on `SIGTERM`/`SIGINT` (systemd stop, host poweroff) drains HTTP requests,
+  cancels a running scan safely, then runs
+  `PRAGMA wal_checkpoint(TRUNCATE)` on both databases — `-wal` becomes `0`
+  bytes — followed by `PRAGMA optimize` and ordered pool close.
+
+Durability matrix:
+
+| event | database integrity | worst-case data loss |
+| --- | --- | --- |
+| graceful stop (`systemctl stop`, SIGTERM/SIGINT) | consistent, WAL truncated to 0 B | **none** |
+| process crash / OOM / SIGKILL | consistent, OS page cache still holds `-wal`; recovered on next open | **none** |
+| sudden power cut (no UPS) | consistent (WAL checksums prevent corruption) | up to `fsync_interval_secs` (20 s) of the very latest writes; `0 s` if `fsync_interval_secs: 0` |
+
+A non-empty `-wal` file at rest is normal after a crash and is replayed on
+startup. Do not delete `-wal` files by hand.
+
+### Backup (cold, recommended)
+
+```sh
+systemctl stop luthesca
+# wait for the graceful checkpoint to finish (TimeoutStopSec=30 covers it)
+test ! -s /var/lib/luthesca/library.db-wal && test ! -s /var/lib/luthesca/media.db-wal
+tar -C /var/lib -cJf luthesca-data-$(date +%F).tar.xz luthesca
+# optional, rebuildable: /var/cache/luthesca
+systemctl start luthesca
+```
+
+- Back up the **whole data directory including `key`**. A database without
+  the key cannot decrypt stored sessions or future external credentials; lose
+  the key and you re-import/re-authenticate, while the catalog and reading
+  progress survive.
+- Treat the archive as being as sensitive as every account: it contains
+  session ciphertexts and password hashes.
+- Preserve ownership and modes when restoring (`key` `0600`, data dir `0700`,
+  service user).
+- Hot copies of `library.db` while the server runs are unreliable with
+  `wal_autocheckpoint=0`; if you cannot stop the service, use SQLite's own
+  online backup (`sqlite3 library.db ".backup '/backup/library.db'"`) and
+  stop to copy `key`. Restoring such a hot copy is consistent, but any writes
+  after the snapshot are naturally lost.
+
+### Restore
+
+```sh
+systemctl stop luthesca
+mv /var/lib/luthesca /var/lib/luthesca.old
+tar -C /var/lib -xJf luthesca-data-YYYY-MM-DD.tar.xz
+chown -R luthesca:luthesca /var/lib/luthesca
+chmod 700 /var/lib/luthesca
+chmod 600 /var/lib/luthesca/key
+systemctl start luthesca
+```
+
+Migrations are forward-only and run automatically at startup; restoring an
+older data directory is safe because the next start re-applies pending
+migrations. Do not restore a newer data directory into an older binary.
+
+## Running on NixOS
+
+The flake exposes a hardened module (`nix/module.nix`) with
+`services.luthesca`:
+
+```nix
+{
+  inputs.luthesca.url = "github:rPlakama/lusthesca";  # or a local path/git ref
+  # ...
+  imports = [ inputs.luthesca.nixosModules.default ];
+
+  services.luthesca = {
+    enable = true;
+    dataDir = "/var/lib/luthesca";
+    cacheDir = "/var/cache/luthesca";
+    port = 8088;
+    openFirewall = false;                  # keep loopback-only behind a proxy
+    libraryRoots = [ "/srv/library" ];     # ReadOnlyPaths in the systemd unit
+  };
+  # authoritative option set (verified in the NixOS VM checks):
+  # nixos-option services.luthesca
+}
+```
+
+What the module does (matching the hardening profile):
+
+- runs a dedicated `luthesca` system user/group with `UMask=0077`;
+- `ProtectSystem=strict`, `ProtectHome=true`, `PrivateTmp=true`,
+  `NoNewPrivileges=true`;
+- `ReadWritePaths=[dataDir cacheDir]` and `ReadOnlyPaths=[libraryRoots]`, so a
+  compromised server cannot modify your library;
+- `TimeoutStopSec=30`, which is what guarantees the final WAL
+  `checkpoint(TRUNCATE)` on `systemctl stop` / host poweroff;
+- configuration via the module’s environment/options (or point it at
+  `/etc/luthesca/env.yaml`); the key lives under the state directory.
+
+The module and its systemd hardening are verified in CI: `nix flake check`
+runs both NixOS VM checks, which boot `luthesca.service`, pass `/health`, serve
+the UI, and confirm that a clean `systemctl stop` truncates both `-wal` files
+to 0 bytes; `nix build .#default` builds the packaged server binary.
+
+`.env`/environment overrides work with the module, but `LUTHESCA_KEY_FILE` and
+`LUTHESCA_CONFIG` are deliberately not settable from an untrusted `.env`.
+
+### Non-NixOS systemd unit (manual)
+
+```ini
+[Unit]
+Description=Luthesca library server
+After=network.target
+
+[Service]
+User=luthesca
+Group=luthesca
+UMask=0077
+Environment=LUTHESCA_CONFIG=/etc/luthesca/env.yaml
+ExecStart=/usr/local/bin/luthesca-server
+Restart=on-failure
+TimeoutStopSec=30
+StateDirectory=luthesca
+CacheDirectory=luthesca
+ReadWritePaths=/var/lib/luthesca /var/cache/luthesca
+ReadOnlyPaths=/srv/library
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
+```
+
+`systemctl stop` sends `SIGTERM`; the drain + checkpoint sequence usually
+finishes well inside the 30 s stop timeout. `SIGHUP` triggers an incremental
+scan; `SIGINT` is the interactive Ctrl-C equivalent.
+
+## Security notes
+
+- **Key file:** `<data_dir>/key` is 32 bytes of CSPRNG output, hex-encoded,
+  created atomically with `O_CREAT|O_EXCL` (never overwritten) and mode
+  `0600`, then `fsync`ed. The parent directory must be a real directory,
+  owned by the effective user, and not group/world-writable; the server
+  refuses to run on permission drift and never silently `chmod`s it.
+  Backups of the key are as sensitive as the accounts.
+- **No password custody:** passwords are hashed with OpenSSL `scrypt`
+  (`N=32768, r=8, p=1`) and a per-account 16-byte CSPRNG salt, verified in
+  constant time. The plaintext password is never persisted, logged or
+  recoverable. KDF work is bounded by `max_concurrent_kdf`, and unknown
+  usernames still run a dummy verify to avoid user-enumeration timing.
+- **Sessions:** `HttpOnly; SameSite=Lax; Secure` cookies, a CSRF token
+  (`X-Luthesca-CSRF`), `Origin`/`Sec-Fetch-Site` checks on state-changing
+  requests, and a per-IP/username login rate limit.
+- **Redaction:** secret-bearing values use a `SecretString` wrapper whose
+  `Debug`/`Display` emit `[redacted]`; logs and diagnostics never print
+  passwords, tokens, session ciphertexts or provider keys.
+- **Config file:** see [File security (S5)](#file-security-s5). `key_file`
+  cannot be set from a `.env`.
+- **Network stance:** bind loopback by default. If you expose Luthesca, put
+  it behind a TLS reverse proxy **and** set `server.trust_proxy: true` (only
+  then are `X-Forwarded-*` honoured); `cookie_secure: "auto"` then marks the
+  session cookie secure. Do not expose the plain HTTP port to the open
+  internet.
+- **Filesystem:** the NixOS unit runs with `ProtectHome=true` and the module
+  asserts that `services.luthesca.libraryRoots` must not live under `/home`
+  (such a root could never be scanned). Use `/srv` or another non-home mount
+  point for libraries.
+
+## Monitoring
+
+- `GET /health` — liveness (`200 ok`); use it for systemd/proxy probes.
+- **Admin → System & Batch Queue** — `/proc/self/smaps_rollup` RSS, SQLite
+  pool stats, `-wal` size, `FsyncBatcher` last-checkpoint timestamp and a
+  **Checkpoint (fsync) Now** button.
+- `GET /api/v1/events` (SSE) — scan progress, checkpoint notices, shutdown
+  events.
+- Logs: `journalctl -u luthesca` on NixOS/systemd, otherwise stdout/stderr.
+  `SIGHUP` prints a diagnostics summary.
+
+## Troubleshooting
+
+| symptom | likely cause | action |
+| --- | --- | --- |
+| `failed to spawn fd` / scan never starts | `fd` not installed or not on the service `PATH` | install it (dev shell/module do) or pin `scanner.fd_bin` to an absolute path |
+| scan aborts with an empty-root warning | root unmounted, wrong path, permission lost | fix mount/permissions, then rescan; the guard intentionally refuses to prune |
+| catalog lost works after a scan | never happens for the above: guard aborts instead | check the warning; restore the root and rescan |
+| scan progress jumps/resets or stays indeterminate | `fd` streams an unknown total; unpacking/thumbnail stages are indeterminate; SIGHUP/admin scans are incremental | watch `discovered`/`updated`/`errors`; this is normal for large trees |
+| scan is slow while reading pages | scan workers are demoted to `SCHED_IDLE`/`IOPRIO_CLASS_IDLE` by design | expected; first scans finish eventually, later scans are stat-gated |
+| `io_uring_setup: EPERM/ENOSYS` in logs | kernel/container/seccomp blocks io_uring | none — the reader falls back to buffered reads automatically |
+| `-wal` keeps growing past `max_wal_mib` | a long-lived reader holds back checkpoints; a filesystem is slow | check the admin card; the batcher escalates to `RESTART`; restart when convenient |
+| `database is locked` / slow writes | filesystem stall or `busy_timeout_ms` too low | check disk health/NFS behaviour; keep DBs on local disk |
+| startup: `key permission` / `directory is group- or world-writable` | modes changed or wrong owner | `chown luthesca:luthesca`, dir `0700`, key `0600`; never run with a shared world-writable data dir |
+| startup: config rejected (symlink / owner / world-writable) | copied config with bad mode, or symlinked from a dotfiles repo | make it a regular file owned by the service user, mode `0600`/`0640` |
+| startup: `unknown field` | typo in `env.yaml` | fix the key; strict parsing intentionally fails fast |
+| `/setup` returns 404/410 | first admin already exists | expected; sign in at `/login`, use Admin → Accounts |
+| login rate limited | too many attempts in the sliding window | wait out `login_rate_limit_per_min`; check for a brute-force source |
+| session cookie missing / login loop behind a proxy | `trust_proxy`/`cookie_secure`/`base_url` misconfigured | set the public `base_url`, `trust_proxy: true` only behind your proxy, ideally TLS |
+| port already in use | another service or a second instance | change `server.port`; never run two instances against one data dir |
+| UI shows stale assets after upgrade | content-hashed immutable assets plus cached old shell | hard refresh once; assets are hash-addressed and safe to cache |
+| `systemctl stop` takes long | draining 15 s and checkpointing a large WAL | wait; `TimeoutStopSec=30`; an external poweroff still recovers consistently |
+| high RSS under load | mmap + caches + archive caches warm | inspect admin RSS, lower `unpacked_archive_cache_mib`/`pdf_tile_cache_mib`, restart |
+| covers/thumbnails missing but files readable | cache dir wiped or unwritable | correct `cache_dir` permissions; covers regenerate on demand |
+| library root under `/home` rejected by the module | hardened unit `ProtectHome=true`; `nix/module.nix` asserts home roots are unsupported | move the library to `/srv` or another non-home mount point |
+
+## Upgrading
+
+```sh
+# pin/update the flake input, then:
+nix flake update luthesca
+nix build .#default
+sudo nixos-rebuild switch        # NixOS module deployment
+```
+
+Stop the service before replacing the binary when possible (clean WAL
+truncate), back up the data directory, start, and confirm `/health`. Schema
+migrations are forward-only and applied on startup; a downgrade may need the
+backup.
+
+## Limitations (documented, not bugs)
+
+- Linux only; there is no Windows/macOS support and no non-Nix build path.
+- One server process per data directory (SQLite single-writer topology).
+- Reading progress is per chapter/position; there is no OPDS or batch import
+  in this milestone.
+- The client caches **text only** (IndexedDB, novel/book chapters, TOC,
+  metadata). Manga pages, PDF tiles and covers are never persisted in the
+  browser, by design.
+- No password recovery: an administrator must reset accounts.
+- `references/` and initial implementation milestones are tracked in
+  [`InitialIMPL.md`](../InitialIMPL.md); this guide describes the operator
+  surface, not the build plan.

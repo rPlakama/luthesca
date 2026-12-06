@@ -1,0 +1,77 @@
+{
+  "$schema": "internal audit config for scripts/visual-audit.mjs (no external schema)",
+  "viewports": [
+    {
+      "name": "desktop",
+      "width": 1440,
+      "height": 900,
+      "deviceScaleFactor": 1,
+      "mobile": false
+    },
+    {
+      "name": "mobile",
+      "width": 390,
+      "height": 844,
+      "deviceScaleFactor": 2,
+      "mobile": true
+    }
+  ],
+  "themes": ["light", "dark", "adaptive"],
+  "routes": [
+    {
+      "name": "home",
+      "path": "/",
+      "requireNav": true,
+      "requireThemeMatrix": true
+    }
+  ],
+  "timing": {
+    "navigationTimeoutMs": 45000,
+    "settleMs": 1200,
+    "themeSettleMs": 350,
+    "screenshotTimeoutMs": 20000
+  },
+  "assertions": {
+    "maxHorizontalOverflowPx": 1,
+    "requireMain": true,
+    "requireNav": true,
+    "minNavDestinations": 2,
+    "requireLang": true,
+    "requireTitle": true,
+    "requireViewportMeta": true,
+    "requireNonBlank": true,
+    "themeMatrixMustDiffer": true
+  },
+  "setupPages": ["/setup", "/login"],
+  "adaptive": {
+    "prefersColorScheme": "light",
+    "query": {
+      "theme": "auto"
+    },
+    "storage": {
+      "luthesca.theme": "auto",
+      "luthesca.theme_mode": "auto",
+      "luthesca-theme": "auto",
+      "theme": "auto",
+      "themeMode": "auto"
+    },
+    "attributes": {
+      "data-theme": "auto"
+    },
+    "windowProperties": {
+      "LUTHESCA_THEME": "auto"
+    }
+  },
+  "static": {
+    "consoleErrorsAreWarnings": true
+  },
+  "server": {
+    "host": "127.0.0.1"
+  },
+  "browser": {
+    "launchTimeoutMs": 30000
+  },
+  "output": {
+    "dir": ".nix-state/visual-audit"
+  }
+}

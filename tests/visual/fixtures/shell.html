@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Luthesca visual audit fixture</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: #faf8f5;
+        --fg: #1d1b20;
+        --surface: #ffffff;
+        --surface-variant: #e7e0ec;
+        --primary: #6750a4;
+        --nav-bg: #f3edf7;
+        --md-sys-color-background: #faf8f5;
+        --md-sys-color-surface: #ffffff;
+        --md-sys-color-on-surface: #1d1b20;
+        --md-sys-color-primary: #6750a4;
+        --md-sys-color-surface-container: #e7e0ec;
+        --md-sys-color-on-primary: #ffffff;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #141218;
+          --fg: #e6e0e9;
+          --surface: #1d1b20;
+          --surface-variant: #49454f;
+          --primary: #d0bcff;
+          --nav-bg: #211f26;
+          --md-sys-color-background: #141218;
+          --md-sys-color-surface: #1d1b20;
+          --md-sys-color-on-surface: #e6e0e9;
+          --md-sys-color-primary: #d0bcff;
+          --md-sys-color-surface-container: #49454f;
+          --md-sys-color-on-primary: #381e72;
+        }
+      }
+      /* Explicit theme selection wins over the media query (the audit applies
+         data-theme after mount; a real shell drives the same attribute). */
+      html[data-theme="light"] {
+        color-scheme: light;
+        --bg: #faf8f5;
+        --fg: #1d1b20;
+        --surface: #ffffff;
+        --surface-variant: #e7e0ec;
+        --primary: #6750a4;
+        --nav-bg: #f3edf7;
+        --md-sys-color-background: #faf8f5;
+        --md-sys-color-surface: #ffffff;
+        --md-sys-color-on-surface: #1d1b20;
+        --md-sys-color-primary: #6750a4;
+        --md-sys-color-surface-container: #e7e0ec;
+        --md-sys-color-on-primary: #ffffff;
+      }
+      html[data-theme="dark"] {
+        color-scheme: dark;
+        --bg: #141218;
+        --fg: #e6e0e9;
+        --surface: #1d1b20;
+        --surface-variant: #49454f;
+        --primary: #d0bcff;
+        --nav-bg: #211f26;
+        --md-sys-color-background: #141218;
+        --md-sys-color-surface: #1d1b20;
+        --md-sys-color-on-surface: #e6e0e9;
+        --md-sys-color-primary: #d0bcff;
+        --md-sys-color-surface-container: #49454f;
+        --md-sys-color-on-primary: #381e72;
+      }
+      /* Cover-adaptive palette: distinct from both neutral schemes. */
+      html[data-theme="auto"] {
+        color-scheme: light;
+        --bg: #fff8f0;
+        --fg: #201a17;
+        --surface: #ffeadb;
+        --surface-variant: #f2dac7;
+        --primary: #7d5260;
+        --nav-bg: #f5e9de;
+        --md-sys-color-background: #fff8f0;
+        --md-sys-color-surface: #ffeadb;
+        --md-sys-color-on-surface: #201a17;
+        --md-sys-color-primary: #7d5260;
+        --md-sys-color-surface-container: #f2dac7;
+        --md-sys-color-on-primary: #ffffff;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        min-height: 100%;
+        background: var(--bg);
+        color: var(--fg);
+        font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+      }
+      nav[aria-label="Primary"] {
+        position: fixed;
+        inset: 0 auto 0 0;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        width: 240px;
+        min-height: 100vh;
+        padding: 16px 12px;
+        background: var(--nav-bg);
+        border-right: 1px solid var(--surface-variant);
+      }
+      nav[aria-label="Primary"] a {
+        display: block;
+        padding: 12px 16px;
+        border-radius: 999px;
+        color: var(--fg);
+        text-decoration: none;
+        font-weight: 500;
+      }
+      nav[aria-label="Primary"] a[aria-current="page"] {
+        background: var(--primary);
+        color: var(--surface);
+      }
+      main {
+        margin-left: 240px;
+        padding: 32px 24px;
+        max-width: 1100px;
+      }
+      main h1 {
+        margin-top: 0;
+        font-size: clamp(1.6rem, 4vw, 2.4rem);
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+        gap: 16px;
+        margin-top: 24px;
+      }
+      .card {
+        display: flex;
+        flex-direction: column;
+        justify-content: flex-end;
+        gap: 8px;
+        min-height: 210px;
+        padding: 12px;
+        border-radius: 24px;
+        background: var(--surface);
+        border: 1px solid var(--surface-variant);
+      }
+      .card .cover {
+        flex: 1;
+        border-radius: 16px;
+        background: var(--surface-variant);
+      }
+      .card strong {
+        font-size: 0.95rem;
+      }
+      @media (max-width: 839px) {
+        nav[aria-label="Primary"] {
+          width: 80px;
+          padding: 12px 8px;
+          align-items: center;
+        }
+        nav[aria-label="Primary"] a {
+          padding: 10px;
+          font-size: 0.75rem;
+          text-align: center;
+        }
+        main {
+          margin-left: 80px;
+          padding: 24px 16px;
+        }
+      }
+      @media (max-width: 599px) {
+        nav[aria-label="Primary"] {
+          position: fixed;
+          inset: auto 0 0 0;
+          width: 100%;
+          min-height: 64px;
+          flex-direction: row;
+          justify-content: space-around;
+          align-items: center;
+          padding: 4px 8px;
+          border-right: 0;
+          border-top: 1px solid var(--surface-variant);
+          z-index: 10;
+        }
+        nav[aria-label="Primary"] a {
+          padding: 8px 10px;
+          font-size: 0.75rem;
+        }
+        main {
+          margin-left: 0;
+          padding: 20px 12px 88px;
+        }
+        .grid {
+          grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
+          gap: 12px;
+        }
+        .card {
+          min-height: 180px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <nav aria-label="Primary">
+      <a href="#home" aria-current="page">Home</a>
+      <a href="#library">Library</a>
+      <a href="#collections">Collections</a>
+      <a href="#history">History</a>
+      <a href="#account">Account</a>
+    </nav>
+    <main id="main">
+      <h1>Luthesca</h1>
+      <p>
+        Static fixture used by <code>scripts/visual-audit.mjs --self-test</code> to prove the
+        headless Chromium harness (CDP, screenshots, overflow and landmark assertions) before
+        the real M3 shell from T4.3 lands. It is not shipped and is never served by the server.
+      </p>
+      <section aria-label="Library">
+        <div class="grid">
+          <article class="card"><span class="cover"></span><strong>Fixture Work 1</strong></article>
+          <article class="card"><span class="cover"></span><strong>Fixture Work 2</strong></article>
+          <article class="card"><span class="cover"></span><strong>Fixture Work 3</strong></article>
+          <article class="card"><span class="cover"></span><strong>Fixture Work 4</strong></article>
+          <article class="card"><span class="cover"></span><strong>Fixture Work 5</strong></article>
+          <article class="card"><span class="cover"></span><strong>Fixture Work 6</strong></article>
+        </div>
+      </section>
+    </main>
+    <script type="module">
+      // Cover-adaptive profile hook: mirror the storage/query contract the real
+      // shell is expected to consume (see tests/visual/audit.config.json).
+      const params = new URLSearchParams(window.location.search);
+      let stored = "";
+      try {
+        stored = localStorage.getItem("luthesca.theme") || localStorage.getItem("theme") || "";
+      } catch {
+        stored = "";
+      }
+      const requested = params.get("theme") || stored || "";
+      const theme = requested === "adaptive" ? "auto" : requested;
+      if (theme === "auto" || theme === "light" || theme === "dark") {
+        document.documentElement.setAttribute("data-theme", theme);
+      }
+      // Documented palette hook the real shell is expected to expose: the
+      // visual audit calls setTheme()/dispatches "luthesca:theme" after mount.
+      window.Luthesca = {
+        setTheme(value) {
+          const next = value === "adaptive" ? "auto" : value;
+          document.documentElement.setAttribute("data-theme", next);
+        },
+      };
+      window.__luthescaFixtureReady = true;
+    </script>
+  </body>
+</html>
