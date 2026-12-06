@@ -1,0 +1,427 @@
+/**
+ * Luthesca — Settings (T4.3 §B.1.4/B.1.5).
+ *
+ * Sections: appearance (theme + M3 color knobs through the WASM palette
+ * engine), reading presets and prose typography, the T5.1 text-only cache
+ * ("Clear Text Cache" wired to `TextCache.clearAll()`), account summary with
+ * the account switcher, and about/diagnostics.
+ *
+ * F1: the chapter prefetch default (`autoPrefetch = 2`) is surfaced and
+ * asserted by the shell E2E test.
+ * F3: replaying the offline progress queue is delegated to the app-level
+ * `ctx.flushProgressQueue()` helper, which only flushes rows belonging to the
+ * currently signed-in account (strict multi-account isolation).
+ *
+ * No bundler, no framework, no inline handlers.
+ */
+
+import { api } from "../api.js";
+import {
+  button,
+  clear,
+  formatBytes,
+  formatCount,
+  h,
+} from "./ui.js";
+import {
+  createThemeEngine,
+  loadWasm,
+  paintThemeNow,
+  wasmVersion,
+} from "./wasm-client.js";
+
+const PRESETS = [
+  { value: "warm-paper", label: "Warm Paper" },
+  { value: "sepia", label: "Sepia" },
+  { value: "soft-sage", label: "Soft Sage" },
+  { value: "deep-slate", label: "Deep Slate" },
+  { value: "oled-black", label: "OLED Black" },
+];
+const KNOWN_VARIANTS = ["smart", "vibrant", "tonal_spot", "neutral", "monochrome"];
+const KNOWN_SPECS = ["dms", "2025", "2021"];
+
+export async function renderSettings(ctx) {
+  clear(ctx.root);
+  const view = h("div", { class: "view" });
+  const page = h("div", { class: "page" });
+  const header = h("header", { class: "page-header" });
+  const headerText = h("div", { class: "page-header__text" });
+  headerText.append(
+    h("h1", { class: "page-title", text: "Settings" }),
+    h("p", { class: "page-subtitle", text: "Theme, reading comfort, offline text cache and account." }),
+  );
+  header.append(headerText);
+  page.append(header);
+  const grid = h("div", { class: "settings-grid" });
+  page.append(grid);
+  view.append(page);
+  ctx.root.append(view);
+  ctx.setTitle("Settings");
+
+  const state = {
+    m3: { ...defaultKnobs(ctx.account?.prefs) },
+    themeEngine: null,
+    cacheStats: null,
+  };
+  const disposers = [];
+  const addDisposer = (fn) => { if (typeof fn === "function") disposers.push(fn); };
+
+  /* --------------------------------------------------------------------- */
+  /* Appearance                                                            */
+  /* --------------------------------------------------------------------- */
+  const appearance = settingsCard("Appearance", "Theme and Material 3 dynamic color knobs. Palette updates run in WASM.");
+  const themeRow = h("div", { class: "cluster", attrs: { role: "group", "aria-label": "Color theme" } });
+  for (const [value, label] of [["light", "Light"], ["dark", "Dark"], ["auto", "System"]]) {
+    const themeButton = h("button", {
+      class: "filter-chip",
+      type: "button",
+      text: label,
+      attrs: { "data-theme-choice": value },
+    });
+    themeButton.addEventListener("click", () => {
+      const applied = ctx.shell.applyTheme(value);
+      syncThemeChips(value === "auto" ? "auto" : applied);
+      persistPrefs(ctx, { theme: value });
+    });
+    themeRow.append(themeButton);
+  }
+  appearance.body.append(themeRow);
+
+  const knobGrid = h("div", { class: "grid-auto", attrs: {} });
+  const contrast = selectField("settings-contrast", "Contrast", [
+    ["-1", "Low (-1.0)"], ["-0.5", "Muted (-0.5)"], ["0", "Standard (0.0)"], ["0.5", "High (0.5)"], ["1", "Maximum (1.0)"],
+  ], String(state.m3.contrast));
+  const variant = selectField("settings-variant", "Palette variant", KNOWN_VARIANTS.map((value) => [value, prettyVariant(value)]), state.m3.variant);
+  const spec = selectField("settings-spec", "Material spec", KNOWN_SPECS.map((value) => [value, value.toUpperCase()]), state.m3.spec);
+  const saturation = selectField("settings-saturation", "Saturation", [
+    ["-1", "Greyscale (-1.0)"], ["-0.5", "Calm (-0.5)"], ["0", "Standard (0.0)"], ["0.5", "Expressive (0.5)"], ["1", "Vivid (1.0)"],
+  ], String(state.m3.saturation));
+  for (const control of [contrast, variant, spec, saturation]) knobGrid.append(control.field);
+  const engineNote = h("p", { class: "field__hint", text: "Applying the palette through WebAssembly…" });
+  appearance.body.append(knobGrid, engineNote, buildPalettePreview());
+  grid.append(appearance.element);
+  syncThemeChips(ctx.shell.currentTheme());
+
+  const applyKnobs = async (patch) => {
+    Object.assign(state.m3, patch);
+    persistPrefs(ctx, { m3: state.m3 });
+    const engine = state.themeEngine;
+    if (!engine) return;
+    try {
+      const now = performance.now();
+      if (patch.contrast !== undefined) engine.setContrast(Number(patch.contrast), now, false);
+      if (patch.variant !== undefined) engine.setVariant(String(patch.variant), now, false);
+      if (patch.spec !== undefined) engine.setSpec(String(patch.spec), now, false);
+      if (patch.saturation !== undefined) engine.setSaturation(Number(patch.saturation), now, false);
+      paintThemeNow(engine, { animate: false });
+      refreshPalettePreview();
+    } catch (error) {
+      console.info("[settings] palette update failed:", error?.message ?? error);
+    }
+  };
+  contrast.select.addEventListener("change", () => applyKnobs({ contrast: Number(contrast.select.value) }));
+  variant.select.addEventListener("change", () => applyKnobs({ variant: variant.select.value }));
+  spec.select.addEventListener("change", () => applyKnobs({ spec: spec.select.value }));
+  saturation.select.addEventListener("change", () => applyKnobs({ saturation: Number(saturation.select.value) }));
+
+  loadWasm().then(async () => {
+    state.themeEngine = await createThemeEngine(ctx.shell.currentTheme());
+    if (state.themeEngine) {
+      engineNote.textContent = `WASM palette engine ready — ${state.themeEngine.roleCount} M3 roles.`;
+      refreshPalettePreview();
+    } else {
+      engineNote.textContent = "WASM palette engine unavailable — CSS token fallbacks stay active.";
+    }
+  });
+
+  /* --------------------------------------------------------------------- */
+  /* Reading                                                               */
+  /* --------------------------------------------------------------------- */
+  const reading = settingsCard("Reading", "Reading presets and prose typography for reflowable books.");
+  const presetGrid = h("div", { class: "preset-grid", attrs: { "data-preset-group": "" } });
+  const activePreset = String(ctx.account?.prefs?.reading_preset ?? "warm-paper");
+  for (const preset of PRESETS) {
+    const presetButton = h("button", {
+      class: "preset-card",
+      type: "button",
+      attrs: { "data-preset": preset.value, "aria-pressed": String(preset.value === activePreset) },
+    });
+    presetButton.append(
+      h("span", { class: "preset-card__swatch", text: "Aa" }),
+      h("span", { text: preset.label }),
+    );
+    presetButton.addEventListener("click", () => {
+      for (const sibling of presetGrid.querySelectorAll("[data-preset]")) {
+        sibling.setAttribute("aria-pressed", String(sibling === presetButton));
+      }
+      preview.setAttribute("data-reading-preset", preset.value);
+      persistPrefs(ctx, { reading_preset: preset.value });
+      if (ctx.account) ctx.account.prefs.reading_preset = preset.value;
+    });
+    presetGrid.append(presetButton);
+  }
+  const preview = h("div", { class: "reader-prose", attrs: { "data-reading-preset": activePreset, "aria-hidden": "false" } });
+  preview.append(
+    h("p", { text: "The quiet library hummed as pages turned. Warm paper, sepia, sage and slate keep long reading sessions comfortable — the prose surface never inherits a neon cover palette." }),
+    h("p", { text: "Line length, size and spacing are persisted to your account choices and replayed on every device." }),
+  );
+  const typographyControls = h("div", { class: "grid-auto" });
+  const fontField = rangeField("settings-font-size", "Font size", 14, 28, 1, Number(ctx.account?.prefs?.reader?.font_size ?? 18), (value) => {
+    preview.style.setProperty("--reading-font-size", `${value}px`);
+    updateReaderPrefs(ctx, { font_size: value });
+  });
+  const lineField = rangeField("settings-line-height", "Line height", 1.35, 2, 0.05, Number(ctx.account?.prefs?.reader?.line_height ?? 1.6), (value) => {
+    preview.style.setProperty("--reading-line-height", String(value));
+    updateReaderPrefs(ctx, { line_height: value });
+  });
+  const measureField = rangeField("settings-measure", "Line length (ch)", 50, 80, 1, Number(ctx.account?.prefs?.reader?.measure ?? 68), (value) => {
+    preview.style.setProperty("--reading-measure", `${value}ch`);
+    updateReaderPrefs(ctx, { measure: value });
+  });
+  for (const field of [fontField, lineField, measureField]) typographyControls.append(field.field);
+  reading.body.append(presetGrid, preview, typographyControls);
+  grid.append(reading.element);
+
+  /* --------------------------------------------------------------------- */
+  /* Text cache (T5.1)                                                     */
+  /* --------------------------------------------------------------------- */
+  const cacheCard = settingsCard("Client text cache", "Strictly text & metadata for reflowable books — images and covers are never persisted.");
+  const cacheStats = h("dl", { class: "cache-stats" });
+  const cacheStatus = h("p", { class: "field__hint" });
+  const cacheActions = h("div", { class: "page-actions" });
+  const clearButton = button("Clear Text Cache", {
+    variant: "tonal",
+    icon: "trash",
+    onClick: () => clearTextCache(),
+  });
+  const syncButton = button("Sync queued progress", {
+    variant: "outlined",
+    icon: "refresh",
+    onClick: () => syncProgressQueue(),
+  });
+  cacheActions.append(clearButton, syncButton);
+  cacheCard.body.append(cacheStats, cacheStatus, cacheActions);
+  grid.append(cacheCard.element);
+
+  async function refreshCacheStats() {
+    clear(cacheStats);
+    if (!ctx.cache) {
+      cacheStatus.textContent = "IndexedDB is unavailable in this browser profile — the text cache is disabled.";
+      clearButton.disabled = true;
+      syncButton.disabled = true;
+      return;
+    }
+    try {
+      const stats = await ctx.cache.stats();
+      state.cacheStats = stats;
+      const rows = [
+        ["Cached chapters", formatCount(stats.chapters)],
+        ["TOCs cached", formatCount(stats.tocs)],
+        ["Metadata entries", formatCount(stats.metadata)],
+        ["Size", `${formatBytes(stats.sizeBytes)} / ${formatBytes(stats.maxBytes)}`],
+        ["Evictions", formatCount(stats.evictions)],
+        ["Queued progress", formatCount(stats.pendingProgress)],
+      ];
+      for (const [label, value] of rows) {
+        cacheStats.append(h("div", {}, h("dt", { text: label }), h("dd", { text: value })));
+      }
+      cacheStatus.textContent = `Prefetch: ${ctx.textCacheAutoPrefetch ?? 2} chapters ahead · ETag revalidation on every open.`;
+      syncButton.disabled = stats.pendingProgress === 0;
+      if (ctx.debug) ctx.debug.patch("settings", { cache: stats });
+    } catch (error) {
+      cacheStatus.textContent = `Could not read cache statistics: ${error?.message ?? error}`;
+    }
+  }
+
+  async function clearTextCache() {
+    if (!ctx.cache) return;
+    clearButton.disabled = true;
+    try {
+      await ctx.cache.clearAll();
+      await refreshCacheStats();
+      ctx.shell.notify("Text cache cleared — offline progress queue kept.");
+      if (ctx.debug) ctx.debug.patch("settings", { cacheClearedAt: Date.now() });
+    } catch (error) {
+      ctx.shell.reportError(error, "Could not clear the text cache");
+    } finally {
+      clearButton.disabled = false;
+    }
+  }
+
+  async function syncProgressQueue() {
+    syncButton.disabled = true;
+    try {
+      const result = await ctx.flushProgressQueue();
+      await refreshCacheStats();
+      if (result?.flushed > 0) ctx.shell.notify(`Synced ${result.flushed} queued progress update(s).`);
+      else if (result?.blocked) ctx.shell.notify("Queued updates belong to another account — sign in as that account to sync them.");
+      else if (result?.error) ctx.shell.notify(`Progress sync failed: ${result.error}`, { error: true });
+      else ctx.shell.notify("No queued progress to sync.");
+    } catch (error) {
+      ctx.shell.reportError(error, "Could not sync queued progress");
+    }
+  }
+
+  refreshCacheStats();
+
+  /* --------------------------------------------------------------------- */
+  /* Account                                                               */
+  /* --------------------------------------------------------------------- */
+  const account = settingsCard("Account", "Session, role and permitted libraries.");
+  const accountInfo = h("dl", { class: "info-grid" });
+  accountInfo.append(
+    infoItem("Username", `@${ctx.account?.username ?? "—"}`),
+    infoItem("Display name", ctx.account?.displayName ?? "—"),
+    infoItem("Role", ctx.account?.role === "admin" ? "Administrator" : "Reader"),
+    infoItem("Libraries", (ctx.libraries ?? []).map((library) => library.name).join(", ") || "All permitted roots"),
+  );
+  const accountActions = h("div", { class: "page-actions" });
+  accountActions.append(
+    button("Switch account…", { variant: "outlined", icon: "switch", onClick: () => ctx.shell.openAccountSwitcher() }),
+    button("Sign out", { variant: "text", icon: "logout", onClick: () => ctx.signOut() }),
+  );
+  account.body.append(accountInfo, accountActions);
+  grid.append(account.element);
+
+  /* --------------------------------------------------------------------- */
+  /* About                                                                 */
+  /* --------------------------------------------------------------------- */
+  const about = settingsCard("About & offline", "Version, WASM package and the offline reading contract.");
+  const aboutInfo = h("dl", { class: "cache-stats" });
+  about.body.append(aboutInfo, h("p", {
+    class: "field__hint",
+    text: "Offline reading works for reflowable formats (EPUB/FB2/TXT/MD). Progress made offline is queued in IndexedDB and replayed through PUT /api/v1/progress when this account is active.",
+  }));
+  grid.append(about.element);
+  wasmVersion().then((version) => {
+    aboutInfo.append(
+      h("div", {}, h("dt", { text: "WASM crate" }), h("dd", { text: version ?? "unavailable" })),
+      h("div", {}, h("dt", { text: "App" }), h("dd", { text: "Luthesca web shell 0.1.0" })),
+      h("div", {}, h("dt", { text: "Prefetch" }), h("dd", { text: `${ctx.textCacheAutoPrefetch ?? 2} chapters` })),
+      h("div", {}, h("dt", { text: "Offline queue" }), h("dd", { text: `${formatCount(state.cacheStats?.pendingProgress ?? 0)} pending` })),
+    );
+  });
+
+  /* --------------------------------------------------------------------- */
+  /* Wiring helpers                                                        */
+  /* --------------------------------------------------------------------- */
+  function syncThemeChips(value) {
+    for (const chip of themeRow.querySelectorAll("[data-theme-choice]")) {
+      chip.setAttribute("aria-pressed", String(chip.dataset.themeChoice === value));
+    }
+  }
+
+  function refreshPalettePreview() {
+    const previewRow = document.getElementById("settings-palette-preview");
+    if (!previewRow) return;
+    clear(previewRow);
+    for (const role of ["primary", "secondary", "tertiary", "surface-container", "error"]) {
+      const swatch = h("span", { class: "palette-swatch", attrs: { title: role } });
+      const value = getComputedStyle(document.documentElement).getPropertyValue(`--md-sys-color-${role}`).trim();
+      if (value) swatch.style.setProperty("background-color", value);
+      previewRow.append(swatch);
+    }
+  }
+
+  function buildPalettePreview() {
+    const row = h("div", { class: "series-hero__palette", id: "settings-palette-preview", attrs: { "aria-label": "Current M3 palette roles" } });
+    return row;
+  }
+
+  // Reflect the effective theme when the user toggles it elsewhere.
+  const onThemeEvent = () => syncThemeChips(ctx.shell.currentTheme());
+  window.addEventListener("luthesca:thememodechange", onThemeEvent);
+  addDisposer(() => window.removeEventListener("luthesca:thememodechange", onThemeEvent));
+
+  return () => {
+    for (const dispose of disposers.splice(0)) {
+      try { dispose(); } catch { /* keep disposing */ }
+    }
+  };
+}
+
+/* ------------------------------------------------------------------------- */
+/* Control builders                                                          */
+/* ------------------------------------------------------------------------- */
+function settingsCard(title, subtitle) {
+  const element = h("section", { class: "settings-card" });
+  element.append(
+    h("h2", { class: "settings-card__title", text: title }),
+    h("p", { class: "settings-card__subtitle", text: subtitle }),
+  );
+  const body = h("div", { class: "stack" });
+  element.append(body);
+  return { element, body };
+}
+
+function selectField(id, label, options, value) {
+  const field = h("div", { class: "field" });
+  field.append(h("label", { class: "field__label", attrs: { for: id }, text: label }));
+  const select = h("select", { class: "select-field", id, name: id });
+  for (const [optionValue, optionLabel] of options) {
+    const option = h("option", { value: optionValue, text: optionLabel });
+    if (optionValue === value) option.selected = true;
+    select.append(option);
+  }
+  field.append(select);
+  return { field, select };
+}
+
+function rangeField(id, label, min, max, step, value, onInput) {
+  const field = h("div", { class: "field" });
+  field.append(h("label", { class: "field__label", attrs: { for: id }, text: label }));
+  const input = h("input", {
+    class: "text-field",
+    id,
+    name: id,
+    type: "range",
+    value: String(value),
+    attrs: { min: String(min), max: String(max), step: String(step) },
+  });
+  const output = h("span", { class: "field__hint", text: String(value) });
+  input.addEventListener("input", () => {
+    output.textContent = input.value;
+    onInput(Number(input.value));
+  });
+  field.append(input, output);
+  return { field, input };
+}
+
+function infoItem(label, value) {
+  return h("div", {}, h("dt", { text: label }), h("dd", { text: value }));
+}
+
+function defaultKnobs(prefs) {
+  const m3 = prefs?.m3 && typeof prefs.m3 === "object" ? prefs.m3 : {};
+  return {
+    contrast: Number.isFinite(Number(m3.contrast)) ? Number(m3.contrast) : 0,
+    saturation: Number.isFinite(Number(m3.saturation)) ? Number(m3.saturation) : 0,
+    variant: KNOWN_VARIANTS.includes(m3.variant) ? m3.variant : "smart",
+    spec: KNOWN_SPECS.includes(m3.spec) ? m3.spec : "dms",
+  };
+}
+
+function prettyVariant(value) {
+  return { smart: "Smart (auto)", vibrant: "Vibrant", tonal_spot: "Tonal Spot", neutral: "Neutral", monochrome: "Monochrome" }[value] ?? value;
+}
+
+let prefsTimer = 0;
+function persistPrefs(ctx, patch) {
+  if (ctx.account) {
+    ctx.account.prefs = { ...(ctx.account.prefs ?? {}), ...patch };
+  }
+  clearTimeout(prefsTimer);
+  prefsTimer = setTimeout(() => {
+    api.prefs.patch(patch).catch(() => {
+      /* preference persistence is best-effort */
+    });
+  }, 250);
+}
+
+function updateReaderPrefs(ctx, patch) {
+  const reader = { ...((ctx.account?.prefs ?? {}).reader ?? {}), ...patch };
+  if (ctx.account) {
+    ctx.account.prefs = { ...(ctx.account.prefs ?? {}), reader };
+  }
+  persistPrefs(ctx, { reader });
+}

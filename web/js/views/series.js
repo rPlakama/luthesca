@@ -1,0 +1,277 @@
+/**
+ * Luthesca — Series / Work detail (T4.3 §B.1.4).
+ *
+ * Stacked layout on Compact (< 840px) and the 38% / 62% split 2-pane layout on
+ * Expanded+ — both supplied by T4.2's `.series-layout`, so this view only
+ * composes the hero aside (cover, metadata, Continue split button) and the
+ * chapter list main pane.
+ *
+ * Cover-adaptive theming: the server-cached M3 palette (`dark_json` /
+ * `light_json`) is applied through the WASM theme engine with the 160ms
+ * `PaletteMotion` crossfade; the T4.2 resting palette returns on unmount.
+ *
+ * No bundler, no framework, no inline handlers.
+ */
+
+import { api } from "../api.js";
+import {
+  badge,
+  clear,
+  errorState,
+  formatLabel,
+  formatTime,
+  h,
+  mediaTypeLabel,
+  pct,
+  progressLinear,
+  svg,
+} from "./ui.js";
+import { initMenus, initSplitButtons } from "../components.js";
+import { applyWorkPalette } from "./wasm-client.js";
+
+export async function renderSeries(ctx) {
+  clear(ctx.root);
+  const workId = ctx.params.id;
+  const view = h("div", { class: "view" });
+  ctx.root.append(view);
+  const loading = h("div", { class: "page" }, h("p", { class: "muted", text: "Loading title…" }));
+  view.append(loading);
+  ctx.setTitle("Title");
+
+  let paletteHandle = null;
+  try {
+    const work = await api.works.get(workId, { signal: ctx.signal });
+    if (!work) throw new Error("empty response");
+    loading.remove();
+    ctx.setTitle(work.title);
+    paletteHandle = await applyWorkPalette(work, { mode: ctx.themeMode?.() ?? "dark" });
+    if (paletteHandle) ctx.onDispose(() => paletteHandle.destroy());
+
+    const page = h("div", { class: "page" });
+    const layout = h("div", { class: "series-layout" });
+    const aside = h("aside", { class: "series-layout__aside series-layout__aside--sticky" });
+    const main = h("section", { class: "series-layout__main", attrs: { "aria-label": `${work.title} chapters` } });
+    aside.append(buildHero(work, ctx));
+    main.append(buildChapterPane(work, ctx));
+    layout.append(aside, main);
+    page.append(layout);
+    view.append(page);
+    if (work.summary) {
+      page.append(
+        h("section", { class: "section" },
+          h("h2", { class: "section__title", text: "About this title" }),
+          h("p", { class: "muted", text: work.summary }),
+        ),
+      );
+    }
+    const paletteSwatches = buildPaletteSwatches(work);
+    if (paletteSwatches) aside.append(paletteSwatches);
+  } catch (error) {
+    loading.remove();
+    view.append(
+      errorState({
+        title: error?.status === 404 ? "Title not found" : "Could not load this title",
+        text: errorText(error),
+        onRetry: () => renderSeries(ctx),
+      }),
+    );
+  }
+
+  return () => {
+    if (paletteHandle) paletteHandle.destroy();
+  };
+}
+
+function buildHero(work, ctx) {
+  const hero = h("div", { class: "series-hero" });
+  const cover = h("div", { class: "series-hero__cover" });
+  const frame = h("div", { class: "hero-cover" });
+  if (work.coverUrl || work.id) {
+    const revision = work.updatedAt ? String(work.updatedAt).slice(-8) : undefined;
+    const image = h("img", {
+      src: work.coverUrl || api.coverUrl(work.id, "full", revision),
+      alt: `Cover of ${work.title}`,
+      loading: "eager",
+      decoding: "async",
+    });
+    image.addEventListener("error", () => image.remove(), { once: true });
+    frame.append(image);
+  }
+  cover.append(frame);
+  hero.append(cover);
+
+  const heading = h("div", {});
+  heading.append(h("h1", { class: "series-hero__title", text: work.title }));
+  const subtitleBits = [];
+  if (work.author) subtitleBits.push(work.author);
+  subtitleBits.push(mediaTypeLabel(work.mediaType));
+  heading.append(h("p", { class: "page-subtitle", text: subtitleBits.join(" · ") }));
+  const tags = h("div", { class: "tag-row" });
+  tags.append(badge(formatLabel(work.format)));
+  tags.append(badge(`${work.chapterCount || work.chapters.length} chapters`));
+  if (work.pageCount) tags.append(badge(`${work.pageCount} pages`));
+  if (work.language) tags.append(badge(work.language));
+  for (const tag of work.tags.slice(0, 4)) tags.append(badge(tag));
+  heading.append(tags);
+  hero.append(heading);
+
+  // Continue split button (§B.1.3 L filled): [ ▶ Continue Ch. N | ▾ ]
+  const progress = work.progress;
+  const startChapter = progress?.chapterIdx ?? 1;
+  const continueLabel = progress && pct(progress) > 0 ? `Continue Ch. ${startChapter}` : "Start reading";
+  const splitWrapper = h("div", {
+    class: "split-button split-button--filled",
+    attrs: { "data-size": "l", role: "group", "aria-label": "Reading actions" },
+  });
+  const main = h("button", { class: "split-button__main", type: "button" });
+  main.append(svg("play"), h("span", { class: "split-button__label", text: continueLabel }));
+  main.addEventListener("click", () => ctx.navigate(`/reader/${encodeURIComponent(work.id)}?chapter=${startChapter}`));
+  const trigger = h("button", {
+    class: "split-button__trigger",
+    type: "button",
+    attrs: {
+      "data-menu-trigger": "",
+      "aria-haspopup": "menu",
+      "aria-expanded": "false",
+      "aria-controls": `menu-series-actions-${safeId(work.id)}`,
+      "aria-label": "More reading actions",
+    },
+  });
+  trigger.append(svg("chevron", "split-button__chevron"));
+  splitWrapper.append(main, trigger);
+  const menu = buildSeriesActionsMenu(work, ctx, startChapter);
+  const actions = h("div", { class: "series-hero__actions" }, splitWrapper, menu);
+  hero.append(actions);
+
+  const details = h("dl", { class: "info-grid" });
+  const addInfo = (label, value) => {
+    if (value === undefined || value === null || value === "") return;
+    details.append(h("div", {}, h("dt", { text: label }), h("dd", { text: String(value) })));
+  };
+  addInfo("Format", formatLabel(work.format));
+  addInfo("Pipeline", work.renderPipeline === "pages" ? "Fixed pages" : "Reflowable text");
+  addInfo("Added", formatTime(work.addedAt, { relative: false }));
+  addInfo("Updated", formatTime(work.updatedAt, { relative: false }));
+  addInfo("Chapters", String(work.chapters.length || work.chapterCount || "—"));
+  if (progress) {
+    addInfo("Progress", `${Math.round(pct(progress))}%`);
+    if (progress.updatedAt) addInfo("Last read", formatTime(progress.updatedAt));
+  }
+  hero.append(details);
+
+  if (progress && pct(progress) > 0) {
+    hero.append(progressLinear(pct(progress), "Overall reading progress"));
+  }
+  return hero;
+}
+
+function buildSeriesActionsMenu(work, ctx, startChapter) {
+  const menu = h("div", {
+    class: "rounded-menu",
+    id: `menu-series-actions-${safeId(work.id)}`,
+    popover: "",
+    attrs: { role: "menu", "aria-label": "Reading actions" },
+  });
+  const items = [
+    { value: "start", label: "Start from Chapter 1" },
+    { value: "jump", label: "Jump to chapter…" },
+    { value: "complete", label: "Mark complete" },
+  ];
+  for (const item of items) {
+    const buttonEl = h("button", {
+      class: "menu-item",
+      type: "button",
+      attrs: { role: "menuitem", "data-value": item.value, tabindex: "-1" },
+    });
+    buttonEl.append(svg(item.value === "complete" ? "check" : "toc", "menu-item__icon"),
+      h("span", { class: "menu-item__text", text: item.label }));
+    menu.append(buttonEl);
+  }
+  menu.addEventListener("menuitemselect", async (event) => {
+    const action = event.detail?.value;
+    if (action === "start") {
+      ctx.navigate(`/reader/${encodeURIComponent(work.id)}?chapter=1`);
+    } else if (action === "jump") {
+      const target = work.chapters.find((chapter) => chapter.idx === startChapter) ?? work.chapters[0];
+      ctx.navigate(`/reader/${encodeURIComponent(work.id)}?chapter=${target?.idx ?? 1}`);
+    } else if (action === "complete") {
+      try {
+        await api.progress.put(work.id, { chapter_idx: work.chapterCount || 1, pct: 1, completed: true });
+        ctx.shell.notify(`Marked “${work.title}” complete`);
+      } catch (error) {
+        ctx.shell.reportError(error, "Could not mark this title complete");
+      }
+    }
+  });
+  // T4.2 menu behaviour for dynamically rendered menus.
+  if (typeof requestAnimationFrame === "function") {
+    requestAnimationFrame(() => {
+      initSplitButtons(menu.parentElement ?? document);
+      initMenus(menu.parentElement ?? document);
+    });
+  }
+  return menu;
+}
+
+function buildChapterPane(work, ctx) {
+  const pane = h("div", { class: "stack" });
+  const header = h("div", { class: "section__header" });
+  header.append(
+    h("h2", { class: "section__title", text: "Chapters" }),
+    h("p", { class: "section__subtitle", text: `${work.chapters.length || work.chapterCount} total` }),
+  );
+  pane.append(header);
+  if (!work.chapters || work.chapters.length === 0) {
+    pane.append(h("p", { class: "muted", text: "This title has no chapter index yet. Run a scan to refresh it." }));
+    return pane;
+  }
+  const list = h("ol", { class: "chapter-list" });
+  const activeChapter = work.progress?.chapterIdx ?? null;
+  for (const chapter of work.chapters) {
+    const link = h("a", {
+      class: "chapter-row",
+      attrs: {
+        href: `/reader/${encodeURIComponent(work.id)}?chapter=${chapter.idx}`,
+        "aria-current": chapter.idx === activeChapter ? "true" : null,
+      },
+    });
+    link.append(h("span", { class: "chapter-row__index", text: String(chapter.idx).padStart(2, "0") }));
+    link.append(h("span", { class: "chapter-row__text", text: chapter.title || `Chapter ${chapter.idx}` }));
+    const meta = chapter.wordCount
+      ? `${chapter.wordCount.toLocaleString()} words`
+      : chapter.pageCount
+        ? `${chapter.pageCount} pages`
+        : "";
+    if (meta) link.append(h("span", { class: "chapter-row__meta", text: meta }));
+    list.append(h("li", {}, link));
+  }
+  pane.append(list);
+  return pane;
+}
+
+function buildPaletteSwatches(work) {
+  const palette = work.palette;
+  if (!palette || !palette.dark) return null;
+  const row = h("div", { class: "series-hero__palette", attrs: { "aria-label": "Cover palette" } });
+  for (const role of ["primary", "secondary", "tertiary", "surface"]) {
+    const value = palette.dark[role] ?? palette.dark[`md-sys-color-${role}`];
+    if (typeof value !== "string") continue;
+    const swatch = h("span", { class: "palette-swatch", attrs: { title: `${role} ${value}` } });
+    swatch.style.setProperty("background-color", value);
+    row.append(swatch);
+  }
+  return row.childElementCount > 0 ? row : null;
+}
+
+function safeId(value) {
+  return String(value ?? "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 48) || "work";
+}
+
+function errorText(error) {
+  if (!error) return "Unknown error";
+  if (error.status === 404) return "This title is not in your permitted libraries.";
+  if (error.status === 403) return "You do not have access to this library.";
+  if (error.status === 0) return "The server is unreachable.";
+  return error.message || "Unexpected response from the server.";
+}
+

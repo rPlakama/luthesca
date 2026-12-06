@@ -1,0 +1,505 @@
+/* ==========================================================================
+   Luthesca — T4.3 app shell
+   --------------------------------------------------------------------------
+   Concrete shell layer on top of the T4.2 design system: document reset
+   guard, sticky app bar, compact bottom navigation / collapsed rail /
+   expanded drawer, page + view composition primitives.
+   ========================================================================== */
+
+/* --------------------------------------------------------------------------
+   Base document + icon sprite
+   -------------------------------------------------------------------------- */
+body {
+  min-block-size: 100dvh;
+  overflow-wrap: break-word;
+}
+
+/* The `hidden` attribute must always win over component display rules
+   (e.g. `.fatal-error { display: flex }` would otherwise swallow clicks). */
+[hidden] {
+  display: none !important;
+}
+
+.icon-sprite {
+  position: absolute;
+  inline-size: 0;
+  block-size: 0;
+  overflow: hidden;
+}
+
+.app-shell {
+  min-block-size: 100dvh;
+}
+
+.app-shell__main {
+  min-inline-size: 0;
+  padding-block-end: calc(16px + var(--md-sys-safe-area-bottom));
+}
+
+.app-shell__main:focus {
+  outline: none;
+}
+
+.view-root {
+  min-inline-size: 0;
+}
+
+/* --------------------------------------------------------------------------
+   App bar
+   -------------------------------------------------------------------------- */
+.app-shell__appbar {
+  gap: 12px;
+  min-inline-size: 0;
+}
+
+.appbar__brand,
+.nav-rail__brand,
+.nav-drawer__brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--md-sys-color-on-surface);
+  text-decoration: none;
+  border-radius: var(--md-sys-shape-full);
+}
+
+.appbar__brand {
+  flex: none;
+  padding: 8px;
+}
+
+.appbar__brand .md-icon {
+  inline-size: 28px;
+  block-size: 28px;
+  color: var(--md-sys-color-primary);
+}
+
+.appbar__actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  margin-inline-start: auto;
+}
+
+.search-pill {
+  display: flex;
+  flex: 1 1 320px;
+  align-items: center;
+  gap: 10px;
+  min-inline-size: 0;
+  max-inline-size: 640px;
+  min-block-size: 48px;
+  padding: 0 12px 0 16px;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--md-sys-shape-full);
+  background: var(--md-sys-color-surface-container-high);
+  color: var(--md-sys-color-on-surface-variant);
+  font: var(--md-sys-typescale-body-large);
+  text-align: start;
+  cursor: pointer;
+}
+
+.search-pill:hover {
+  background: var(--md-sys-color-surface-container-highest);
+}
+
+.search-pill .md-icon {
+  flex: none;
+  inline-size: 20px;
+  block-size: 20px;
+}
+
+.search-pill__label {
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.search-pill__key {
+  flex: none;
+  font-size: 0.78rem;
+}
+
+.account-pill {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-block-size: 40px;
+  max-inline-size: 220px;
+  padding: 4px 10px 4px 4px;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--md-sys-shape-full);
+  background: var(--md-sys-color-surface-container);
+  color: var(--md-sys-color-on-surface);
+  font: var(--md-sys-typescale-label-large);
+  cursor: pointer;
+}
+
+.account-pill:hover {
+  background: var(--md-sys-color-surface-container-high);
+}
+
+.account-pill__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-pill__chevron {
+  flex: none;
+  inline-size: 18px;
+  block-size: 18px;
+  fill: currentColor;
+  transition: transform var(--md-sys-motion-standard) var(--md-sys-motion-easing-emphasized);
+}
+
+.account-pill[aria-expanded="true"] .account-pill__chevron {
+  transform: rotate(180deg);
+}
+
+.avatar {
+  display: grid;
+  flex: none;
+  place-items: center;
+  inline-size: 32px;
+  block-size: 32px;
+  border-radius: var(--md-sys-shape-full);
+  background: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+  font: var(--md-sys-typescale-label-large);
+  text-transform: uppercase;
+}
+
+/* Scan HUD in the app bar (compact + medium). */
+.app-shell__scan {
+  display: none;
+  flex: 0 1 240px;
+  align-items: center;
+  gap: 12px;
+  min-inline-size: 0;
+}
+
+.scan-status__label {
+  overflow: hidden;
+  color: var(--md-sys-color-on-surface-variant);
+  font: var(--md-sys-typescale-label-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* --------------------------------------------------------------------------
+   Navigation: bottom bar (compact) / rail (medium) / drawer (large)
+   -------------------------------------------------------------------------- */
+.app-shell__rail > .nav-rail,
+.app-shell__drawer > .nav-drawer {
+  flex: 1 1 auto;
+  min-block-size: 100%;
+}
+
+.nav-rail__list,
+.nav-drawer__list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-inline-size: 0;
+}
+
+.nav-rail__brand {
+  justify-content: center;
+  min-block-size: 56px;
+  color: var(--md-sys-color-primary);
+}
+
+.nav-rail__brand .md-icon {
+  inline-size: 28px;
+  block-size: 28px;
+}
+
+.nav-rail__item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  min-block-size: 56px;
+  padding: 8px 4px;
+  border-radius: var(--md-sys-shape-lg);
+  color: var(--md-sys-color-on-surface-variant);
+  font: var(--md-sys-typescale-label-small);
+  text-decoration: none;
+  text-align: center;
+}
+
+.nav-rail__item:hover {
+  background: var(--md-sys-color-surface-container);
+}
+
+.nav-rail__item[aria-current="page"],
+.nav-rail__item[aria-selected="true"] {
+  background: var(--md-sys-color-secondary-container);
+  color: var(--md-sys-color-on-secondary-container);
+}
+
+.nav-rail__icon {
+  display: grid;
+  place-items: center;
+  inline-size: 40px;
+  block-size: 28px;
+  border-radius: var(--md-sys-shape-full);
+}
+
+.nav-rail__icon .md-icon {
+  inline-size: 22px;
+  block-size: 22px;
+}
+
+.nav-rail__label {
+  max-inline-size: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nav-rail__footer {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  margin-block-start: auto;
+  padding-block-end: 12px;
+}
+
+.nav-drawer__brand {
+  min-block-size: 56px;
+  margin-block-end: 8px;
+  padding: 8px 16px;
+  font: var(--md-sys-typescale-title-medium);
+  letter-spacing: var(--md-sys-typescale-title-medium-tracking);
+}
+
+.nav-drawer__brand .md-icon {
+  inline-size: 26px;
+  block-size: 26px;
+  color: var(--md-sys-color-primary);
+}
+
+.nav-drawer__item .md-icon {
+  flex: none;
+  inline-size: 22px;
+  block-size: 22px;
+  fill: currentColor;
+}
+
+.nav-drawer__item[aria-current="page"] .md-icon,
+.nav-drawer__item[aria-selected="true"] .md-icon {
+  color: inherit;
+}
+
+.nav-drawer__footer {
+  margin-block-start: auto;
+  padding: 16px;
+}
+
+.scan-status--drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-inline-size: 0;
+  padding: 12px;
+  border-radius: var(--md-sys-shape-md);
+  background: var(--md-sys-color-surface-container);
+}
+
+.scan-status--rail .progress-circular {
+  --_progress-size: 32px;
+}
+
+/* Bottom navigation list wrapper — items are generated by shell.js. */
+.bottom-nav__list {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: stretch;
+  justify-content: space-around;
+  gap: 4px;
+  min-inline-size: 0;
+}
+
+.bottom-nav__item .md-icon {
+  inline-size: 22px;
+  block-size: 22px;
+}
+
+.bottom-nav__label {
+  max-inline-size: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Compact: fixed bottom bar so it always sits in the thumb zone. */
+@media (max-width: 599.98px) {
+  .app-shell__bottom-nav {
+    position: fixed;
+    inset-inline: 0;
+    inset-block-end: 0;
+    z-index: 30;
+  }
+
+  .app-shell__main {
+    padding-block-end: calc(88px + var(--md-sys-safe-area-bottom));
+  }
+
+  /* Keep snackbars clear of the fixed compact bottom navigation. */
+  .snackbar-host {
+    inset-block-end: calc(88px + var(--md-sys-safe-area-bottom));
+  }
+
+  .app-shell__scan {
+    flex-basis: 96px;
+  }
+
+  .search-pill {
+    flex-basis: 48px;
+    inline-size: 48px;
+    min-inline-size: 48px;
+    max-inline-size: 48px;
+    min-block-size: 48px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .search-pill__label,
+  .search-pill__key {
+    display: none;
+  }
+
+  .app-shell__appbar {
+    padding-inline: 8px;
+  }
+
+  .account-pill__name,
+  .account-pill__chevron {
+    display: none;
+  }
+
+  .account-pill {
+    padding: 4px;
+  }
+}
+
+@media (min-width: 600px) {
+  .app-shell__rail {
+    position: sticky;
+    inset-block-start: 0;
+    block-size: 100dvh;
+    overflow-y: auto;
+  }
+
+  .app-shell__appbar {
+    min-block-size: 72px;
+  }
+}
+
+@media (min-width: 840px) {
+  .app-shell__scan {
+    display: flex;
+  }
+}
+
+@media (min-width: 1200px) {
+  .app-shell__drawer {
+    position: sticky;
+    inset-block-start: 0;
+    block-size: 100dvh;
+    overflow-y: auto;
+  }
+}
+
+/* --------------------------------------------------------------------------
+   Generic view composition
+   -------------------------------------------------------------------------- */
+.view {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-inline-size: 0;
+}
+
+.view > .page,
+.view > .page--narrow {
+  min-inline-size: 0;
+}
+
+.page-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  min-inline-size: 0;
+  margin-block: 8px 16px;
+}
+
+.page-header__text {
+  min-inline-size: 0;
+}
+
+.page-title {
+  margin: 0;
+  font: var(--md-sys-typescale-headline-medium);
+  letter-spacing: var(--md-sys-typescale-headline-medium-tracking);
+  overflow-wrap: anywhere;
+}
+
+.page-subtitle {
+  margin-block-start: 6px;
+  color: var(--md-sys-color-on-surface-variant);
+  font: var(--md-sys-typescale-body-medium);
+}
+
+.page-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 10px;
+  border-radius: var(--md-sys-shape-full);
+  background: var(--md-sys-color-surface-container-highest);
+  color: var(--md-sys-color-on-surface-variant);
+  font: var(--md-sys-typescale-label-small);
+  white-space: nowrap;
+}
+
+.badge--primary {
+  background: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+}
+
+.tag-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-inline-size: 0;
+}
+
+.list-divider {
+  block-size: 1px;
+  margin-block: 8px;
+  background: var(--md-sys-color-outline-variant);
+}
+
+.meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  color: var(--md-sys-color-on-surface-variant);
+  font: var(--md-sys-typescale-body-small);
+}

@@ -1,0 +1,583 @@
+/* ==========================================================================
+   Luthesca — T4.3 overlay, admin & status surfaces
+   --------------------------------------------------------------------------
+   Search overlay, admin console tables/diagnostics, account switcher,
+   empty/error/skeleton states, boot splash and global reduced-motion.
+   ========================================================================== */
+
+/* --------------------------------------------------------------------------
+   Search overlay
+   -------------------------------------------------------------------------- */
+.search-dialog {
+  inline-size: min(720px, calc(100vw - 32px));
+  max-block-size: min(78dvh, 720px);
+}
+
+.search-dialog__header {
+  align-items: center;
+  gap: 8px;
+  padding: 12px 12px 8px 20px;
+  border-block-end: 1px solid var(--md-sys-color-outline-variant);
+}
+
+.search-dialog__icon {
+  flex: none;
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.search-dialog__input {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  min-block-size: 48px;
+  padding: 8px 4px;
+  border: 0;
+  background: transparent;
+  color: var(--md-sys-color-on-surface);
+  font: var(--md-sys-typescale-title-medium);
+}
+
+.search-dialog__input::placeholder {
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.search-dialog__input:focus-visible {
+  outline: none;
+}
+
+.search-dialog__body {
+  min-block-size: 160px;
+  padding: 8px 12px;
+}
+
+.search-dialog__status {
+  margin: 4px 8px 8px;
+  font: var(--md-sys-typescale-body-small);
+}
+
+.search-results {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.search-result {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-block-size: 56px;
+  min-inline-size: 0;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--md-sys-shape-md);
+  background: transparent;
+  color: var(--md-sys-color-on-surface);
+  text-align: start;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.search-result:hover {
+  background: var(--md-sys-color-surface-container);
+}
+
+.search-result[aria-selected="true"] {
+  background: var(--md-sys-color-secondary-container);
+  color: var(--md-sys-color-on-secondary-container);
+}
+
+.search-result__thumb {
+  display: grid;
+  flex: none;
+  place-items: center;
+  inline-size: 36px;
+  block-size: 52px;
+  border-radius: var(--md-sys-shape-xs);
+  background: var(--md-sys-color-surface-container-highest);
+  overflow: hidden;
+}
+
+.search-result__thumb img {
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: cover;
+}
+
+.search-result__text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-inline-size: 0;
+}
+
+.search-result__title {
+  overflow: hidden;
+  font: var(--md-sys-typescale-body-large);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.search-result__meta {
+  overflow: hidden;
+  color: var(--md-sys-color-on-surface-variant);
+  font: var(--md-sys-typescale-label-small);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.search-result[aria-selected="true"] .search-result__meta {
+  color: inherit;
+}
+
+.search-dialog__actions {
+  justify-content: space-between;
+  align-items: center;
+  padding-block: 8px 12px;
+}
+
+.search-dialog__hint {
+  font: var(--md-sys-typescale-label-small);
+}
+
+.search-dialog__position {
+  font: var(--md-sys-typescale-label-large);
+}
+
+/* --------------------------------------------------------------------------
+   Admin console
+   -------------------------------------------------------------------------- */
+.admin-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-block-end: 16px;
+}
+
+.admin-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-inline-size: 0;
+}
+
+.admin-panel[hidden] {
+  display: none;
+}
+
+.table-wrap {
+  inline-size: 100%;
+  overflow-x: auto;
+  border-radius: var(--md-sys-shape-md);
+  border: 1px solid var(--md-sys-color-outline-variant);
+}
+
+.data-table {
+  inline-size: 100%;
+  min-inline-size: 560px;
+  border-collapse: collapse;
+  font: var(--md-sys-typescale-body-small);
+}
+
+.data-table th,
+.data-table td {
+  padding: 12px 16px;
+  text-align: start;
+  vertical-align: middle;
+  border-block-end: 1px solid var(--md-sys-color-outline-variant);
+  white-space: nowrap;
+}
+
+.data-table th {
+  background: var(--md-sys-color-surface-container);
+  color: var(--md-sys-color-on-surface-variant);
+  font: var(--md-sys-typescale-label-medium);
+}
+
+.data-table tr:last-child td {
+  border-block-end: 0;
+}
+
+.data-table__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+.admin-scan {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 20px;
+  border-radius: var(--md-sys-shape-lg);
+  background: var(--md-sys-color-surface-container);
+}
+
+.admin-scan__stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+  margin: 0;
+}
+
+.admin-scan__stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.admin-scan__stat dt {
+  color: var(--md-sys-color-on-surface-variant);
+  font: var(--md-sys-typescale-label-small);
+}
+
+.admin-scan__stat dd {
+  margin: 0;
+  font: var(--md-sys-typescale-title-medium);
+}
+
+.stat-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+  gap: 12px;
+  margin: 0;
+}
+
+.stat-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 16px;
+  border-radius: var(--md-sys-shape-md);
+  background: var(--md-sys-color-surface-container);
+}
+
+.stat-card dt {
+  color: var(--md-sys-color-on-surface-variant);
+  font: var(--md-sys-typescale-label-medium);
+}
+
+.stat-card dd {
+  margin: 0;
+  font: var(--md-sys-typescale-title-medium);
+  overflow-wrap: anywhere;
+}
+
+.settings-card {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 20px;
+  border-radius: var(--md-sys-shape-lg);
+  background: var(--md-sys-color-surface-container);
+}
+
+.settings-card__title {
+  margin: 0;
+  font: var(--md-sys-typescale-title-medium);
+}
+
+.settings-card__subtitle {
+  margin: 0;
+  color: var(--md-sys-color-on-surface-variant);
+  font: var(--md-sys-typescale-body-small);
+}
+
+.settings-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+  gap: 16px;
+  align-items: start;
+}
+
+.preset-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  gap: 8px;
+}
+
+.preset-card {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  padding: 6px;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--md-sys-shape-md);
+  background: transparent;
+  color: var(--md-sys-color-on-surface);
+  font: var(--md-sys-typescale-label-small);
+  cursor: pointer;
+}
+
+.preset-card[aria-pressed="true"] {
+  border-color: var(--md-sys-color-primary);
+  outline: 2px solid var(--md-sys-color-primary);
+  outline-offset: -2px;
+}
+
+.preset-card__swatch {
+  display: grid;
+  place-items: center;
+  min-block-size: 72px;
+  border-radius: var(--md-sys-shape-xs);
+  font: var(--md-sys-typescale-title-small);
+}
+
+.preset-card[data-preset="warm-paper"] .preset-card__swatch {
+  background: #faf8f5;
+  color: #2a241d;
+}
+
+.preset-card[data-preset="sepia"] .preset-card__swatch {
+  background: #f4ecd8;
+  color: #3b3222;
+}
+
+.preset-card[data-preset="soft-sage"] .preset-card__swatch {
+  background: #e8efe4;
+  color: #243027;
+}
+
+.preset-card[data-preset="deep-slate"] .preset-card__swatch {
+  background: #1e2429;
+  color: #e3e8ea;
+}
+
+.preset-card[data-preset="oled-black"] .preset-card__swatch {
+  background: #000;
+  color: #e6e0e9;
+}
+
+.cache-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 120px), 1fr));
+  gap: 8px;
+  margin: 0;
+}
+
+.cache-stats div {
+  padding: 10px 12px;
+  border-radius: var(--md-sys-shape-sm);
+  background: var(--md-sys-color-surface-container-high);
+}
+
+.cache-stats dt {
+  color: var(--md-sys-color-on-surface-variant);
+  font: var(--md-sys-typescale-label-small);
+}
+
+.cache-stats dd {
+  margin: 2px 0 0;
+  font: var(--md-sys-typescale-title-small);
+}
+
+/* --------------------------------------------------------------------------
+   Tall rounded menus on short/compact viewports: keep every item reachable
+   (the account menu carries Collections/History/theme/switch/sign-out).
+   -------------------------------------------------------------------------- */
+.rounded-menu {
+  max-block-size: calc(100dvh - 96px - var(--md-sys-safe-area-bottom));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* --------------------------------------------------------------------------
+   Account switcher dialog
+   -------------------------------------------------------------------------- */
+.account-switch-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-block-start: 8px;
+}
+
+.account-switch-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  inline-size: 100%;
+  min-block-size: 56px;
+  padding: 8px 12px;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--md-sys-shape-md);
+  background: transparent;
+  color: var(--md-sys-color-on-surface);
+  text-align: start;
+  cursor: pointer;
+}
+
+.account-switch-item:hover {
+  background: var(--md-sys-color-surface-container-high);
+}
+
+.account-switch-item[aria-current="true"] {
+  border-color: var(--md-sys-color-primary);
+}
+
+.account-switch-item__text {
+  display: flex;
+  flex-direction: column;
+  min-inline-size: 0;
+}
+
+.account-switch-item__name {
+  overflow: hidden;
+  font: var(--md-sys-typescale-body-large);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-switch-item__meta {
+  color: var(--md-sys-color-on-surface-variant);
+  font: var(--md-sys-typescale-label-small);
+}
+
+/* --------------------------------------------------------------------------
+   Status surfaces: empty / error / skeleton
+   -------------------------------------------------------------------------- */
+.empty-state {
+  display: grid;
+  place-items: center;
+  gap: 12px;
+  padding: 48px 24px;
+  border: 1px dashed var(--md-sys-color-outline-variant);
+  border-radius: var(--md-sys-shape-lg);
+  color: var(--md-sys-color-on-surface-variant);
+  text-align: center;
+}
+
+.empty-state__title {
+  margin: 0;
+  color: var(--md-sys-color-on-surface);
+  font: var(--md-sys-typescale-title-medium);
+}
+
+.empty-state__text {
+  max-inline-size: 48ch;
+  margin: 0;
+  font: var(--md-sys-typescale-body-medium);
+}
+
+.empty-state .md-icon {
+  inline-size: 40px;
+  block-size: 40px;
+  fill: currentColor;
+  opacity: 0.7;
+}
+
+.error-state {
+  display: grid;
+  place-items: center;
+  gap: 12px;
+  padding: 40px 24px;
+  border: 1px solid var(--md-sys-color-error);
+  border-radius: var(--md-sys-shape-lg);
+  color: var(--md-sys-color-on-surface);
+  text-align: center;
+}
+
+.error-state__title {
+  margin: 0;
+  font: var(--md-sys-typescale-title-medium);
+}
+
+.skeleton {
+  border-radius: var(--md-sys-shape-md);
+  background: linear-gradient(
+    100deg,
+    var(--md-sys-color-surface-container) 30%,
+    var(--md-sys-color-surface-container-high) 50%,
+    var(--md-sys-color-surface-container) 70%
+  );
+  background-size: 300% 100%;
+  animation: luthesca-skeleton 1.4s ease-in-out infinite;
+}
+
+.skeleton-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 150px), 1fr));
+  gap: 16px;
+}
+
+.skeleton-card {
+  aspect-ratio: 2 / 3;
+}
+
+@keyframes luthesca-skeleton {
+  from { background-position: 100% 0; }
+  to { background-position: 0 0; }
+}
+
+/* --------------------------------------------------------------------------
+   Boot splash + fatal error
+   -------------------------------------------------------------------------- */
+.boot-splash {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: grid;
+  place-content: center;
+  gap: 16px;
+  background: var(--md-sys-color-background);
+  color: var(--md-sys-color-on-background);
+  text-align: center;
+  transition: opacity var(--md-sys-motion-standard) var(--md-sys-motion-easing-standard);
+}
+
+.boot-splash.is-hidden {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.boot-splash__logo {
+  inline-size: 56px;
+  block-size: 56px;
+  margin-inline: auto;
+  fill: var(--md-sys-color-primary);
+}
+
+.boot-splash__text {
+  color: var(--md-sys-color-on-surface-variant);
+  font: var(--md-sys-typescale-body-medium);
+}
+
+.fatal-error {
+  position: fixed;
+  inset: 0;
+  z-index: 220;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  padding: 32px;
+  background: var(--md-sys-color-background);
+  text-align: center;
+}
+
+.fatal-error__title {
+  margin: 0;
+  font: var(--md-sys-typescale-headline-medium);
+}
+
+.fatal-error__detail {
+  max-inline-size: 64ch;
+  margin: 0;
+  color: var(--md-sys-color-on-surface-variant);
+  font: var(--md-sys-typescale-body-medium);
+  overflow-wrap: anywhere;
+}
+
+/* --------------------------------------------------------------------------
+   Reduced motion: freeze the app-shell-specific animations too.
+   -------------------------------------------------------------------------- */
+@media (prefers-reduced-motion: reduce) {
+  .account-pill__chevron,
+  .boot-splash {
+    transition: none !important;
+  }
+
+  .skeleton {
+    animation: none !important;
+  }
+}

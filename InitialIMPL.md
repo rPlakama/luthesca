@@ -1058,14 +1058,14 @@ lustheca/
 > 2. **Review (`[ ] Review`):** Run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, all task verification gates, and audit against `InitialIMPL.md` (zero `unwrap`, `SAFETY:` on every `unsafe`, zero secret leaks, strict scope hygiene).
 > 3. **Commit (`[ ] Commit`):** Mark `[x]` on all three checkboxes for the task in `InitialIMPL.md` and create a single atomic Git commit with the task's commit subject.
 
-#### Progress Overview (`18 / 21` Tasks Completed)
+#### Progress Overview (`19 / 21` Tasks Completed)
 | Segment | Title | Tasks | Completed |
 | :--- | :--- | :--- | :--- |
 | **M0** | Foundation, Nix & Linux Core | `T0.1` – `T0.3` (3) | `3 / 3` |
 | **M1** | Dual SQLite Engine & Batched `fsync` Durability | `T1.1` – `T1.2` (2) | `2 / 2` |
 | **M2** | OpenSSL Security, Multi-Account Auth & Middleware | `T2.1` – `T2.2` (2) | `2 / 2` |
 | **M3** | `fd` Scanner, Format Adapters, Covers, Colors & Hybrid Search | `T3.1` – `T3.6` (6) | `6 / 6` |
-| **M4** | WASM Core & Material 3 Expressive Web Shell (Desktop + Mobile) | `T4.1` – `T4.3` (3) | `2 / 3` |
+| **M4** | WASM Core & Material 3 Expressive Web Shell (Desktop + Mobile) | `T4.1` – `T4.3` (3) | `3 / 3` |
 | **M5** | High-Speed WASM Readers & Client Text-Only Cache | `T5.1` – `T5.3` (3) | `3 / 3` |
 | **M6** | NixOS Hardening, End-to-End Gates & Release Polish | `T6.1` – `T6.2` (2) | `0 / 2` |
 
@@ -1180,7 +1180,7 @@ lustheca/
 - **Commit Subject:** `feat(ui): implement Material 3 Expressive tokens and pure HTML/CSS components`
 
 ##### `T4.3` — Responsive M3 Shell, Auth Flows, Library, Series Split & Admin Views
-- **Status:** `[ ] Impl`  `[ ] Review`  `[ ] Commit`
+- **Status:** `[x] Impl`  `[x] Review`  `[x] Commit`
 - **Scope & Files:** `web/index.html`, `web/js/{app.js,api.js,router.js,shell.js}`. Implements M3 breakpoints (Bottom Nav `<600px` ↔ Rail ↔ Expanded Drawer), `/setup`, `/login`, Account Switcher menu, virtualized Library Grid, Hybrid `/` Search `<dialog>`, Series Detail (Stacked ↔ 2-Pane Split with cover-adaptive `PaletteMotion` crossfade), Collections, History, and Admin Console (Accounts, Live SSE Wavy Scan, Diagnostics & WAL Checkpoint button).
 - **Review Gate:** End-to-end headless browser tests across **Desktop (`1440×900`)** and **Mobile (`390×844`)** verifying zero horizontal overflow, `/setup` → `/login` → library navigation, and live `/` search.
 - **Commit Subject:** `feat(ui): add responsive M3 shell, library, series split, search, and admin views`

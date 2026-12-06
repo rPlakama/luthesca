@@ -1,0 +1,113 @@
+/**
+ * Luthesca — route table (T4.3).
+ *
+ * Each route lazily loads its view module (zero-bundler dynamic `import()`),
+ * so first paint only needs the shell + api/router modules. Paths are the
+ * documented SPA surface from InitialIMPL.md §3.2 / T4.3:
+ *
+ *   /                    Home dashboard (continue reading + recent)
+ *   /library             virtualized catalog grid
+ *   /series/:id          series/work detail (stacked ↔ 2-pane split)
+ *   /works/:id           alias of the work detail route
+ *   /reader/:id          reader chrome (?chapter=N)
+ *   /collections         collections index
+ *   /collections/:id     collection detail
+ *   /history             reading history
+ *   /admin               admin console (RBAC guarded)
+ *   /settings            settings (theme, reading, cache, account)
+ *   /login               sign-in
+ *   /setup               one-time admin bootstrap
+ *   *                    404
+ */
+
+const lazy = (loader, exportName = "render") => async () => {
+  const module = await loader();
+  const render = module[exportName] ?? module.render;
+  if (typeof render !== "function") {
+    throw new Error(`route view ${exportName} is missing`);
+  }
+  return { render };
+};
+
+export const ROUTES = [
+  {
+    name: "home",
+    path: "/",
+    title: "Home",
+    view: lazy(() => import("../views/library.js"), "renderHome"),
+  },
+  {
+    name: "library",
+    path: "/library",
+    title: "Library",
+    view: lazy(() => import("../views/library.js"), "renderLibrary"),
+  },
+  {
+    name: "series",
+    path: "/series/:id",
+    title: "Title",
+    view: lazy(() => import("../views/series.js"), "renderSeries"),
+  },
+  {
+    name: "work",
+    path: "/works/:id",
+    title: "Title",
+    view: lazy(() => import("../views/series.js"), "renderSeries"),
+  },
+  {
+    name: "reader",
+    path: "/reader/:id",
+    title: "Reader",
+    view: lazy(() => import("../views/reader.js"), "renderReader"),
+  },
+  {
+    name: "collections",
+    path: "/collections",
+    title: "Collections",
+    view: lazy(() => import("../views/collections.js"), "renderCollections"),
+  },
+  {
+    name: "collection",
+    path: "/collections/:id",
+    title: "Collection",
+    view: lazy(() => import("../views/collections.js"), "renderCollectionDetail"),
+  },
+  {
+    name: "history",
+    path: "/history",
+    title: "History",
+    view: lazy(() => import("../views/history.js"), "renderHistory"),
+  },
+  {
+    name: "admin",
+    path: "/admin",
+    title: "Admin console",
+    view: lazy(() => import("../views/admin.js"), "renderAdmin"),
+  },
+  {
+    name: "settings",
+    path: "/settings",
+    title: "Settings",
+    view: lazy(() => import("../views/settings.js"), "renderSettings"),
+  },
+  {
+    name: "login",
+    path: "/login",
+    title: "Sign in",
+    view: lazy(() => import("../views/auth.js"), "renderLogin"),
+  },
+  {
+    name: "setup",
+    path: "/setup",
+    title: "Set up Luthesca",
+    view: lazy(() => import("../views/auth.js"), "renderSetup"),
+  },
+  {
+    name: "not-found",
+    path: "*",
+    title: "Not found",
+    view: lazy(() => import("../views/notfound.js"), "renderNotFound"),
+  },
+];
+
+export default ROUTES;
