@@ -1058,11 +1058,11 @@ lustheca/
 > 2. **Review (`[ ] Review`):** Run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, all task verification gates, and audit against `InitialIMPL.md` (zero `unwrap`, `SAFETY:` on every `unsafe`, zero secret leaks, strict scope hygiene).
 > 3. **Commit (`[ ] Commit`):** Mark `[x]` on all three checkboxes for the task in `InitialIMPL.md` and create a single atomic Git commit with the task's commit subject.
 
-#### Progress Overview (`6 / 21` Tasks Completed)
+#### Progress Overview (`7 / 21` Tasks Completed)
 | Segment | Title | Tasks | Completed |
 | :--- | :--- | :--- | :--- |
 | **M0** | Foundation, Nix & Linux Core | `T0.1` – `T0.3` (3) | `3 / 3` |
-| **M1** | Dual SQLite Engine & Batched `fsync` Durability | `T1.1` – `T1.2` (2) | `0 / 2` |
+| **M1** | Dual SQLite Engine & Batched `fsync` Durability | `T1.1` – `T1.2` (2) | `1 / 2` |
 | **M2** | OpenSSL Security, Multi-Account Auth & Middleware | `T2.1` – `T2.2` (2) | `0 / 2` |
 | **M3** | `fd` Scanner, Format Adapters, Covers, Colors & Hybrid Search | `T3.1` – `T3.6` (6) | `1 / 6` |
 | **M4** | WASM Core & Material 3 Expressive Web Shell (Desktop + Mobile) | `T4.1` – `T4.3` (3) | `1 / 3` |
@@ -1096,7 +1096,7 @@ lustheca/
 #### Segment M1 — Dual SQLite Engine & Batched `fsync` Durability
 
 ##### `T1.1` — Dual SQLite Schemas, Pool Topology & Musika PRAGMAs
-- **Status:** `[ ] Impl`  `[ ] Review`  `[ ] Commit`
+- **Status:** `[x] Impl`  `[x] Review`  `[x] Commit`
 - **Scope & Files:** `migrations_library/0001_init.sql`, `migrations_media/0001_init.sql`, `crates/luthesca-server/src/db.rs` (`library_read`, `library_write`, `SCHED_IDLE`-demoted `scan_write`, lazy `search`, `media` pools; `WAL`, `synchronous=NORMAL`, `wal_autocheckpoint=0`, `mmap_size=268435456`, `cache_size=-2048`, `temp_store=MEMORY`, `optimize_on_close`, `warm_startup()`, `INSERT_BATCH=32`/`IN_BATCH=500`, `AtomicU64` `write_epoch`).
 - **Review Gate:** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, tests verifying migration idempotency, foreign-key enforcement, `works.format` / `render_pipeline` `CHECK` constraints, and `write_epoch` increments.
 - **Commit Subject:** `feat(db): add dual SQLite schemas, pools, and Musika performance pragmas`
