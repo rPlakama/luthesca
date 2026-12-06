@@ -71,7 +71,10 @@ export async function checkSourceHygiene(check) {
     /<html[^>]*data-theme="(dark|light)"/.test(indexHtml) && /<script type="module" src="\/js\/app\.js">/.test(indexHtml),
   );
 
-  const apiSource = await readFile(path.join(repoRoot, "web/js/api.js"), "utf8");
+  // Admin console client was split into api_admin.js for the LOC ceiling; the
+  // endpoint coverage audit must read both modules as one API layer.
+  const apiSource = `${await readFile(path.join(repoRoot, "web/js/api.js"), "utf8")}\n`
+    + `${await readFile(path.join(repoRoot, "web/js/api_admin.js"), "utf8")}`;
   const endpoints = [
     "/setup", "/auth/login", "/auth/logout", "/auth/me", "/libraries", "/works",
     "/progress/", "/bookmarks", "/collections", "/prefs", "/search",

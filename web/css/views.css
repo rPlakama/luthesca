@@ -714,3 +714,63 @@
   position: absolute; inset: 0; inline-size: 100%; block-size: 100%;
   object-fit: cover;
 }
+
+/* --------------------------------------------------------------------------
+   LIBUI — Admin → "Libraries & Scanner" root management.
+   Configured (env.yaml) roots are read-only: dashed frame + help text, actions
+   disabled by the view. Delete is the only error-coloured action; every
+   control keeps the global M3 focus ring and >=48dp pointer target.
+   -------------------------------------------------------------------------- */
+.admin-library-list { display: flex; flex-direction: column; gap: 12px; min-inline-size: 0; }
+.admin-library {
+  display: flex; flex-direction: column; gap: 10px; min-inline-size: 0;
+  padding: 16px; border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--md-sys-shape-lg);
+  background: var(--md-sys-color-surface-container-low);
+}
+.admin-library--configured { border-style: dashed; }
+.admin-library__head {
+  display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between;
+  gap: 8px 16px; min-inline-size: 0;
+}
+.admin-library__title-block { display: flex; flex-direction: column; gap: 2px; min-inline-size: 0; }
+.admin-library__title {
+  margin: 0; font: var(--md-sys-typescale-title-medium);
+  letter-spacing: var(--md-sys-typescale-title-medium-tracking); overflow-wrap: anywhere;
+}
+.admin-library--disabled .admin-library__title { color: var(--md-sys-color-on-surface-variant); }
+.admin-library__id {
+  color: var(--md-sys-color-on-surface-variant);
+  font-family: var(--md-sys-typescale-font-family-mono); font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+}
+.admin-library__meta {
+  margin: 0; color: var(--md-sys-color-on-surface-variant);
+  font: var(--md-sys-typescale-body-small); overflow-wrap: anywhere;
+}
+.admin-library__hint {
+  margin: 0; padding: 8px 12px; border-radius: var(--md-sys-shape-md);
+  background: var(--md-sys-color-surface-container-highest);
+  color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-typescale-body-small);
+}
+.admin-library__actions { justify-content: flex-end; }
+.badge--disabled {
+  background: var(--md-sys-color-surface-container-highest);
+  color: var(--md-sys-color-on-surface-variant);
+}
+.button--danger { background: var(--md-sys-color-error); color: var(--md-sys-color-on-error); }
+.button--danger:hover {
+  background: color-mix(in srgb, var(--md-sys-color-on-error) var(--md-sys-state-hover-opacity), var(--md-sys-color-error));
+  box-shadow: var(--md-sys-elevation-1);
+}
+.button--danger:active {
+  background: color-mix(in srgb, var(--md-sys-color-on-error) var(--md-sys-state-pressed-opacity), var(--md-sys-color-error));
+}
+.button--danger-text { color: var(--md-sys-color-error); }
+.library-delete__warning { margin: 0; }
+.library-dialog .textarea-field { min-block-size: 132px; }
+@media (max-width: 599.98px) {
+  .admin-library__actions { justify-content: stretch; }
+  .admin-library__actions .button { flex: 1 1 auto; }
+  dialog.library-dialog { inline-size: calc(100vw - 24px); }
+}

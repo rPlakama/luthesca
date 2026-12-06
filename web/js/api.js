@@ -272,6 +272,9 @@ import {
   normalizeWork,
   pickList,
 } from "./api_normalize.js";
+// Admin client extracted to respect the 800-LOC ceiling; re-exported so
+// `import { admin } from "../api.js"` (views/admin.js) keeps working.
+import { admin } from "./api_admin.js";
 
 // Re-exported for the views that imported them from `api.js` before the split.
 export {
@@ -283,6 +286,7 @@ export {
   normalizeSeries,
   normalizeWork,
   pickList,
+  admin,
 };
 
 export const auth = {
@@ -548,30 +552,6 @@ export const search = {
       query: { q, engine, limit },
     });
     return normalizeSearchResults(data);
-  },
-};
-
-export const admin = {
-  async accounts(options = {}) {
-    return pickList(await requestData("/admin/accounts", options), ["accounts", "users", "items"]);
-  },
-  async createAccount(payload, options = {}) {
-    return requestData("/admin/accounts", { ...options, method: "POST", body: payload });
-  },
-  async patchAccount(id, payload, options = {}) {
-    return requestData(`/admin/accounts/${encodeURIComponent(String(id))}`, {
-      ...options, method: "PATCH", body: payload,
-    });
-  },
-  async scan(payload = {}, options = {}) {
-    const body = payload && payload.library_id ? { library_id: payload.library_id } : {};
-    return requestData("/admin/scan", { ...options, method: "POST", body });
-  },
-  async flush(options = {}) {
-    return requestData("/admin/flush", { ...options, method: "POST", body: {} });
-  },
-  async diagnostics(options = {}) {
-    return requestData("/admin/diagnostics", options);
   },
 };
 

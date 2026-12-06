@@ -46,7 +46,6 @@ import { spawn } from "node:child_process";
 import { rmSync } from "node:fs";
 import { mkdir, rm } from "node:fs/promises";
 import path from "node:path";
-
 import {
   CdpSession,
   HELPERS_EXPRESSION,
@@ -61,6 +60,7 @@ import { captureEvidence, probeRegistrationContract } from "./e2e-fixture-suppor
 import { runSeriesMetadataPhase } from "./e2e-series-phase.mjs";
 import { runSeriesBrowsePhase } from "./e2e-series-browse.mjs";
 import { DESKTOP, MOBILE, isExpectedHttp, runShellPhases } from "./e2e-phases.mjs";
+import { runAdminLibrariesPhase } from "./e2e-admin-libraries.mjs";
 
 const PROFILE_DIR = path.join(STATE_ROOT, "chrome-profile-t43-e2e");
 const CHROME_BIN = process.env.CHROME_BIN ?? "";
@@ -89,11 +89,9 @@ function check(name, ok, detail = "") {
   }
   return record.ok;
 }
-
 function describeError(error) {
   return error?.stack ? error.stack.split("\n").slice(0, 3).join(" | ") : String(error);
 }
-
 /* ------------------------------------------------------------------------- */
 /* Chromium launcher (fresh profile per run)                                 */
 /* ------------------------------------------------------------------------- */
@@ -155,7 +153,6 @@ function launchChromium() {
   });
   return { child, wsUrl };
 }
-
 /* ------------------------------------------------------------------------- */
 /* Registration phase (REG-FE: config-gated self-service signup)             */
 /* ------------------------------------------------------------------------- */
@@ -169,7 +166,6 @@ async function reloadApp(page, route = "/login") {
   await page.waitFor("Boolean(window.__luthesca.state.debug.route)", 15000, "route rendered after reload");
   await sleep(160);
 }
-
 async function fillAuthField(page, selector, value) {
   return page.evaluate(`(() => {
     const element = document.querySelector(${JSON.stringify(selector)});
@@ -192,7 +188,6 @@ async function authOverflow(page, label) {
   );
   return ok;
 }
-
 /** Contrast (WCAG ratio) of the auth card's text/button roles in the live theme. */
 async function authThemeMetrics(page) {
   return page.evaluate(`(() => {
@@ -225,7 +220,6 @@ async function authThemeMetrics(page) {
     };
   })()`);
 }
-
 /** Stub `POST /auth/register` with a frozen-contract error envelope. */
 async function stubRegisterEndpoint(page, status, code, message) {
   await page.evaluate(`(() => {
@@ -275,7 +269,6 @@ async function registerFromNext(page, nextValue, username) {
   await page.waitFor("location.pathname === '/login'", 12000, "safeNext signed out");
   return landed;
 }
-
 async function runRegistrationPhase(page) {
   // checkMobile() ends anonymous on /login after a failed sign-in. signOut()
   // refreshed GET /setup, so the config-gated option must be advertised.
@@ -733,6 +726,7 @@ async function main() {
       startFixture: () => startFixtureServer(),
       check,
     });
+    await runAdminLibrariesPhase({ page, client, check, fixture, targetBase });
   }
 
   if (fixture) {

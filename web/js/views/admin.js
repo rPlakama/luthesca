@@ -15,23 +15,8 @@
  */
 
 import { admin, libraries as librariesApi } from "../api.js";
-import { initMenus, initSplitButtons } from "../components.js";
-import {
-  badge,
-  button,
-  clear,
-  emptyState,
-  errorState,
-  formatBytes,
-  formatCount,
-  formatDuration,
-  formatTime,
-  h,
-  progressLinear,
-  svg,
-  updateWavy,
-  wavyProgress,
-} from "./ui.js";
+import { badge, button, clear, errorState, formatBytes, formatCount, formatDuration, formatTime, h, svg } from "./ui.js";
+import { renderAdminLibraries } from "./admin_libraries.js";
 
 const TABS = [
   { id: "accounts", label: "Accounts", icon: "account" },
@@ -96,7 +81,7 @@ export async function renderAdmin(ctx) {
     return [...tabs.querySelectorAll("[data-admin-tab]")];
   }
 
-  function selectTab(id, { focus = false } = {}) {
+  async function selectTab(id, { focus = false } = {}) {
     if (!panelById.has(id)) return;
     state.tab = id;
     for (const [panelId, panel] of panelById) panel.hidden = panelId !== id;
@@ -107,8 +92,9 @@ export async function renderAdmin(ctx) {
       if (selected && focus) tabButton.focus();
     }
     if (id === "accounts") loadAccounts(panelById.get("accounts"));
-    else if (id === "libraries") loadLibraries(panelById.get("libraries"));
-    else loadSystem(panelById.get("system"));
+    else if (id === "libraries") {
+      await renderAdminLibraries({ panel: panelById.get("libraries"), ctx, addDisposer });
+    } else loadSystem(panelById.get("system"));
   }
 
   const onTabsClick = (event) => {
@@ -375,156 +361,6 @@ export async function renderAdmin(ctx) {
       dialog.addEventListener("close", () => dialog.remove(), { once: true });
       dialog.showModal();
       username.focus();
-    }
-  }
-
-  /* --------------------------------------------------------------------- */
-  /* Libraries & scanner                                                   */
-  /* --------------------------------------------------------------------- */
-  async function loadLibraries(panel) {
-    clear(panel);
-    panel.append(h("p", { class: "muted", text: "Loading libraries…" }));
-    try {
-      const libraryList = await librariesApi.list({ signal: ctx.signal });
-      clear(panel);
-      const cards = h("div", { class: "settings-grid" });
-
-      // Live scan card with SSE-driven wavy progress.
-      const scanCard = h("section", { class: "admin-scan", attrs: { "aria-label": "Library scan status" } });
-      const scanHeader = h("div", { class: "section__header" });
-      scanHeader.append(h("h2", { class: "section__title", text: "Scanner" }));
-      const scanProgressElement = wavyProgress(0, "Library scan progress");
-      const scanLabel = h("p", { class: "muted", text: "Idle — no scan running." });
-      const stats = h("dl", { class: "admin-scan__stats" });
-      const statNodes = {};
-      for (const [key, label] of [["discovered", "Discovered"], ["updated", "Updated"], ["thumbnails", "Thumbnails"], ["errors", "Errors"], ["elapsed", "Elapsed"]]) {
-        const stat = h("div", { class: "admin-scan__stat" });
-        const dt = h("dt", { text: label });
-        const dd = h("dd", { text: "—" });
-        statNodes[key] = dd;
-        stat.append(dt, dd);
-        stats.append(stat);
-      }
-      const scanActions = h("div", { class: "page-actions" });
-      const split = h("div", { class: "split-button split-button--outlined", attrs: { "data-size": "m", role: "group", "aria-label": "Scan actions" } });
-      const scanMain = h("button", { class: "split-button__main", type: "button" });
-      scanMain.append(h("span", { class: "split-button__label", text: "Scan All" }));
-      scanMain.addEventListener("click", () => triggerScan({}));
-      const scanTrigger = h("button", {
-        class: "split-button__trigger",
-        type: "button",
-        attrs: { "data-menu-trigger": "", "aria-haspopup": "menu", "aria-expanded": "false", "aria-controls": "menu-scan-actions", "aria-label": "Scan options" },
-      });
-      scanTrigger.append(iconSvg("chevron"));
-      split.append(scanMain, scanTrigger);
-      const scanMenu = h("div", { class: "rounded-menu", id: "menu-scan-actions", popover: "", attrs: { role: "menu", "aria-label": "Scan options" } });
-      const scanChoices = [
-        ["all", "Scan all libraries", {}],
-        ...libraryList.map((library) => [library.id, `Scan ${library.name}`, { library_id: library.id }]),
-        ["flush", "Flush write batch (fsync)", "flush"],
-      ];
-      for (const [value, label, payload] of scanChoices) {
-        const item = h("button", { class: "menu-item", type: "button", attrs: { role: "menuitem", "data-value": value, "tabindex": "-1" } });
-        item.append(h("span", { class: "menu-item__text", text: label }));
-        item.addEventListener("click", () => {
-          if (payload === "flush") flushNow();
-          else triggerScan(payload);
-        });
-        scanMenu.append(item);
-      }
-      scanActions.append(split, scanMenu);
-      scanCard.append(scanHeader, scanLabel, scanProgressElement, stats, scanActions);
-
-      // Library roots card.
-      const rootsCard = h("section", { class: "settings-card", attrs: { "aria-label": "Library roots" } });
-      rootsCard.append(h("h2", { class: "settings-card__title", text: "Library roots" }));
-      if (libraryList.length === 0) {
-        rootsCard.append(emptyState({
-          title: "No library roots configured",
-          text: "Add library roots to env.yaml (library_roots) and restart the server, then scan.",
-          icon: "library",
-        }));
-      } else {
-        const list = h("div", { class: "stack" });
-        for (const library of libraryList) {
-          const row = h("div", { class: "settings-card" });
-          row.append(
-            h("div", { class: "cluster" },
-              h("strong", { text: library.name }),
-              badge(library.mediaType || "library"),
-              badge(library.enabled ? "Enabled" : "Disabled"),
-            ),
-            h("p", {
-              class: "muted",
-              text: Array.isArray(library.paths)
-                ? (library.paths.join(", ") || "no paths configured")
-                : "Paths are managed by the server configuration (env.yaml).",
-            }),
-            h("p", { class: "field__hint", text: `Last scan: ${formatTime(library.lastScanAt)}${library.lastScanMs ? ` · ${formatDuration(library.lastScanMs)}` : ""}` }),
-          );
-          if (Array.isArray(library.paths) && library.paths.length === 0) {
-            row.append(h("p", { class: "form-error", attrs: { role: "alert" }, text: "Empty root guard: this root has no paths and will not be scanned." }));
-          }
-          list.append(row);
-        }
-        rootsCard.append(list);
-      }
-      cards.append(scanCard, rootsCard);
-      panel.append(cards);
-      initMenus(panel);
-      initSplitButtons(panel);
-
-      const applyScan = (scan) => {
-        updateWavy(scanProgressElement, scan.pct ?? 0);
-        if (scan.pct === null || scan.pct === undefined) {
-          scanProgressElement.classList.add("progress-wavy--indeterminate");
-        } else {
-          scanProgressElement.classList.remove("progress-wavy--indeterminate");
-        }
-        scanLabel.textContent = scan.active
-          ? (scan.message || `Scanning… ${(scan.discovered ?? 0).toLocaleString()} discovered`)
-          : (scan.discovered > 0
-            ? `Last scan: ${scan.discovered.toLocaleString()} discovered · ${scan.updated.toLocaleString()} updated · ${scan.errors ?? 0} warnings`
-            : "Idle — no scan running.");
-        statNodes.discovered.textContent = scan.discovered ? scan.discovered.toLocaleString() : "—";
-        statNodes.updated.textContent = scan.updated ? scan.updated.toLocaleString() : "—";
-        statNodes.thumbnails.textContent = scan.thumbnails ? scan.thumbnails.toLocaleString() : "—";
-        statNodes.errors.textContent = String(scan.errors ?? 0);
-        statNodes.elapsed.textContent = scan.elapsedMs ? formatDuration(scan.elapsedMs) : "—";
-        if (ctx.debug) ctx.debug.patch("admin", { tab: "libraries", scan: { ...scan } });
-      };
-      applyScan(ctx.shell.scanState());
-      const onScan = (event) => applyScan(event.detail);
-      window.addEventListener("luthesca:scan", onScan);
-      addDisposer(() => window.removeEventListener("luthesca:scan", onScan));
-
-      async function triggerScan(payload) {
-        try {
-          const result = await admin.scan(payload);
-          ctx.shell.notify("Scan requested — live progress will appear here.");
-          scanLabel.textContent = "Scan requested…";
-          if (ctx.debug) ctx.debug.patch("admin", { lastScanRequest: { payload, result } });
-        } catch (error) {
-          ctx.shell.reportError(error, "Could not start the scan");
-        }
-      }
-
-      async function flushNow() {
-        try {
-          const result = await admin.flush();
-          ctx.shell.notify("WAL checkpoint (fsync) completed");
-          if (ctx.debug) ctx.debug.patch("admin", { lastFlush: result ?? true });
-        } catch (error) {
-          ctx.shell.reportError(error, "Could not flush the write batch");
-        }
-      }
-    } catch (error) {
-      clear(panel);
-      panel.append(errorState({
-        title: "Could not load libraries",
-        text: errorText(error),
-        onRetry: () => loadLibraries(panel),
-      }));
     }
   }
 

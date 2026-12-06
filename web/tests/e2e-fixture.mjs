@@ -37,6 +37,7 @@ import {
   FIXTURE_PASSWORD_MIN_CHARS,
 } from "./e2e-fixture-support.mjs";
 import { handleSeriesRoutes } from "./e2e-fixture-series.mjs";
+import { handleAdminLibrariesRoutes, seedAdminLibraries } from "./e2e-fixture-admin-libraries.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 /** Must match `luthesca-server`'s SESSION_COOKIE constant. */
@@ -93,6 +94,8 @@ export async function startFixtureServer(options = {}) {
   if (options.seedAdmin !== false) {
     state.collections[0].account_id = null;
   }
+  // LIBUI: env.yaml mirror rows + DB-managed runtime roots (admin UI E2E).
+  seedAdminLibraries(state);
 
   const server = createServer(async (request, response) => {
     const startedAt = Date.now();
@@ -608,6 +611,9 @@ async function handleApi({ request, response, pathname, requestUrl, state, finis
 
   // --- Admin: accounts (shared test-only handler) ------------------------
   if (await handleAdminAccountsRoutes({ request, response, pathOnly, method, account, state, finish })) return true;
+
+  // --- Admin: library roots (LIBUI) --------------------------------------
+  if (await handleAdminLibrariesRoutes({ request, response, pathOnly, method, account, state, finish })) return true;
 
   if (pathOnly === "/api/v1/admin/scan" && method === "POST") {
     if (account.role !== "admin") {
