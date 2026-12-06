@@ -1,0 +1,91 @@
+# Changelog
+
+All notable changes to Luthesca are documented here. The project follows
+semantic versioning once it leaves 0.x.
+
+## 0.0.1 — "a blazing fast library, init."
+
+First release. Luthesca is a Linux-only, Nix-first self-hosted library and
+reader for mangas, novels and books: one self-contained server binary with the
+Material 3 web UI embedded, SQLite storage, no bundler, no npm, no external
+services.
+
+### Library and formats
+
+- Multi-account library with per-account library-root ACLs and isolated
+  progress/bookmarks/collections/history; first-run `/setup` admin bootstrap
+  (no default passwords) and optional config-gated self-service registration.
+- Manga/archive formats: CBZ/ZIP, CBR/RAR, CB7/7z, CBT/TAR and loose image
+  folders; fixed-page PDF/XPS/OXPS and DjVu; reflowable novels/books: EPUB
+  2/3, EPUB fixed-layout, FB2/FB2.zip, MOBI/AZW/AZW3/KF8, HTML, Markdown, TXT,
+  DOCX, ODT and RTF (sanitized through `ammonia`).
+- Metadata read from the files themselves: ComicInfo.xml (title/series/
+  number/volume/writer/summary/genre/language), EPUB OPF (title/creators/
+  language/description/subjects/calibre series/cover), PDF info and page
+  counts; folder-derived series, filename-derived volume/chapter order and
+  cleaned filename-title fallbacks only fill gaps — container metadata always
+  wins.
+- Covers from embedded art, archive first page, PDF page 1 and EPUB images,
+  with a bounded decode pipeline; series rows are enriched with author,
+  summary and cover.
+- `chapter_count` is the raw HTML-spine count; the chapter list holds the
+  readable chapters (image-only front/back matter is documented).
+- Incremental scanner with a stat gate, empty-root abort guard, non-media
+  skipping and a per-library scan report.
+
+### Web UI and readers
+
+- Material You 3 / M3 Expressive responsive shell (bottom navigation ↔ rail ↔
+  expanded drawer), light/dark/system and cover-adaptive dynamic color, full
+  keyboard/ARIA support.
+- Manga/PDF canvas reader and novel reader (paginator, TOC, in-chapter search,
+  reading presets, progress persistence, offline text cache); covers,
+  progress, bookmarks, collections and history.
+- Library grid (virtualized), series browsing (index + ordered series detail),
+  hybrid search, admin console (accounts/grants, scan HUD, diagnostics, WAL
+  checkpoint, library management: add/edit/delete roots from the UI, including
+  path validation and env.yaml-managed read-only roots).
+- Deep-dived against the official Material 3 guidance with real niri
+  screenshots; see `docs/ui-audit/report.md`.
+
+### Nix and operations
+
+- Flake-first: reproducible package, dev shell, CI gates and a hardened NixOS
+  module (`services.luthesca`) with systemd sandboxing, `StateDirectory`/
+  `CacheDirectory`, read-only library roots, clean-stop WAL truncation and
+  VM checks.
+- NixOS module options for `enable`, `port`, `openFirewall`, `bindAddress`,
+  `baseUrl`, `dataDir`, `cacheDir`, `libraryRoots`, `settings` overrides and
+  the new `imperative = true` mode (or `settings.imperative = true` alias) for
+  web-UI-managed libraries.
+- Operator guide, real-library verification against a 29 GB collection
+  (862 works, 18/18 acceptance checks, readers, scan speed and resource
+  metrics) and the audit reports under `docs/`.
+
+### Performance
+
+- SQLite WAL with a 20 s batched `fsync`/checkpoint and graceful `SIGTERM`
+  truncation; single-flight `SCHED_IDLE` scans.
+- Measured on the real collection: warm scan ~0.2 s (stat gate), cold scan
+  ~298 s over an sshfs mount (173 works/min), warm CBZ page reads ~12 ms and
+  EPUB chapter reads ~6 ms with bounded version-keyed parse caches; peak RSS
+  ~502 MiB during a cold scan, ~101 MiB settled.
+- WASM client (palette engine, manga/PDF renderer, paginator, virtual grid)
+  kept under the documented 350 KiB gzipped budget.
+
+### Security
+
+- `scrypt` passwords, hashed session tokens with encrypted CSRF secrets,
+  Origin/CSRF guards on mutations, strict CSP, S5 config-file permission
+  checks, admin-only APIs, sandboxed systemd unit.
+
+### Known limitations
+
+- Single server instance per data directory; no built-in TLS or external auth
+  (run behind a reverse proxy).
+- No external metadata providers: fields the files do not declare stay NULL
+  rather than being fabricated.
+- Some ComicInfo extras (year, publisher, volume count, reading direction) are
+  parsed but not yet persisted; reader parse caches are in-process (first read
+  after a restart is a full parse); `media.db` cache rows for deleted works are
+  left for cache rebuild.

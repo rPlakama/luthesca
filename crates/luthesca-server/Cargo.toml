@@ -1,6 +1,6 @@
 [package]
 name = "luthesca-server"
-version = "0.1.0"
+version = "0.0.1"
 edition.workspace = true
 rust-version.workspace = true
 description = "Luthesca server: Linux-only Axum + SQLx self-hosted library and reader"
