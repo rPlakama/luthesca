@@ -292,3 +292,140 @@ Screenshots (9) under `docs/moontier/shots-verify/`:
 - Screenshots: `docs/moontier/shots-verify/`
 
 Reproduce: `scripts/moontier-test/run-baseline.sh` with `MOONTIER_STATE=<state> MOONTIER_SHOTS=<shots> --fresh`, then `spot.py` and `verification.py` (see the commands used in this run).
+
+## Wave 2 post-acceptance verification
+
+**Verdict: 20/20 wave-2 checks PASS** (A1–A18 re-scored on the reused catalogue: 18/18; reader/cache checks below). HEAD `0c1f6b1` (perf `aae2550`, series `6a7a435`, reader UX `9f4076b`, SSE/bfcache `c5e5c38`); release binary `/nix/store/6fj715bp148v2a99v7w7zabq9a4axb16-luthesca-server-0.1.0`.
+
+Deployment: **new server process** on the **reused** verified catalogue (862 works / 81 series; wave-1 scan data, no re-scan). Collection `/home/rplakama/Projects/moontier` read-only; measurements over the same sshfs mount as the baseline.
+
+### 1. Acceptance A1–A18 unchanged on the reused catalogue
+
+| # | criterion | wave-1 | wave-2 | wave-1 actual | wave-2 actual |
+|---|---|---|---|---|---|
+| A1 | catalogued works | PASS | **PASS** | 862 (mangas 660, novels 199, books 2, articles 1) | 862 (mangas 660, novels 199, books 2, articles 1) |
+| A2 | format ids | PASS | **PASS** | cbz 530, cbr 85, pdf 46, epub 199 + epub_fxl 2 = 201 | cbz 530, cbr 85, pdf 46, epub 199 + epub_fxl 2 = 201 |
+| A3 | cold scan report | PASS | **PASS** | discovered 905, changed 905, updated 862, unchanged 0, non_m | discovered 905, changed 905, updated 862, unchanged 0, non_m |
+| A4 | title non-empty / never Untitled | PASS | **PASS** | 100.0% (862/862), blank=0, untitled=0 | 100.0% (862/862), blank=0, untitled=0 |
+| A5 | title exact vs expected | PASS | **PASS** | metadata 404/404 (100.0%), fallback 458/458 (100.0%); raw-st | metadata 404/404 (100.0%), fallback 458/458 (100.0%); raw-st |
+| A6 | author where declared | PASS | **PASS** | 466/466 (100.0%), fabricated=0 | 466/466 (100.0%), fabricated=0 |
+| A7 | series grouping | PASS | **PASS** | 859/859 (100.0%) | 859/859 (100.0%) |
+| A8 | series title + series row count | PASS | **PASS** | titles 859/859 (100.0%), rows 81 {'mangas': 15, 'novels': 66 | titles 859/859 (100.0%), rows 81 {'mangas': 15, 'novels': 66 |
+| A9 | series_order | PASS | **PASS** | 802/802 (100.0%); null-where-null 60, unexpected values 0 | 802/802 (100.0%); null-where-null 60, unexpected values 0 |
+| A10 | cover_id for expected-cover works | PASS | **PASS** | 860/861 (99.9%); missing: ['mangas/mangas/Golden Kamuy (2014 | 860/861 (99.9%); missing: ['mangas/mangas/Golden Kamuy (2014 |
+| A11 | language where declared | PASS | **PASS** | 346/346 (100.0%) | 346/346 (100.0%) |
+| A12 | summary non-empty where declared | PASS | **PASS** | 64/64 (100.0%) | 64/64 (100.0%) |
+| A13 | tags where declared | PASS | **PASS** | 245/246 (99.6%) | 245/246 (99.6%) |
+| A14 | page_count | PASS | **PASS** | 661/661; zero-page page-works 0 | 661/661; zero-page page-works 0 |
+| A15 | chapter_count (spine HTML count) | PASS | **PASS** | 201/201; works whose chapter ROWS < raw spine count: 129 | 201/201; works whose chapter ROWS < raw spine count: 129 |
+| A16 | skip list | PASS | **PASS** | 862 works, 0 outside the GT media set | 862 works, 0 outside the GT media set |
+| A17 | duplicates (collection property, no dedupe) | PASS | **PASS** | JoJo-related works 78; duplicate title pairs 1 | JoJo-related works 78; duplicate title pairs 1 |
+| A18 | fs_path canonical + Unicode/trailing-space bytes preserved | PASS | **PASS** | rooted=True; non-ASCII 204/204; trailing-space 11/11 | rooted=True; non-ASCII 204/204; trailing-space 11/11 |
+
+18/18 PASS after wave 2 (wave-1: 18/18); regressions: none.
+
+### 2. Series browsing on the real catalogue (HTTP + UI)
+
+`GET /api/v1/series` over the real catalogue: **81 series** (keyset pages of limit=10 [10, 10, 10, 10, 10, 10, 10, 10, 1]), ordered by sort title; `GET /api/v1/series/{id}` Tokyo Ghoul: work_count 145, first-page rows 145, orders [1.0, 1.5, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0], ascending=True. Centuria/The Boxer counts verified; unknown id 404, anonymous 401, ACL-limited account only sees `mangas` (15 series; novels series 404).
+
+Headless-UI evidence (dark + light + mobile screenshots below):
+
+| series UI check | result | detail |
+|---|---|---|
+| series index renders real series cards | **PASS** | title="Series · Luthesca" cards=60 heading="Series" first=["The Apothecary Diaries","The Beginning After The End","Blood on the Tracks","The Boxer","Centuria"] |
+| Tokyo Ghoul series detail orders its 145 works | **PASS** | title="Tokyo Ghoul · Luthesca" heading=Tokyo Ghoul rows=100 orders=["#1","#1.5","#2","#3","#4","#5","#6","#7"] |
+
+| series check | result | detail |
+|---|---|---|
+| GET /api/v1/series keyset paging over the real catalogue | **PASS** | 81 series over 9 pages of limit=10 (sizes [10, 10, 10, 10, 10, 10, 10, 10, 1]); unique=81; missing fields=[]; ordered=True |
+| series list is ordered by sort title | **PASS** | first=['The Apothecary Diaries', 'The Beginning After The End', 'Blood on the Tracks'], last=['Wu Dong Qian Kun', 'Zhan Long'] |
+| real series work counts (Tokyo Ghoul/Centuria/The Boxer) | **PASS** | {"tokyo ghoul": 145, "centuria": 108, "the boxer": 133} |
+| GET /api/v1/series/{id} Tokyo Ghoul ordering (1, 1.5, 2, …) | **PASS** | work_count=145, page works=145, ascending=True, first ten orders=[1.0, 1.5, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0], series fields ok=True |
+| series detail centuria returns its 108 works | **PASS** | 108 works (series.work_count=108) |
+| series detail the boxer returns its 133 works | **PASS** | 133 works (series.work_count=133) |
+| series API statuses (unknown 404, anonymous 401) | **PASS** | unknown=404, anonymous list=401, anonymous detail=401 |
+| series-list cursor cannot be replayed on the works page | **PASS** | cross-endpoint cursor replay -> HTTP 400 (want 400) |
+| ACL-limited account sees only its library's series | **PASS** | 15 series, libraries=['mangas']; novels-series detail=404 (want 404); mangas-series detail=200 (want 200) |
+
+### 3. Reader page/chapter latency with the wave-2 caches
+
+Method: fresh Connection: close HTTP/1.1 GET per sample via client.py; tags: server restart before measurement, first read per container = cache miss, repeats = cache hits; baseline numbers: CBZ 821 ms / EPUB 218 ms (pre-cache).
+
+| format | work | baseline cold ms | wave-2 cold ms | cold delta | warm median ms | warm p95 ms | warm delta vs baseline | cold bytes | note |
+|---|---|---|---|---|---|---|---|---|---|
+| CBZ | The Boxer 103 | 821.0 | 651.8 | +21% | 11.5 | 14.9 | +99% | 57362 | baseline comparison |
+| CBR | Trigun Maximum - Volume 10 | — | 987.7 | — | 0.8 | 1.4 | — | 317192 | control (hot-unpack cache) |
+| PDF | Mob Psycho 100 Vol 16 | — | 1298.0 | — | 3.9 | 93.1 | — | 1087194 | control (MuPDF tile cache) |
+| EPUB (3001-chapter outlier) | Shadow Slave | — | 1078.0 | — | 30.1 | 50.0 | — | 368906 | outlier control |
+| EPUB (typical 40-chapter) | Konosuba: God's Blessing on This W | 218.0 | 209.3 | +4% | 6.2 | 7.3 | +97% | 3749 | baseline comparison |
+
+Cache semantics: the probes/skeletons are bounded in-process LRU caches keyed by container version (path+size+mtime), so the **first read after a server restart is always a miss** (comparable to the baseline numbers) and repeats hit; a file rewrite invalidates. PDF is a control (no container parse cache). The cache hit removes the remote central-directory/full-book parse but not the page/chapter byte read over sshfs, so warm numbers stay above zero.
+
+### 4. Blank front-matter reader UX on real data
+
+Real-catalogue constraint found by querying `library.db`: only **2 works have `word_count=0` chapter rows** (Sentenced to Be a Hero Vol. 7/8) and both are `epub_fxl` page-pipeline works; the wave-1 parser no longer materializes empty spine items as zero-word rows for text works, so no real novel in this catalogue has a blank first materialized chapter. The check therefore: (a) verifies the two real blank-row works open and render in the fixed-layout reader, and (b) exercises the shipped novel-reader resolution/badges/skip code path on a **real text work with the blank rows injected client-side** (documented simulation; all chapter data and the server remain real).
+
+- Real `epub_fxl` blank-row works: **PASS** — real blank-row works are epub_fxl/pages: Sentenced to Be a Hero, Vol. 7: The Prison Records of Penal Hero Unit 9004 -> fixed-layout page reader mounted (counter="1 / 35"); the novel-reader blank-matter path needs injected rows below
+
+- Novel blank-matter UX (injected rows on a real work): **PASS** — requested blank chapter 1 -> opened chapter 3 (status: "No readable text in the requested chapter — opened chapter 3."); TOC badges=["Front matter","Front matter"] blankRows=2; next -> chapter 4, progress persisted chapter_idx=4, reload restored chapter 4; prev disabled at first readable=true
+
+### 5. SSE / bfcache lifecycle on the real server (bfcache enabled)
+
+| SSE check | result | detail |
+|---|---|---|
+| pagehide suspends and pageshow(persisted) reopens one SSE stream | **PASS** | 3 cycles: server subscribers 0->1 0->1 0->1; pageHidden=true |
+| >=8 SPA navigations keep one bounded SSE stream | **PASS** | 9 route changes, server subscribers per step=[1,1,1,1,1,1,1,1,1], max=1 (bounded at 1) |
+| >=8 full-document navigations keep sockets bounded (bfcache enabled) | **PASS** | 8 navigations, server subscribers per step=[1,1,1,1,1,1,1,1], max=1 (allowed transient <=2, no growth) |
+| normal API fetch returns 200 after the navigation cycles | **PASS** | fetch /api/v1/libraries -> 200 in 3 ms (515 bytes) |
+| sign-out closes the shared SSE stream | **PASS** | subscribers 1 -> 0 on the server and 0 in the page; session redirect /login |
+
+Chromium launched **without** `--disable-features=BackForwardCache`; the harness simulates the bfcache lifecycle with `PageTransitionEvent('pagehide'/'pageshow', {persisted:true})` and also drives full-document navigations (real headless bfcache support is partial, so both signals are covered). Initial baseline: {'state': {'subscribers': 1, 'open': True, 'pageHidden': False, 'listenerAttached': True, 'retryScheduled': False, 'generation': 1}, 'server': {'sse': 1, 'rss': 140904}}
+
+Observed socket discipline: one shared `/api/v1/events` stream per document; pagehide closes it immediately (server subscriber drops to 0), pageshow(persisted) reopens exactly one; 9 SPA route changes and 8 full-document navigations keep the server subscriber count bounded (no growth to the 6-socket HTTP/1.1 limit that hung wave-1 verification); normal fetch after the cycles returns 200; sign-out tears the stream down (server and page subscribers 0).
+
+### Wave-2 screenshots
+
+13 screenshots under `docs/moontier/shots-verify2/`:
+
+![01-series-index-desktop-dark.png](shots-verify2/01-series-index-desktop-dark.png)
+
+![02-series-index-desktop-light.png](shots-verify2/02-series-index-desktop-light.png)
+
+![03-series-index-mobile-dark.png](shots-verify2/03-series-index-mobile-dark.png)
+
+![04-series-detail-tokyo-ghoul-desktop-dark.png](shots-verify2/04-series-detail-tokyo-ghoul-desktop-dark.png)
+
+![05-series-detail-tokyo-ghoul-desktop-light.png](shots-verify2/05-series-detail-tokyo-ghoul-desktop-light.png)
+
+![06-series-detail-mobile-dark.png](shots-verify2/06-series-detail-mobile-dark.png)
+
+![07-blank-real-fxl-detail.png](shots-verify2/07-blank-real-fxl-detail.png)
+
+![08-blank-real-fxl-reader.png](shots-verify2/08-blank-real-fxl-reader.png)
+
+![09-blank-before-work-detail-desktop.png](shots-verify2/09-blank-before-work-detail-desktop.png)
+
+![10-blank-after-reader-desktop.png](shots-verify2/10-blank-after-reader-desktop.png)
+
+![11-blank-after-toc-desktop.png](shots-verify2/11-blank-after-toc-desktop.png)
+
+![12-blank-after-reader-mobile.png](shots-verify2/12-blank-after-reader-mobile.png)
+
+![13-after-navigation-cycles.png](shots-verify2/13-after-navigation-cycles.png)
+
+### Wave-2 residual deviations and follow-ups
+
+- Reader-cache latency is an in-process warm-cache gain: the first read after every server restart is a cold miss, and the cache does not survive restarts (bounded LRU, version-keyed by path+size+mtime).
+- Real-catalogue blank front matter is only present on the two `epub_fxl` page works; the novel-reader blank-row UX is covered by the injected-row simulation above plus the project's own reader E2E suite. Wave-1 parser dropping empty spine rows means the scenario should not occur for text works in fresh scans.
+- Headless Chromium's real bfcache support is partial; the lifecycle is proven by PageTransitionEvent simulation + full-document navigations + server-side subscriber counts.
+- Collection is an sshfs FUSE mount; absolute latency is network-specific, compare cold-vs-warm deltas and the baseline methodology rather than absolute milliseconds across hosts.
+
+### Wave-2 artifacts
+
+- `.nix-state/moontier/verify/wave2-http.json`
+- `.nix-state/moontier/verify/wave2-latency.json`
+- `.nix-state/moontier/verify/wave2-browser.json`
+- `.nix-state/moontier/verify/catalog.json`
+- `.nix-state/moontier/verify/catalog-f7cce2b.json`
+- `.nix-state/moontier/verify/server.log`
+- Screenshots: `docs/moontier/shots-verify2/`

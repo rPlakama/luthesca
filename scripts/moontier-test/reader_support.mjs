@@ -198,11 +198,11 @@ export async function launchChromium(options, profileDir) {
     "--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
     "--hide-scrollbars", "--no-first-run", "--no-default-browser-check",
     "--disable-crash-reporter", "--disable-breakpad", "--disable-extensions",
-    // Back/forward-cache would keep prior SPA documents (and their live
-    // `/api/v1/events` EventSource connections) alive across Page.navigate calls;
-    // six such connections exhaust Chromium's 6-socket HTTP/1.1 pool and stall
-    // every later request in the run.
-    "--disable-features=BackForwardCache",
+    // Back/forward-cache keeps prior SPA documents (and their EventSource
+    // connections) alive across navigations; the regular baseline runs disable
+    // it for determinism. Wave-2 SSE verification sets `bfcache: true` on the
+    // launch options to exercise the app's pagehide/pageshow lifecycle instead.
+    ...(options.bfcache === true ? [] : ["--disable-features=BackForwardCache"]),
     "--disable-background-networking", "--disable-component-update", "--disable-sync",
     "--metrics-recording-only", "--mute-audio",
     `--window-size=${options.width},${options.height}`,
