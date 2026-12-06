@@ -7,16 +7,24 @@
  *     Positioning (+ viewport-safe JS fallback) and j/k / Arrow / Home / End /
  *     Enter / Escape navigation;
  *   - split-button wiring (aria-expanded, chevron rotation, label swap);
- *   - snackbar queue on an aria-live host;
+ *   - snackbar queue on an aria-live host (actionable snackbars persist until
+ *     acted on or dismissed — M3-A07/U6-07);
  *   - progress indicator updates (flat, wavy, circular; determinate or not);
- *   - dialogs / adaptive sheets open-close helpers;
+ *   - dialogs / adaptive sheets open-close helpers, invoker focus restore
+ *     (M3-A04) and the resizable bottom-sheet drag handle;
+ *   - M3 plain tooltips for icon-only controls (hover + focus);
  *   - theme, reading-preset toggles and filter chips.
  *
  * Named exports for the T4.3 app shell: init(root?), showSnackbar(options),
  * setProgress(el, value), setProgressIndeterminate(el, flag),
- * openDialog(idOrEl), closeDialog(idOrEl), setTheme(value),
- * setReadingPreset(el, name).
+ * openDialog(idOrEl, invoker?), closeDialog(idOrEl), setTheme(value),
+ * setReadingPreset(el, name), initTooltips(root), attachTooltip(el, text),
+ * hideTooltip().
  */
+
+import { attachTooltip, hideTooltip, initTooltips } from "./tooltip.js";
+
+export { attachTooltip, hideTooltip, initTooltips };
 
 const MENU_TRIGGER_SELECTOR = "[data-menu-trigger]";
 const MENU_SELECTOR = ".rounded-menu";
@@ -39,29 +47,18 @@ let snackbarCurrent = null;
 let snackbarHostEl = null;
 
 /* Small helpers                                                        */
-function qsa(selector, root = document) {
-  return Array.from(root.querySelectorAll(selector));
-}
+function qsa(selector, root = document) { return Array.from(root.querySelectorAll(selector)); }
 
 function cssEscape(value) {
-  if (typeof CSS !== "undefined" && typeof CSS.escape === "function") {
-    return CSS.escape(value);
-  }
+  if (typeof CSS !== "undefined" && typeof CSS.escape === "function") return CSS.escape(value);
   return String(value).replace(/["\\]/g, "\\$&");
 }
 
 function prefersReducedMotion() {
-  return (
-    typeof matchMedia === "function" &&
-    matchMedia("(prefers-reduced-motion: reduce)").matches
-  );
+  return typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
-function nextFrame() {
-  return new Promise((resolve) => {
-    requestAnimationFrame(() => requestAnimationFrame(resolve));
-  });
-}
+function nextFrame() { return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))); }
 
 /* Menus — native Popover API + CSS Anchor Positioning                */
 function menuForTrigger(trigger) {
@@ -75,22 +72,15 @@ function menuForTrigger(trigger) {
 }
 
 function triggersForMenu(menu) {
-  if (!menu.id) return [];
-  return qsa(`[aria-controls="${cssEscape(menu.id)}"]`);
+  return menu.id ? qsa(`[aria-controls="${cssEscape(menu.id)}"]`) : [];
 }
 
-function menuItems(menu) {
-  return qsa('[role="menuitem"]', menu);
-}
+function menuItems(menu) { return qsa('[role="menuitem"]', menu); }
 
 function isMenuOpen(menu) {
   if (!menu) return false;
   if (menu.hasAttribute("data-forced-open")) return true;
-  try {
-    return menu.matches(":popover-open");
-  } catch {
-    return false;
-  }
+  try { return menu.matches(":popover-open"); } catch { return false; }
 }
 
 function syncMenuExpanded(menu, expanded) {
@@ -103,9 +93,7 @@ function syncMenuExpanded(menu, expanded) {
 function ensureMenuSemantics(menu) {
   if (!menu.hasAttribute("role")) menu.setAttribute("role", "menu");
   menu.setAttribute("tabindex", "-1");
-  for (const item of menuItems(menu)) {
-    if (!item.hasAttribute("tabindex")) item.setAttribute("tabindex", "-1");
-  }
+  for (const item of menuItems(menu)) if (!item.hasAttribute("tabindex")) item.setAttribute("tabindex", "-1");
 }
 
 function ensureAnchorName(trigger) {
@@ -127,10 +115,8 @@ function applyAnchorPositioning(trigger, menu) {
   menu.style.setProperty("right", "auto");
   menu.style.setProperty("bottom", "auto");
   menu.style.setProperty("margin-block-start", "4px");
-  menu.style.setProperty(
-    "position-try-fallbacks",
-    "--luthesca-menu-flip-block, --luthesca-menu-flip-inline, --luthesca-menu-flip-both"
-  );
+  menu.style.setProperty("position-try-fallbacks",
+    "--luthesca-menu-flip-block, --luthesca-menu-flip-inline, --luthesca-menu-flip-both");
 }
 
 function positionMenuFallback(trigger, menu) {
@@ -140,28 +126,18 @@ function positionMenuFallback(trigger, menu) {
   const viewportHeight = document.documentElement.clientHeight;
   const gap = 6;
   const margin = 8;
-
   let left = triggerRect.left;
-  if (left + menuRect.width > viewportWidth - margin) {
-    left = triggerRect.right - menuRect.width;
-  }
+  if (left + menuRect.width > viewportWidth - margin) left = triggerRect.right - menuRect.width;
   left = Math.max(margin, Math.min(left, viewportWidth - menuRect.width - margin));
-
   let top = triggerRect.bottom + gap;
-  if (
-    top + menuRect.height > viewportHeight - margin &&
-    triggerRect.top - menuRect.height - gap >= margin
-  ) {
+  if (top + menuRect.height > viewportHeight - margin && triggerRect.top - menuRect.height - gap >= margin) {
     top = triggerRect.top - menuRect.height - gap;
   }
   top = Math.max(margin, Math.min(top, viewportHeight - menuRect.height - margin));
-
-  menu.style.position = "fixed";
-  menu.style.inset = "auto";
-  menu.style.left = `${Math.round(left)}px`;
-  menu.style.top = `${Math.round(top)}px`;
-  menu.style.right = "auto";
-  menu.style.bottom = "auto";
+  Object.assign(menu.style, {
+    position: "fixed", inset: "auto", left: `${Math.round(left)}px`, top: `${Math.round(top)}px`,
+    right: "auto", bottom: "auto",
+  });
 }
 
 /** Keep an anchored menu on screen even when the anchor engine drifts. */
@@ -169,11 +145,7 @@ function clampMenuToViewport(menu) {
   const rect = menu.getBoundingClientRect();
   const viewportWidth = document.documentElement.clientWidth;
   const viewportHeight = document.documentElement.clientHeight;
-  const outOfBounds =
-    rect.left < 8 ||
-    rect.top < 8 ||
-    rect.right > viewportWidth - 8 ||
-    rect.bottom > viewportHeight - 8;
+  const outOfBounds = rect.left < 8 || rect.top < 8 || rect.right > viewportWidth - 8 || rect.bottom > viewportHeight - 8;
   if (!outOfBounds) return false;
   const trigger = openMenuState ? openMenuState.trigger : null;
   if (!trigger) return false;
@@ -183,10 +155,7 @@ function clampMenuToViewport(menu) {
 
 function focusMenuItem(menu, index) {
   const items = qsa(ENABLED_ITEM_SELECTOR, menu);
-  if (items.length === 0) {
-    menu.focus({ preventScroll: true });
-    return;
-  }
+  if (items.length === 0) { menu.focus({ preventScroll: true }); return; }
   const wrapped = ((index % items.length) + items.length) % items.length;
   items[wrapped].focus({ preventScroll: true });
   for (const item of items) item.removeAttribute("data-highlighted");
@@ -224,21 +193,14 @@ export function openMenu(trigger, menu, options = {}) {
 
   let shown = false;
   if (typeof menu.showPopover === "function" && menu.hasAttribute("popover")) {
-    try {
-      menu.showPopover();
-      shown = true;
-    } catch {
-      shown = false;
-    }
+    try { menu.showPopover(); shown = true; } catch { shown = false; }
   }
   if (!shown) {
     menu.setAttribute("data-forced-open", "");
     positionMenuFallback(trigger, menu);
   }
-
   openMenuState = { trigger, menu };
   syncMenuExpanded(menu, true);
-
   if (shown) {
     requestAnimationFrame(() => {
       if (!isMenuOpen(menu)) return;
@@ -246,12 +208,8 @@ export function openMenu(trigger, menu, options = {}) {
       else clampMenuToViewport(menu);
     });
   }
-
-  const focusMode = options.focus || "first";
-  if (focusMode === "first") {
-    requestAnimationFrame(() => {
-      if (isMenuOpen(menu)) focusMenuItem(menu, 0);
-    });
+  if ((options.focus || "first") === "first") {
+    requestAnimationFrame(() => { if (isMenuOpen(menu)) focusMenuItem(menu, 0); });
   }
 }
 
@@ -267,12 +225,9 @@ function handleMenuItemSelect(menu, item) {
   }
   const detail = {
     value: item.getAttribute("data-value") ?? (item.textContent || "").trim(),
-    label: (item.textContent || "").trim(),
-    menuId: menu.id,
+    label: (item.textContent || "").trim(), menuId: menu.id,
   };
-  item.dispatchEvent(
-    new CustomEvent("menuitemselect", { bubbles: true, detail })
-  );
+  item.dispatchEvent(new CustomEvent("menuitemselect", { bubbles: true, detail }));
   closeMenu(menu);
 }
 
@@ -293,69 +248,41 @@ function bindMenu(menu) {
         event.preventDefault();
         focusMenuItem(menu, currentIndex <= 0 ? items.length - 1 : currentIndex - 1);
         break;
-      case "Home":
-        event.preventDefault();
-        focusMenuItem(menu, 0);
-        break;
-      case "End":
-        event.preventDefault();
-        focusMenuItem(menu, items.length - 1);
-        break;
-      case "Escape":
-        event.preventDefault();
-        event.stopPropagation();
-        closeMenu(menu);
-        break;
-      case "Tab":
-        closeMenu(menu, { restoreFocus: false });
-        break;
+      case "Home": event.preventDefault(); focusMenuItem(menu, 0); break;
+      case "End": event.preventDefault(); focusMenuItem(menu, items.length - 1); break;
+      case "Escape": event.preventDefault(); event.stopPropagation(); closeMenu(menu); break;
+      case "Tab": closeMenu(menu, { restoreFocus: false }); break;
       case "Enter":
       case " ":
-        if (document.activeElement === menu && items.length > 0) {
-          event.preventDefault();
-          items[0].click();
-        }
+        if (document.activeElement === menu && items.length > 0) { event.preventDefault(); items[0].click(); }
         break;
-      default:
-        break;
+      default: break;
     }
   });
 
   menu.addEventListener("click", (event) => {
     const item = event.target.closest('[role="menuitem"]');
     if (!item || !menu.contains(item)) return;
-    if (item.getAttribute("aria-disabled") === "true") {
-      event.preventDefault();
-      return;
-    }
+    if (item.getAttribute("aria-disabled") === "true") { event.preventDefault(); return; }
     handleMenuItemSelect(menu, item);
   });
 
   menu.addEventListener("toggle", (event) => {
-    if (event.newState === "open") {
-      syncMenuExpanded(menu, true);
-    } else {
-      syncMenuExpanded(menu, false);
-      if (openMenuState && openMenuState.menu === menu) openMenuState = null;
-    }
+    syncMenuExpanded(menu, event.newState === "open");
+    if (event.newState !== "open" && openMenuState && openMenuState.menu === menu) openMenuState = null;
   });
 }
 
 function bindMenuTrigger(trigger) {
   trigger.setAttribute("aria-haspopup", "menu");
-  if (!trigger.hasAttribute("aria-expanded")) {
-    trigger.setAttribute("aria-expanded", "false");
-  }
-
+  if (!trigger.hasAttribute("aria-expanded")) trigger.setAttribute("aria-expanded", "false");
   let suppressNextClick = false;
   trigger.addEventListener("pointerdown", () => {
     const menu = menuForTrigger(trigger);
     if (isMenuOpen(menu)) {
       suppressNextClick = true;
       closeMenu(menu, { restoreFocus: true });
-      setTimeout(() => {
-        suppressNextClick = false;
-      }, 400);
+      setTimeout(() => { suppressNextClick = false; }, 400);
     }
   });
 
@@ -373,15 +300,10 @@ function bindMenuTrigger(trigger) {
   });
 
   trigger.addEventListener("keydown", (event) => {
-    if (event.key !== "ArrowDown" && event.key !== "Enter" && event.key !== " ") {
-      return;
-    }
+    if (event.key !== "ArrowDown" && event.key !== "Enter" && event.key !== " ") return;
     const menu = menuForTrigger(trigger);
     if (!menu) return;
-    if (event.key === "ArrowDown") {
-      event.preventDefault();
-      openMenu(trigger, menu);
-    }
+    if (event.key === "ArrowDown") { event.preventDefault(); openMenu(trigger, menu); }
   });
 }
 
@@ -391,20 +313,13 @@ export function initMenus(root = document) {
   for (const trigger of qsa(MENU_TRIGGER_SELECTOR, root)) bindMenuTrigger(trigger);
 
   document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && openMenuState) {
-      event.preventDefault();
-      closeOpenMenu();
-    }
+    if (event.key === "Escape" && openMenuState) { event.preventDefault(); closeOpenMenu(); }
   });
-
   window.addEventListener("resize", () => {
     if (!openMenuState) return;
     const { trigger, menu } = openMenuState;
-    if (menu.hasAttribute("data-forced-open") || !SUPPORTS_ANCHOR_POSITIONING) {
-      positionMenuFallback(trigger, menu);
-    } else {
-      clampMenuToViewport(menu);
-    }
+    if (menu.hasAttribute("data-forced-open") || !SUPPORTS_ANCHOR_POSITIONING) positionMenuFallback(trigger, menu);
+    else clampMenuToViewport(menu);
   });
 }
 
@@ -415,38 +330,69 @@ export function initSplitButtons(root = document) {
     if (trigger) {
       trigger.setAttribute("data-menu-trigger", "");
       trigger.setAttribute("aria-haspopup", "menu");
-      if (!trigger.hasAttribute("aria-expanded")) {
-        trigger.setAttribute("aria-expanded", "false");
-      }
+      if (!trigger.hasAttribute("aria-expanded")) trigger.setAttribute("aria-expanded", "false");
     }
     if (main) {
       main.addEventListener("click", () => {
-        splitButton.dispatchEvent(
-          new CustomEvent("splitbuttonaction", {
-            bubbles: true,
-            detail: { label: (main.textContent || "").trim() },
-          })
-        );
+        splitButton.dispatchEvent(new CustomEvent("splitbuttonaction", {
+          bubbles: true, detail: { label: (main.textContent || "").trim() },
+        }));
       });
     }
   }
 }
 
 /* Dialogs & adaptive sheets                                            */
+const dialogInvokers = new WeakMap();
+const boundDialogs = new WeakSet();
+const SHEET_HEIGHTS = ["50dvh", "88dvh", "auto"];
+
+function isVisibleFocusable(element) {
+  if (!element || !element.isConnected || typeof element.focus !== "function") return false;
+  if (element.closest("[inert]")) return false;
+  if (element.getClientRects().length === 0) return false;
+  const style = getComputedStyle(element);
+  return style.visibility !== "hidden" && style.display !== "none";
+}
+
+/**
+ * U6-10 / M3-A04: dialogs restore focus to the invoker. When the invoker was
+ * a menu item inside a popover that closed while the dialog was open, focus
+ * falls back to that popover's trigger instead of <body>.
+ */
+function restoreDialogFocus(dialog) {
+  const invoker = dialogInvokers.get(dialog) ?? null;
+  dialogInvokers.delete(dialog);
+  if (isVisibleFocusable(invoker)) {
+    invoker.focus({ preventScroll: true });
+    return;
+  }
+  const popoverId = invoker?.closest("[popover]")?.id;
+  if (!popoverId) return;
+  const trigger = qsa(`[aria-controls="${cssEscape(popoverId)}"]`).find(isVisibleFocusable);
+  if (trigger) trigger.focus({ preventScroll: true });
+}
+
+function bindDialogFocus(dialog) {
+  if (boundDialogs.has(dialog)) return;
+  boundDialogs.add(dialog);
+  dialog.addEventListener("close", () => restoreDialogFocus(dialog));
+}
+
 function bindDialogTriggers(root) {
   for (const trigger of qsa("[data-dialog-open]", root)) {
     const dialog = document.getElementById(
       trigger.getAttribute("data-dialog-open")
     );
     if (!dialog || typeof dialog.showModal !== "function") continue;
-    trigger.setAttribute("aria-expanded", "false");
+    // U6-26: dialogs are not expandable regions — expose aria-haspopup, not
+    // aria-expanded (M3-A14).
+    trigger.setAttribute("aria-haspopup", "dialog");
+    trigger.removeAttribute("aria-expanded");
+    bindDialogFocus(dialog);
     trigger.addEventListener("click", () => {
-      trigger.setAttribute("aria-expanded", "true");
+      dialogInvokers.set(dialog, trigger);
       dialog.showModal();
-    });
-    dialog.addEventListener("close", () => {
-      trigger.setAttribute("aria-expanded", "false");
-      trigger.focus({ preventScroll: true });
     });
   }
 
@@ -458,6 +404,7 @@ function bindDialogTriggers(root) {
 
   for (const dialog of qsa("dialog.dialog, dialog.sheet", root)) {
     ensureDialogTargetSize(dialog);
+    bindDialogFocus(dialog);
     dialog.addEventListener("click", (event) => {
       if (event.target !== dialog) return;
       const rect = dialog.getBoundingClientRect();
@@ -470,6 +417,24 @@ function bindDialogTriggers(root) {
       if (outside) dialog.close();
     });
   }
+
+  for (const handle of qsa(".sheet__handle", root)) {
+    if (handle.tagName === "BUTTON") bindSheetHandle(handle);
+  }
+}
+
+/** M3-CO12/U4-11: the bottom-sheet drag handle is a focusable 48dp button;
+ *  click/Space/Enter cycles the sheet through preset heights. */
+function bindSheetHandle(handle) {
+  const dialog = handle.closest("dialog");
+  if (!dialog || dialog.dataset.sheetHandleBound === "true") return;
+  dialog.dataset.sheetHandleBound = "true";
+  let index = 0;
+  handle.addEventListener("click", () => {
+    index = (index + 1) % SHEET_HEIGHTS.length;
+    const height = SHEET_HEIGHTS[index];
+    dialog.style.maxBlockSize = height === "auto" ? "" : height;
+  });
 }
 
 /** Dialogs must be at least 44px tall inside their scroll container. */
@@ -487,12 +452,20 @@ function ensureDialogTargetSize(dialog) {
   }
 }
 
-export function openDialog(idOrElement) {
+/**
+ * Open a native `<dialog>` modal. The element that invoked the dialog is
+ * recorded (default: the currently focused element) so focus can be restored
+ * on close (M3-A04/U6-10).
+ */
+export function openDialog(idOrElement, invoker = null) {
   const dialog =
     typeof idOrElement === "string"
       ? document.getElementById(idOrElement)
       : idOrElement;
   if (dialog && typeof dialog.showModal === "function" && !dialog.open) {
+    bindDialogFocus(dialog);
+    const active = invoker ?? (document.activeElement instanceof Element ? document.activeElement : null);
+    dialogInvokers.set(dialog, active);
     dialog.showModal();
   }
   return dialog;
@@ -563,7 +536,7 @@ function pumpSnackbarQueue() {
     if (event.key === "Escape") dismissSnackbar(snackbar, resolve, "dismissed");
   });
 
-  if (config.duration > 0) {
+  if (config.duration > 0 && !config.actionLabel) {
     state.timer = setTimeout(() => {
       dismissSnackbar(snackbar, resolve, "timeout");
     }, config.duration);
@@ -592,6 +565,13 @@ function dismissSnackbar(snackbar, resolve, reason) {
 
 /**
  * Enqueue an M3 snackbar. Only one is shown at a time; the rest wait.
+ *
+ * U6-07 / M3-A07: a snackbar with an action must not auto-dismiss, so the
+ * `duration` is ignored whenever `actionLabel` is set — it persists until the
+ * action is used or the snackbar is dismissed (Escape / clearSnackbars()).
+ * Auto-dismissing (no action) snackbars keep the caller duration or 4000ms
+ * (M3's 4–10s range).
+ *
  * @param {{message: string, actionLabel?: string, onAction?: Function,
  *          duration?: number}} options
  * @returns {Promise<string>} resolves with "action" | "timeout" | "dismissed"
@@ -608,6 +588,14 @@ export function showSnackbar(options = {}) {
   return new Promise((resolve) => {
     snackbarQueue.push({ config, resolve });
     pumpSnackbarQueue();
+  });
+}
+
+/** Escape dismisses the visible snackbar (no focus move; M3-A07). */
+function bindSnackbarEscape() {
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || !snackbarCurrent) return;
+    dismissSnackbar(snackbarCurrent.snackbar, snackbarCurrent.resolve, "dismissed");
   });
 }
 
@@ -787,7 +775,9 @@ export function init(root = document) {
     initThemeToggles();
     initFilterChips(root);
     initReadingPresets(root);
+    initTooltips(root);
+    bindSnackbarEscape();
     initialized = true;
   }
-  return { showSnackbar, setProgress, closeMenu, openMenu };
+  return { showSnackbar, setProgress, closeMenu, openMenu, initTooltips, attachTooltip, hideTooltip };
 }

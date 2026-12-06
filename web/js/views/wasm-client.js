@@ -21,11 +21,179 @@
 const WASM_MODULE_URL = "/wasm/luthesca_wasm.js";
 const PALETTE_MOTION_MS = 160; // §B.1.1 PaletteMotion crossfade
 
+/**
+ * Documented app event dispatched whenever the effective light/dark appearance
+ * changes (theme preference toggle, or the OS scheme changing while the
+ * preference is "system"). `detail` = `{ theme, preference, mode }` where
+ * `theme` is the preference ("light" | "dark" | "auto"), `preference` is an
+ * alias kept for readability and `mode` is the resolved scheme actually
+ * painting ("light" | "dark"). View owners that apply a cover-adaptive palette
+ * MUST re-derive it for `detail.mode`; this module also listens to the event
+ * and repaints the derived roles of every active palette handle (U2-1).
+ */
+export const THEME_MODE_EVENT = "luthesca:thememodechange";
+const THEME_ROLE_PREFIX = "--md-sys-color-";
+const OTHER_MODE = { dark: "light", light: "dark" };
+
+/**
+ * InitialIMPL §B.1.1 palette-engine default: cover-adaptive palettes are
+ * generated with `Spec::Dms` and `contrast = 0.4`. The Settings page exposes
+ * this as the "Product default (0.4)" contrast level so the displayed default
+ * always equals what the engine actually does (U2-3).
+ */
+export const DEFAULT_PALETTE_CONTRAST = 0.4;
+
+const KNOWN_VARIANTS = new Set(["smart", "vibrant", "tonal_spot", "neutral", "monochrome"]);
+const KNOWN_SPECS = new Set(["dms", "2025", "2021"]);
+
+/** User palette knobs mirrored from the account prefs (`prefs.m3`). */
+let themePreferences = Object.freeze({
+  contrast: null,
+  saturation: null,
+  variant: null,
+  spec: null,
+});
+
+function clampOption(value, min, max) {
+  if (!Number.isFinite(value)) return null;
+  return Math.min(max, Math.max(min, value));
+}
+
+/**
+ * Feed the Settings palette knobs (account `prefs.m3`) into this module. The
+ * knobs were previously persisted but never read by any palette consumer, so
+ * the Settings controls were a no-op app-wide (U2-3). Passing `null`/`{}`
+ * clears the overrides and restores the blueprint default (contrast 0.4).
+ * @param {object|null} prefs
+ * @returns {{contrast:number|null,saturation:number|null,variant:string|null,spec:string|null}}
+ */
+export function setThemePreferences(prefs) {
+  const m3 = prefs && typeof prefs === "object" ? prefs : {};
+  themePreferences = Object.freeze({
+    // M3-C08 range: standard 0.0, medium 0.5, high 1.0 (never below standard).
+    contrast: clampOption(Number(m3.contrast), 0, 1),
+    saturation: clampOption(Number(m3.saturation), -1, 1),
+    variant: KNOWN_VARIANTS.has(m3.variant) ? m3.variant : null,
+    spec: KNOWN_SPECS.has(m3.spec) ? String(m3.spec) : null,
+  });
+  return { ...themePreferences };
+}
+
+export function getThemePreferences() {
+  return { ...themePreferences };
+}
+
+function hasCustomThemePreferences() {
+  return Object.values(themePreferences).some((value) => value !== null);
+}
+
+/** Apply the stored knobs to an engine before a seed is generated. */
+function applyThemePreferences(theme) {
+  const preferences = themePreferences;
+  const now = nowMs();
+  try {
+    if (preferences.contrast !== null) theme.setContrast(preferences.contrast, now, false);
+    if (preferences.saturation !== null) theme.setSaturation(preferences.saturation, now, false);
+    if (preferences.variant !== null) theme.setVariant(preferences.variant, now, false);
+    if (preferences.spec !== null) theme.setSpec(preferences.spec, now, false);
+  } catch (error) {
+    console.info("[wasm] palette preference rejected:", error?.message ?? error);
+  }
+}
+
+/** Resolve the appearance actually painting right now (auto ⇒ OS scheme). */
+export function resolvedAppearanceMode() {
+  const attribute = document.documentElement?.dataset?.theme;
+  if (attribute === "light" || attribute === "dark") return attribute;
+  return prefersLightScheme() ? "light" : "dark";
+}
+
+function prefersLightScheme() {
+  return typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: light)").matches;
+}
+
+
 let wasmModulePromise = null;
 let wasmModule = null;
 
-function prefersReducedMotion() {
-  return typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+/* ------------------------------------------------------------------------- */
+/* Reduced-motion detection (single API for every JS owner — U6-09)          */
+/* ------------------------------------------------------------------------- */
+const reduceMotionListeners = new Set();
+const liveThemeEngines = [];
+let reduceMotionQuery = null;
+let reduceMotionBound = false;
+
+function reduceMotionMediaQuery() {
+  if (reduceMotionQuery === null && typeof matchMedia === "function") {
+    reduceMotionQuery = matchMedia("(prefers-reduced-motion: reduce)");
+  }
+  return reduceMotionQuery;
+}
+
+/** True when the user asked the OS/browser for reduced motion. */
+export function prefersReducedMotion() {
+  const query = reduceMotionMediaQuery();
+  return Boolean(query && query.matches);
+}
+
+function notifyReducedMotion() {
+  const reduce = prefersReducedMotion();
+  for (const notify of [...reduceMotionListeners]) {
+    try { notify(reduce); } catch { /* never break the UI */ }
+  }
+  // U6-N2: engines created before the OS setting changed must snap too.
+  for (let index = liveThemeEngines.length - 1; index >= 0; index -= 1) {
+    const engine = liveThemeEngines[index].deref();
+    if (!engine) {
+      liveThemeEngines.splice(index, 1);
+      continue;
+    }
+    try { engine.setReduceMotion(reduce); } catch { /* older engine */ }
+  }
+}
+
+function ensureReducedMotionBound() {
+  if (reduceMotionBound) return;
+  reduceMotionBound = true;
+  const query = reduceMotionMediaQuery();
+  if (query && typeof query.addEventListener === "function") {
+    query.addEventListener("change", notifyReducedMotion);
+  }
+}
+
+/**
+ * Single reduced-motion detection API for every JS owner (U6-09): manga camera
+ * physics and virtual-grid focus scrolling must gate on this instead of each
+ * calling `matchMedia` ad hoc. The callback is invoked immediately with the
+ * current value, then on every OS setting change.
+ * @param {(reduce: boolean) => void} callback
+ * @returns {() => void} unsubscribe
+ */
+export function onReducedMotionChange(callback) {
+  if (typeof callback !== "function") return () => {};
+  ensureReducedMotionBound();
+  const listener = (reduce) => {
+    try { callback(reduce); } catch { /* never break the UI */ }
+  };
+  reduceMotionListeners.add(listener);
+  listener(prefersReducedMotion());
+  return () => reduceMotionListeners.delete(listener);
+}
+
+/** Keep a live engine's reduced-motion snap flag in sync with the OS. */
+function followReducedMotion(theme) {
+  if (!theme || typeof theme.setReduceMotion !== "function") return;
+  ensureReducedMotionBound();
+  try { theme.setReduceMotion(prefersReducedMotion()); } catch { /* older engine */ }
+  const ref = typeof WeakRef === "function" ? new WeakRef(theme) : { deref: () => theme };
+  liveThemeEngines.push(ref);
+  if (liveThemeEngines.length > 48) {
+    // Prune dead engines so long sessions do not accumulate entries.
+    for (let index = liveThemeEngines.length - 1; index >= 0; index -= 1) {
+      if (!liveThemeEngines[index].deref()) liveThemeEngines.splice(index, 1);
+    }
+  }
 }
 
 function nowMs() {
@@ -66,7 +234,7 @@ export async function createThemeEngine(mode = "dark") {
   if (!module || typeof module.WasmTheme !== "function") return null;
   try {
     const theme = new module.WasmTheme(mode === "light" ? "light" : "dark");
-    if (typeof theme.setReduceMotion === "function") theme.setReduceMotion(prefersReducedMotion());
+    followReducedMotion(theme);
     return theme;
   } catch (error) {
     console.info("[wasm] theme engine unavailable:", error?.message ?? error);
@@ -172,11 +340,96 @@ async function sampleCoverRgba(url) {
   return new Uint8Array(imageData.data.buffer, imageData.data.byteOffset, imageData.data.byteLength);
 }
 
+/** Convert `--md-sys-color-primary: #hex;` declarations to `{ primary: "#hex" }`. */
+function roleMapFromCss(css) {
+  const map = {};
+  for (const [name, value] of Object.entries(declsToMap(css))) {
+    map[name.slice(THEME_ROLE_PREFIX.length).replaceAll("-", "_")] = value;
+  }
+  return map;
+}
+
+/**
+ * Read the engine's settled role maps for both schemes. The Rust engine keeps
+ * both palettes for whichever source was applied and `targetCss()` reports the
+ * active mode; flipping `setMode` (without painting) reads the other one.
+ */
+function readEngineRoleMaps(theme, mode) {
+  const otherMode = OTHER_MODE[mode];
+  const maps = {};
+  try {
+    maps[mode] = roleMapFromCss(theme.targetCss());
+    if (typeof theme.setMode === "function") {
+      theme.setMode(otherMode, nowMs(), false);
+      maps[otherMode] = roleMapFromCss(theme.targetCss());
+      theme.setMode(mode, nowMs(), false);
+    }
+  } catch (error) {
+    console.info("[wasm] could not read both palette schemes:", error?.message ?? error);
+  }
+  return maps;
+}
+
+const activePalettes = new Set();
+let themeModeListenerBound = false;
+
+/**
+ * U2-6 interim fix (MINOR): the 32-role dynamic schema is the blueprint
+ * contract (T3.1), so the dynamic path cannot emit the optional inverse/fixed
+ * roles. It did, however, leak the *static* resting `inverse-primary` into a
+ * dynamic page (snackbar action stayed plum #6750a4 next to a dynamic
+ * inverse-surface). Derive that one role from the palette's own opposite-mode
+ * primary — the M3 definition of inverse-primary — instead of expanding the
+ * schema. Fixed/surface-dim/bright stay on their documented resting fallbacks.
+ */
+function paintDerivedPaletteRoles(handle, mode) {
+  const otherMap = handle.roleMaps?.[OTHER_MODE[mode]];
+  const primary = otherMap?.primary;
+  if (!primary) return;
+  document.documentElement.style.setProperty(`${THEME_ROLE_PREFIX}inverse-primary`, primary);
+}
+
+/** Central U2-1 safety net: refresh active palettes when the mode changes. */
+function handleThemeModeChange(event) {
+  const detailMode = event?.detail?.mode;
+  const mode = detailMode === "light" || detailMode === "dark" ? detailMode : resolvedAppearanceMode();
+  for (const handle of activePalettes) {
+    try {
+      if (handle.mode !== mode && handle.theme && typeof handle.theme.setMode === "function") {
+        // Idempotent when the owning view already switched modes: setMode on
+        // the same mode reports `false` and the extra paint is harmless.
+        handle.theme.setMode(mode, nowMs(), true);
+        paintThemeNow(handle.theme, { animate: true });
+        handle.mode = mode;
+      }
+    } catch (error) {
+      console.info("[wasm] palette mode refresh failed:", error?.message ?? error);
+    }
+    paintDerivedPaletteRoles(handle, mode);
+  }
+}
+
+function bindThemeModeListener() {
+  if (themeModeListenerBound || typeof window === "undefined") return;
+  themeModeListenerBound = true;
+  window.addEventListener(THEME_MODE_EVENT, handleThemeModeChange);
+}
+
+/** True while a cover-adaptive palette is painted on the document root. */
+export function hasActivePalette() {
+  return activePalettes.size > 0;
+}
+
 /**
  * Apply a work's cover-adaptive palette to the document root with the
  * PaletteMotion crossfade (§B.1.1). Prefers the server-cached `dark_json` /
  * `light_json` role maps, then falls back to the seed hex, then to sampling
  * the cover bitmap client-side. Returns a handle usable as a view disposer.
+ *
+ * U2-3: the Settings palette knobs are applied through `setThemePreferences`
+ * before the seed is generated. Cached role maps were generated server-side at
+ * the blueprint default contrast (0.4), so when the user customised a knob the
+ * cover seed path is preferred so the preference is actually honoured.
  */
 export async function applyWorkPalette(work, options = {}) {
   if (!work) return null;
@@ -186,37 +439,60 @@ export async function applyWorkPalette(work, options = {}) {
   const theme = await createThemeEngine(mode);
   if (!theme) return null;
   const animate = options.animate !== false && !prefersReducedMotion();
+  applyThemePreferences(theme);
   try {
     const palettes = work.palette;
     const roles = typeof module.roleNames === "function" ? module.roleNames() : [];
     const complete = (map) => Boolean(map) && roles.length > 0 && roles.every((role) => typeof map[role] === "string");
-    if (complete(palettes?.dark) && complete(palettes?.light)) {
+    const cachedComplete = complete(palettes?.dark) && complete(palettes?.light);
+    const preferSeed = hasCustomThemePreferences() && Boolean(work.coverSeed);
+    let source = "none";
+    if (cachedComplete && !preferSeed) {
       theme.applyArgbs(
         argbArray(palettes.dark, roles),
         argbArray(palettes.light, roles),
         nowMs(),
         animate,
       );
+      source = "cache";
     } else if (work.coverSeed && typeof theme.applySeedHex === "function") {
       theme.applySeedHex(work.coverSeed, Number(work.colorfulness) || 0, nowMs(), animate);
+      source = "seed";
+    } else if (cachedComplete) {
+      theme.applyArgbs(
+        argbArray(palettes.dark, roles),
+        argbArray(palettes.light, roles),
+        nowMs(),
+        animate,
+      );
+      source = "cache";
     } else {
       const cover = work.coverUrl ?? (typeof options.coverUrl === "string" ? options.coverUrl : null);
       if (!cover) return null;
       const rgba = await sampleCoverRgba(cover);
       if (!rgba) return null;
       theme.applySeedRgba(rgba, nowMs(), animate);
+      source = "rgba";
     }
+    const roleMaps = readEngineRoleMaps(theme, mode);
     const cancel = runCrossfade(theme, { animate });
     document.documentElement.classList.add("palette-motion");
-    return {
+    const handle = {
       mode,
       theme,
+      source,
+      roleMaps,
       destroy() {
         cancel();
         clearThemeOverrides();
+        activePalettes.delete(handle);
         document.documentElement.classList.remove("palette-motion");
       },
     };
+    activePalettes.add(handle);
+    bindThemeModeListener();
+    paintDerivedPaletteRoles(handle, mode);
+    return handle;
   } catch (error) {
     console.info("[wasm] palette application failed:", error?.message ?? error);
     return null;
@@ -239,6 +515,7 @@ export async function resetThemePalette(handle) {
  */
 export function paintThemeNow(theme, { animate = false } = {}) {
   if (!theme) return false;
+  followReducedMotion(theme);
   if (animate) {
     const cancel = runCrossfade(theme, { animate: true });
     return cancel;
@@ -383,4 +660,4 @@ export async function wasmVersion() {
   }
 }
 
-export { prefersReducedMotion, nowMs, PALETTE_MOTION_MS, FALLBACK_CONFIG };
+export { nowMs, PALETTE_MOTION_MS, FALLBACK_CONFIG };

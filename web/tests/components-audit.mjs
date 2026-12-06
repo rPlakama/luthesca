@@ -39,6 +39,7 @@ import {
   sleep,
   startStaticServer,
 } from "./audit-support.mjs";
+import { runM3Conformance } from "./m3-conformance.mjs";
 
 const DESKTOP = { width: 1440, height: 900 };
 const MOBILE = { width: 390, height: 844 };
@@ -231,19 +232,28 @@ async function checkSplitButtons(page) {
     const order = ["xs", "s", "m", "l", "xl"];
     const splits = [...document.querySelectorAll(".split-button[data-size]")].filter((split) => order.includes(split.dataset.size));
     const sizes = splits.map((split) => ({ size: split.dataset.size, height: split.getBoundingClientRect().height, hasTrigger: Boolean(split.querySelector('.split-button__trigger[aria-haspopup="menu"]')) }));
-    const main = document.querySelector("#split-size-l .split-button__main");
-    const trigger = document.querySelector("#split-size-l .split-button__trigger");
-    return {
-      sizes,
-      restingMainRadius: getComputedStyle(main).borderTopRightRadius,
-      restingTriggerRadius: getComputedStyle(trigger).borderTopLeftRadius,
-    };
+    const radii = Object.fromEntries(["xs", "s", "m", "l", "xl"].map((size) => {
+      const split = document.querySelector('.split-button[data-size="' + size + '"]');
+      const main = split.querySelector(".split-button__main");
+      const trigger = split.querySelector(".split-button__trigger");
+      return [size, {
+        main: getComputedStyle(main).borderTopRightRadius,
+        trigger: getComputedStyle(trigger).borderTopLeftRadius,
+      }];
+    }));
+    return { sizes, radii };
   })()`);
   const ordered = ["xs", "s", "m", "l", "xl"].map((size) => split.sizes.find((entry) => entry.size === size));
   check("split buttons render at all five sizes with menu triggers", ordered.every((entry) => entry && entry.hasTrigger), split.sizes.map((entry) => `${entry.size}:${entry.height}px`).join(" "));
   const heights = ordered.map((entry) => entry.height);
   check("split button height scale is strictly ascending", heights.every((height, index) => index === 0 || height > heights[index - 1]), heights.join(" → "));
-  check("split button inner corners rest at 4px (xs shape)", split.restingMainRadius === "4px" && split.restingTriggerRadius === "4px", `${split.restingMainRadius} / ${split.restingTriggerRadius}`);
+  // M3-CO04 official caption: inner corners follow the size — XS/S/M 4dp,
+  // L 8dp, XL 12dp at rest (was uniformly 4px before the fix; the previous
+  // assertion encoded the non-spec value).
+  const expectedInnerRadii = { xs: "4px", s: "4px", m: "4px", l: "8px", xl: "12px" };
+  const radiusOk = ["xs", "s", "m", "l", "xl"].every((size) =>
+    split.radii[size].main === expectedInnerRadii[size] && split.radii[size].trigger === expectedInnerRadii[size]);
+  check("split button inner corners follow the per-size M3 scale (4/4/4/8/12px)", radiusOk, Object.fromEntries(Object.entries(split.radii).map(([size, value]) => [size, `${value.main}/${value.trigger}`])));
 
   await page.hover("#split-size-l .split-button__main");
   const hoveredRadius = await page.evaluate(`__audit.style("#split-size-l .split-button__main", "border-top-right-radius")`);
@@ -251,7 +261,7 @@ async function checkSplitButtons(page) {
   await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 4, y: 4, button: "none" });
   await sleep(260);
   const settledRadius = await page.evaluate(`__audit.style("#split-size-l .split-button__main", "border-top-right-radius")`);
-  check("split button inner corners settle back to 4px", settledRadius === "4px", settledRadius);
+  check("split button inner corners settle back to the L resting radius (8px)", settledRadius === "8px", settledRadius);
 
   await page.click("#split-size-l .split-button__trigger");
   const openState = await page.evaluate(`(() => ({
@@ -450,18 +460,21 @@ async function checkDialogs(page) {
       open: dialog.open,
       radius: getComputedStyle(dialog).borderTopLeftRadius,
       label: document.getElementById(dialog.getAttribute("aria-labelledby"))?.textContent?.trim(),
+      triggerHaspopup: document.getElementById("btn-dialog-open").getAttribute("aria-haspopup"),
       triggerExpanded: document.getElementById("btn-dialog-open").getAttribute("aria-expanded"),
     };
   })()`);
-  check("native <dialog> modal opens via trigger", opened.open === true && opened.triggerExpanded === "true");
+  // U6-26: dialogs are not expandable regions — the trigger exposes
+  // aria-haspopup="dialog" and must not carry aria-expanded.
+  check("native <dialog> modal opens via trigger (aria-haspopup=dialog, no aria-expanded)", opened.open === true && opened.triggerHaspopup === "dialog" && opened.triggerExpanded === null, JSON.stringify({ haspopup: opened.triggerHaspopup, expanded: opened.triggerExpanded }));
   check("dialog uses 28px radius and an ARIA label", opened.radius === "28px" && Boolean(opened.label), `${opened.radius} · ${opened.label}`);
   await page.pressKey("Escape");
   await sleep(180);
   const closed = await page.evaluate(`(() => ({
     open: document.getElementById("dialog-demo").open,
-    expanded: document.getElementById("btn-dialog-open").getAttribute("aria-expanded"),
+    focus: document.activeElement?.id ?? null,
   }))()`);
-  check("dialog closes on Escape and syncs aria-expanded", closed.open === false && closed.expanded === "false");
+  check("dialog closes on Escape and restores focus to the trigger", closed.open === false && closed.focus === "btn-dialog-open", `${closed.open} · focus=${closed.focus}`);
 
   await page.click("#btn-dialog-open");
   await page.clickPoint(6, 6);
@@ -472,6 +485,8 @@ async function checkDialogs(page) {
 
 async function checkSheets(page, viewport, phase) {
   await page.click("#btn-sheet-open");
+  const sheetHaspopup = await page.evaluate(`document.getElementById("btn-sheet-open").getAttribute("aria-haspopup")`);
+  check(`${phase} sheet trigger exposes aria-haspopup=dialog`, sheetHaspopup === "dialog", String(sheetHaspopup));
   const sheet = await page.evaluate(`(() => {
     const dialog = document.getElementById("sheet-toc");
     const rect = dialog.getBoundingClientRect();
@@ -502,9 +517,9 @@ async function checkSheets(page, viewport, phase) {
   await sleep(180);
   const closed = await page.evaluate(`(() => ({
     open: document.getElementById("sheet-toc").open,
-    expanded: document.getElementById("btn-sheet-open").getAttribute("aria-expanded"),
+    focus: document.activeElement?.id ?? null,
   }))()`);
-  check(`${phase} sheet closes on Escape and syncs aria-expanded`, closed.open === false && closed.expanded === "false");
+  check(`${phase} sheet closes on Escape and restores focus to the trigger`, closed.open === false && closed.focus === "btn-sheet-open", `focus=${closed.focus}`);
 }
 
 async function checkSnackbars(page) {
@@ -558,9 +573,11 @@ async function checkTouchTargets(page) {
   const pointerCoarse = await page.evaluate(`matchMedia("(pointer: coarse)").matches`);
   const coarseCss = await page.evaluate("__audit.coarseTouchRules()");
   const coarseToken = await page.evaluate(`getComputedStyle(document.documentElement).getPropertyValue("--md-sys-touch-target-min").trim()`);
+  // M3-A01/L05 floor is 48×48 CSS px; the token was raised 44px → 48px by
+  // fix-tokens (U6-02/U3-22), so the previous "44px" assertion was non-spec.
   check(
-    "coarse-pointer touch-target CSS present (44px)",
-    coarseToken === "44px" && /min-block-size|min-inline-size/.test(coarseCss),
+    "coarse-pointer touch-target CSS present (48px floor)",
+    coarseToken === "48px" && /min-block-size|min-inline-size/.test(coarseCss),
     `token=${coarseToken} · ${coarseCss.slice(0, 100)}`,
   );
   if (pointerCoarse) {
@@ -671,6 +688,7 @@ async function main() {
     await checkDialogs(page);
     await checkSheets(page, DESKTOP, "desktop");
     await checkSnackbars(page);
+    await runM3Conformance({ page, check, sleep, desktop: DESKTOP });
     await checkMobile(page);
   } catch (error) {
     check("audit phase completed", false, describeError(error));

@@ -4,11 +4,13 @@
    InitialIMPL.md §B.1.3 in pure HTML + CSS (behaviour: web/js/components.js).
    Components: toolbars (docked/floating + vibrant), split buttons XS–XL with
    morphing inner corners, flat/wavy/circular progress with stop dots, rounded
-   vertical popover menus, filter chips, adaptive bottom↔side sheets, native
-   <dialog> modals and queued snackbars.
+   vertical popover menus, filter chips, M3 plain tooltips, adaptive
+   bottom↔side sheets, native <dialog> modals and queued snackbars.
    Tokens: web/css/tokens.css · layout: web/css/layout.css.
-   Conventions: logical properties (RTL-safe), ≥36px desktop / ≥44px coarse
-   touch targets, 2px primary focus-visible ring, no horizontal overflow.
+   Conventions: logical properties (RTL-safe); every interactive control has a
+   ≥48×48dp pointer target (visual containers may stay smaller, e.g. 40dp icon
+   buttons, 32dp chips — M3-A01/E06); M3 state layers for hover/pressed and a
+   2px primary focus-visible ring (M3-E05/E08); no horizontal overflow.
    ========================================================================== */
 
 /* Shared primitives ------------------------------------------------------- */
@@ -26,6 +28,7 @@
 
 /* Buttons ----------------------------------------------------------------- */
 .button {
+  position: relative;
   display: inline-flex; align-items: center; justify-content: center; gap: 8px;
   min-block-size: var(--md-sys-control-min-height); padding: 8px 24px; border: 0;
   border-radius: var(--md-sys-shape-full); background: transparent;
@@ -35,23 +38,59 @@
   transition: background-color var(--md-sys-motion-quick) var(--md-sys-motion-easing-quick),
     box-shadow var(--md-sys-motion-quick) var(--md-sys-motion-easing-quick);
 }
+/* 40dp visual control keeps a 48dp pointer target via an invisible hit area
+   (M3-A01/M3-E06) — the state layer stays on the visual element. */
+.button::before {
+  content: ""; position: absolute; inset-block: -4px; inset-inline: 0;
+  border-radius: inherit;
+}
 .button--filled { background: var(--md-sys-color-primary); color: var(--md-sys-color-on-primary); }
 .button--filled:hover {
   background: color-mix(in srgb, var(--md-sys-color-on-primary) var(--md-sys-state-hover-opacity), var(--md-sys-color-primary));
+  box-shadow: var(--md-sys-elevation-1);
 }
 .button--tonal { background: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container); }
+.button--tonal:hover {
+  background: color-mix(in srgb, var(--md-sys-color-on-secondary-container) var(--md-sys-state-hover-opacity), var(--md-sys-color-secondary-container));
+  box-shadow: var(--md-sys-elevation-1);
+}
+.button--filled:active {
+  background: color-mix(in srgb, var(--md-sys-color-on-primary) var(--md-sys-state-pressed-opacity), var(--md-sys-color-primary));
+}
+.button--tonal:active {
+  background: color-mix(in srgb, var(--md-sys-color-on-secondary-container) var(--md-sys-state-pressed-opacity), var(--md-sys-color-secondary-container));
+}
 .button--outlined { border: 1px solid var(--md-sys-color-outline); color: var(--md-sys-color-primary); }
 .button--text { padding-inline: 12px; color: var(--md-sys-color-primary); }
-.button--text:hover { background: color-mix(in srgb, currentColor var(--md-sys-state-hover-opacity), transparent); }
-.button[disabled], .button[aria-disabled="true"] {
-  opacity: var(--md-sys-state-disabled-content-opacity); cursor: default; pointer-events: none;
+.button--outlined:hover, .button--text:hover {
+  background: color-mix(in srgb, currentColor var(--md-sys-state-hover-opacity), transparent);
 }
+.button--outlined:active, .button--text:active {
+  background: color-mix(in srgb, currentColor var(--md-sys-state-pressed-opacity), transparent);
+}
+/* Disabled: container 12% + label 38% of on-surface (M3-E07) — not a blanket
+   element opacity. */
+.button[disabled], .button[aria-disabled="true"] {
+  cursor: default; pointer-events: none;
+  color: color-mix(in srgb, var(--md-sys-color-on-surface) var(--md-sys-state-disabled-content-opacity), transparent);
+}
+.button--filled[disabled], .button--filled[aria-disabled="true"],
+.button--tonal[disabled], .button--tonal[aria-disabled="true"] {
+  background: color-mix(in srgb, var(--md-sys-color-on-surface) var(--md-sys-state-disabled-container-opacity), transparent);
+}
+.button--outlined[disabled], .button--outlined[aria-disabled="true"] {
+  border-color: color-mix(in srgb, var(--md-sys-color-on-surface) var(--md-sys-state-disabled-container-opacity), transparent);
+}
+/* Icon buttons — 40dp visual container, 48dp pointer target (M3-CO07/E06) */
 .icon-button {
   position: relative; display: inline-grid; place-items: center; inline-size: 40px;
   block-size: 40px; flex: none; padding: 0; border: 0;
   border-radius: var(--md-sys-shape-full); background: transparent;
   color: var(--md-sys-color-on-surface-variant); cursor: pointer;
   transition: background-color var(--md-sys-motion-quick) var(--md-sys-motion-easing-quick);
+}
+.icon-button::before {
+  content: ""; position: absolute; inset: -4px; border-radius: inherit;
 }
 .icon-button:hover { background: color-mix(in srgb, currentColor var(--md-sys-state-hover-opacity), transparent); }
 .icon-button:active { background: color-mix(in srgb, currentColor var(--md-sys-state-pressed-opacity), transparent); }
@@ -73,16 +112,16 @@
   background: var(--md-sys-color-outline-variant);
 }
 .toolbar--docked {
-  inline-size: 100%; min-block-size: var(--md-sys-toolbar-docked-height);
+  inline-size: 100%; min-block-size: max(var(--md-sys-toolbar-docked-height), 64px);
   padding-block: 8px; padding-block-end: calc(8px + var(--md-sys-safe-area-bottom));
-  padding-inline: 8px; background: var(--md-sys-color-toolbar-docked);
+  padding-inline: 16px; background: var(--md-sys-color-toolbar-docked);
   border-block-start: 1px solid var(--md-sys-color-outline-variant);
 }
 .toolbar--floating {
   display: inline-flex; inline-size: fit-content; max-inline-size: min(100%, calc(100vw - 32px));
-  min-block-size: var(--md-sys-toolbar-floating-height); padding: 6px 10px;
+  min-block-size: max(var(--md-sys-toolbar-floating-height), 64px); padding: 8px 16px;
   border-radius: var(--md-sys-shape-full); background: var(--md-sys-color-toolbar-floating);
-  color: var(--md-sys-color-on-surface); box-shadow: var(--md-sys-elevation-3);
+  color: var(--md-sys-color-on-surface); box-shadow: var(--md-sys-elevation-2);
 }
 .toolbar--vibrant {
   background: var(--md-sys-color-toolbar-vibrant); color: var(--md-sys-color-on-toolbar-vibrant);
@@ -99,15 +138,18 @@
   margin-inline: auto; z-index: 30;
 }
 
-/* Split buttons — XS–XL, inner corners morph 4px → 12px ------------------ */
+/* Split buttons — XS–XL, inner corners 4/4/4/8/12dp, 12dp morph ------- */
 .split-button {
   --_split-height: 56px; --_split-padding: 24px; --_split-icon: 24px;
   --_split-font: var(--md-sys-typescale-label-large);
   --_split-radius-inner: var(--md-sys-shape-xs);
+  --_split-target-pad: 0px;
+  --_split-trigger-pad: 0px;
   --_split-bg: var(--md-sys-color-primary);
   --_split-fg: var(--md-sys-color-on-primary);
   display: inline-flex; align-items: stretch; gap: 2px; max-inline-size: 100%;
   border-radius: var(--md-sys-shape-full); vertical-align: middle;
+  transition: box-shadow var(--md-sys-motion-quick) var(--md-sys-motion-easing-quick);
 }
 .split-button[data-size="xs"] {
   --_split-height: 32px; --_split-padding: 12px; --_split-icon: 16px;
@@ -115,13 +157,24 @@
 }
 .split-button[data-size="s"] { --_split-height: 40px; --_split-padding: 16px; --_split-icon: 18px; }
 .split-button[data-size="m"] { --_split-height: 48px; --_split-padding: 20px; }
-.split-button[data-size="l"] { --_split-font: var(--md-sys-typescale-title-medium); }
+.split-button[data-size="l"] {
+  --_split-font: var(--md-sys-typescale-title-medium);
+  --_split-radius-inner: var(--md-sys-shape-sm);
+}
 .split-button[data-size="xl"] {
   --_split-height: 64px; --_split-padding: 28px; --_split-icon: 28px;
   --_split-font: var(--md-sys-typescale-title-medium);
+  --_split-radius-inner: var(--md-sys-shape-md);
 }
+/* XS/S visual heights stay 32/40dp but the pointer target is padded to 48dp
+   (M3-CO04/M3-A01): each half gets a full 48×48 target without stealing the
+   sibling's visible area (main pads outward-left + vertically, trigger
+   outward-right + vertically). */
+.split-button[data-size="xs"] { --_split-target-pad: 8px; --_split-trigger-pad: 16px; }
+.split-button[data-size="s"] { --_split-target-pad: 4px; --_split-trigger-pad: 8px; }
+
 .split-button__main, .split-button__trigger {
-  display: inline-flex; align-items: center; justify-content: center; min-inline-size: 0;
+  position: relative; display: inline-flex; align-items: center; justify-content: center; min-inline-size: 0;
   block-size: var(--_split-height); padding: 0 var(--_split-padding); border: 0;
   background: var(--_split-bg); color: var(--_split-fg); font: var(--_split-font);
   letter-spacing: 0.1px; white-space: nowrap; cursor: pointer;
@@ -129,8 +182,16 @@
     background-color var(--md-sys-motion-quick) var(--md-sys-motion-easing-quick),
     box-shadow var(--md-sys-motion-quick) var(--md-sys-motion-easing-quick);
 }
+.split-button__main::before {
+  content: ""; position: absolute; inset-block: calc(-1 * var(--_split-target-pad));
+  inset-inline: calc(-1 * var(--_split-target-pad)) 0; border-radius: inherit;
+}
+.split-button__trigger::before {
+  content: ""; position: absolute; inset-block: calc(-1 * var(--_split-target-pad));
+  inset-inline: 0 calc(-1 * var(--_split-trigger-pad)); border-radius: inherit;
+}
 .split-button__main {
-  max-inline-size: 100%; overflow: hidden;
+  max-inline-size: 100%;
   border-start-start-radius: var(--md-sys-shape-full); border-end-start-radius: var(--md-sys-shape-full);
   border-start-end-radius: var(--_split-radius-inner); border-end-end-radius: var(--_split-radius-inner);
 }
@@ -139,7 +200,9 @@
   border-start-start-radius: var(--_split-radius-inner); border-end-start-radius: var(--_split-radius-inner);
   border-start-end-radius: var(--md-sys-shape-full); border-end-end-radius: var(--md-sys-shape-full);
 }
-.split-button__label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.split-button__label {
+  display: block; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 .split-button__chevron {
   inline-size: var(--_split-icon); block-size: var(--_split-icon); transform: rotate(0deg);
   transition: transform var(--md-sys-motion-standard) var(--md-sys-motion-easing-emphasized);
@@ -170,12 +233,34 @@
 .split-button--outlined .split-button__trigger:hover {
   background: color-mix(in srgb, currentColor var(--md-sys-state-hover-opacity), transparent);
 }
+/* M3-E10: enabled hover raises elevation by one level (filled/tonal). */
+.split-button--filled:is(:hover, :focus-within),
+.split-button--tonal:is(:hover, :focus-within) { box-shadow: var(--md-sys-elevation-1); }
+/* Pressed state layer (M3-E05). */
+.split-button--filled .split-button__main:active,
+.split-button--filled .split-button__trigger:active {
+  background: color-mix(in srgb, var(--md-sys-color-on-primary) var(--md-sys-state-pressed-opacity), var(--md-sys-color-primary));
+}
+.split-button--tonal .split-button__main:active,
+.split-button--tonal .split-button__trigger:active {
+  background: color-mix(in srgb, var(--md-sys-color-on-secondary-container) var(--md-sys-state-pressed-opacity), var(--md-sys-color-secondary-container));
+}
+.split-button--outlined .split-button__main:active,
+.split-button--outlined .split-button__trigger:active {
+  background: color-mix(in srgb, currentColor var(--md-sys-state-pressed-opacity), transparent);
+}
+.split-button__main[disabled], .split-button__trigger[disabled],
+.split-button__main[aria-disabled="true"], .split-button__trigger[aria-disabled="true"] {
+  opacity: var(--md-sys-state-disabled-content-opacity); pointer-events: none;
+}
 
 /* Rounded vertical menus — Popover API + CSS Anchor Positioning ----------- */
 .rounded-menu {
   position: fixed; inset: auto; margin: 4px 0 0; flex-direction: column; gap: var(--md-sys-shape-xs);
   min-inline-size: var(--md-sys-menu-min-width);
-  max-inline-size: min(var(--md-sys-menu-max-width), calc(100vw - 16px));
+  /* M3-CO14: menu container width 112–280dp. The 220dp minimum is the
+     blueprint (§B.1.3) practical width; the 280dp maximum is the M3 MUST. */
+  max-inline-size: min(280px, calc(100vw - 16px));
   max-block-size: min(60dvh, 420px); overflow-y: auto; overscroll-behavior: contain;
   padding: var(--md-sys-menu-inline-padding); border: 0; border-radius: var(--md-sys-shape-lg);
   background: var(--md-sys-color-menu-surface); color: var(--md-sys-color-menu-on-surface);
@@ -216,17 +301,22 @@
 .menu-item:focus-visible {
   background: color-mix(in srgb, currentColor var(--md-sys-state-focus-opacity), transparent);
 }
+.menu-item:active {
+  background: color-mix(in srgb, currentColor var(--md-sys-state-pressed-opacity), transparent);
+}
 .menu-item[aria-disabled="true"] { opacity: var(--md-sys-state-disabled-content-opacity); pointer-events: none; cursor: default; }
 .menu-item__icon { inline-size: 20px; block-size: 20px; flex: none; fill: currentColor; opacity: 0.8; }
 .menu-item__text { flex: 1 1 auto; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .menu-item__shortcut { flex: none; color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-typescale-label-medium); letter-spacing: 0.06em; }
 .menu-divider { block-size: 1px; flex: none; margin: 4px 8px; border: 0; background: var(--md-sys-color-outline-variant); }
 
-/* Filter chips — outline resting, tonal + checkmark when pressed ---------- */
+/* Filter chips — 32dp visual, outline boundary ≥3:1, 48dp target ---------- */
 .chip-set { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-inline-size: 0; }
 .filter-chip {
+  position: relative;
   display: inline-flex; align-items: center; gap: 8px; max-inline-size: 100%;
-  min-block-size: 32px; padding: 6px 14px; border: 1px solid var(--md-sys-color-outline-variant);
+  block-size: 32px; min-block-size: 0; padding: 0 14px;
+  border: 1px solid var(--md-sys-color-outline);
   border-radius: var(--md-sys-shape-sm); background: transparent; color: var(--md-sys-color-on-surface-variant);
   font: var(--md-sys-typescale-label-large); letter-spacing: var(--md-sys-typescale-label-large-tracking);
   white-space: nowrap; cursor: pointer;
@@ -234,16 +324,29 @@
     color var(--md-sys-motion-quick) var(--md-sys-motion-easing-quick),
     border-color var(--md-sys-motion-quick) var(--md-sys-motion-easing-quick);
 }
+/* 32dp visual chip keeps a 48dp pointer target (M3-CO10/A01). The pseudo box
+   is positioned against the padding box (32dp − 2×1dp border), hence 9px. */
+.filter-chip::before {
+  content: ""; position: absolute; inset-block: -9px; inset-inline: -4px;
+  border-radius: inherit;
+}
 .filter-chip:hover { background: color-mix(in srgb, currentColor var(--md-sys-state-hover-opacity), transparent); }
+.filter-chip:active { background: color-mix(in srgb, currentColor var(--md-sys-state-pressed-opacity), transparent); }
 .filter-chip[aria-pressed="true"] {
   border-color: transparent; background: var(--md-sys-color-secondary-container);
   color: var(--md-sys-color-on-secondary-container);
 }
-.filter-chip__check { display: none; inline-size: 16px; block-size: 16px; flex: none; fill: currentColor; }
+.filter-chip[aria-pressed="true"]:hover {
+  background: color-mix(in srgb, var(--md-sys-color-on-secondary-container) var(--md-sys-state-hover-opacity), var(--md-sys-color-secondary-container));
+}
+.filter-chip[aria-pressed="true"]:active {
+  background: color-mix(in srgb, var(--md-sys-color-on-secondary-container) var(--md-sys-state-pressed-opacity), var(--md-sys-color-secondary-container));
+}
+.filter-chip__check { display: none; inline-size: 18px; block-size: 18px; flex: none; fill: currentColor; }
 .filter-chip[aria-pressed="true"] .filter-chip__check { display: block; }
 
 /* Progress — flat linear (4px + stop dot), wavy, circular ----------------- */
-.progress-linear { inline-size: 100%; min-inline-size: 0; }
+.progress-linear { inline-size: 100%; min-inline-size: 0; padding-inline: 4px; }
 .progress-linear__track {
   display: grid; align-items: center; column-gap: 4px; block-size: 4px;
   grid-template-columns: min(calc(var(--progress, 0) * 1%), calc(100% - 12px)) minmax(0, 1fr) 4px;
@@ -318,13 +421,16 @@ dialog.dialog {
   margin: auto; inline-size: min(var(--md-sys-dialog-max-width), calc(100vw - 48px));
   max-block-size: calc(100dvh - 48px); padding: 0; border: 0;
   border-radius: var(--md-sys-shape-xl); background: var(--md-sys-color-dialog-surface);
-  color: var(--md-sys-color-on-surface); box-shadow: var(--md-sys-elevation-5); overflow: hidden;
+  color: var(--md-sys-color-on-surface); box-shadow: var(--md-sys-elevation-3); overflow: hidden;
 }
 dialog.dialog[open] {
   display: flex; flex-direction: column;
   animation: luthesca-dialog-in var(--md-sys-motion-emphasized) var(--md-sys-motion-easing-emphasized-decelerate) both;
 }
-dialog.dialog::backdrop, dialog.sheet::backdrop { background: rgb(0 0 0 / 40%); }
+/* Scrim — official web token opacity 0.32 (M3-CO11; U3-18/U2-12). */
+dialog.dialog::backdrop, dialog.sheet::backdrop {
+  background: color-mix(in srgb, var(--md-sys-color-scrim) 32%, transparent);
+}
 .dialog__header { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; padding: 24px 24px 8px; }
 .dialog__heading { margin: 0; font: var(--md-sys-typescale-headline-small); letter-spacing: var(--md-sys-typescale-headline-small-tracking); }
 .dialog__body {
@@ -334,21 +440,42 @@ dialog.dialog::backdrop, dialog.sheet::backdrop { background: rgb(0 0 0 / 40%); 
 .dialog__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding: 16px 24px 24px; }
 @keyframes luthesca-dialog-in { from { opacity: 0; transform: translateY(12px) scale(0.94); } to { opacity: 1; transform: none; } }
 
-/* Adaptive sheets — bottom sheet < 840px ↔ 360px side sheet ≥ 840px ------ */
+/* Adaptive sheets — bottom sheet < 640px, 640-max + 56dp margins > 640px,
+   then a 360px trailing side sheet ≥ 840px (M3-CO12/CO13) ---------------- */
 dialog.sheet {
   margin: 0; padding: 0; border: 0; inline-size: 100%; max-inline-size: 100%;
   max-block-size: min(88dvh, 720px); inset: auto 0 0 0;
   border-start-start-radius: var(--md-sys-shape-xl); border-start-end-radius: var(--md-sys-shape-xl);
   border-end-start-radius: 0; border-end-end-radius: 0;
   background: var(--md-sys-color-sheet-surface); color: var(--md-sys-color-on-surface);
-  box-shadow: var(--md-sys-elevation-3); overflow: hidden;
+  box-shadow: var(--md-sys-elevation-1); overflow: hidden;
 }
 dialog.sheet[open] {
   display: flex; flex-direction: column;
   animation: luthesca-sheet-up var(--md-sys-motion-emphasized) var(--md-sys-motion-easing-emphasized) both;
 }
-.sheet__handle { inline-size: 32px; block-size: 4px; flex: none; margin: 8px auto 0; border-radius: var(--md-sys-shape-full); background: var(--md-sys-color-on-surface-variant); opacity: 0.4; }
-.sheet__header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 16px 4px; }
+/* M3 bottom sheet: up to 640dp wide, with 56dp top/side margins once the
+   window is wider than 640dp. */
+@media (min-width: 640px) {
+  dialog.sheet {
+    inset-inline: 56px; margin-inline: auto;
+    max-inline-size: 640px; inline-size: auto;
+    /* Bottom-anchored: the 56dp top margin is the maximum expansion gap. */
+    max-block-size: calc(100dvh - 56px);
+  }
+}
+/* Drag handle: 32×4dp visual bar inside a 48dp focusable button (M3-CO12). */
+.sheet__handle {
+  position: relative; display: grid; place-items: center;
+  inline-size: 48px; block-size: 48px; flex: none; margin: 0 auto; padding: 0;
+  border: 0; border-radius: var(--md-sys-shape-full); background: transparent;
+  color: var(--md-sys-color-on-surface-variant); cursor: pointer;
+}
+.sheet__handle::before {
+  content: ""; inline-size: 32px; block-size: 4px; border-radius: var(--md-sys-shape-full);
+  background: currentColor; opacity: 0.4;
+}
+.sheet__header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 16px 4px; }
 .sheet__title { margin: 0; font: var(--md-sys-typescale-title-large); letter-spacing: var(--md-sys-typescale-title-large-tracking); }
 .sheet__body { min-block-size: 0; padding: 8px 16px; overflow-y: auto; overscroll-behavior: contain; }
 .sheet__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding: 8px 16px calc(16px + var(--md-sys-safe-area-bottom)); }
@@ -377,7 +504,9 @@ dialog.sheet[open] {
 .snackbar {
   display: flex; align-items: center; gap: 8px; inline-size: fit-content;
   max-inline-size: min(560px, calc(100vw - 32px)); min-block-size: 48px; padding: 10px 12px 10px 16px;
-  border-radius: var(--md-sys-shape-lg); background: var(--md-sys-color-snackbar-surface);
+  /* M3-CO22/S03: baseline shape is extra-small (4dp); M3 Expressive has no
+     snackbar shape update. */
+  border-radius: var(--md-sys-shape-xs); background: var(--md-sys-color-snackbar-surface);
   color: var(--md-sys-color-snackbar-on-surface); box-shadow: var(--md-sys-elevation-3);
   pointer-events: auto;
   animation: luthesca-snackbar-in var(--md-sys-motion-emphasized) var(--md-sys-motion-easing-emphasized) both;
@@ -392,13 +521,37 @@ dialog.sheet[open] {
   letter-spacing: var(--md-sys-typescale-body-medium-tracking); overflow-wrap: anywhere;
 }
 .snackbar__action {
-  flex: none; min-block-size: 40px; padding: 8px 12px; border: 0;
+  position: relative; flex: none; min-block-size: 40px; padding: 8px 12px; border: 0;
   border-radius: var(--md-sys-shape-full); background: transparent;
   color: var(--md-sys-color-snackbar-action); font: var(--md-sys-typescale-label-large);
   letter-spacing: var(--md-sys-typescale-label-large-tracking); cursor: pointer;
+  transition: background-color var(--md-sys-motion-quick) var(--md-sys-motion-easing-quick);
 }
-.snackbar__action:hover { background: color-mix(in srgb, currentColor 8%, transparent); }
+/* 40dp visual action keeps a 48dp pointer target (M3-A01). */
+.snackbar__action::before {
+  content: ""; position: absolute; inset-block: -4px; inset-inline: -4px;
+  border-radius: inherit;
+}
+.snackbar__action:hover { background: color-mix(in srgb, currentColor var(--md-sys-state-hover-opacity), transparent); }
+.snackbar__action:active { background: color-mix(in srgb, currentColor var(--md-sys-state-pressed-opacity), transparent); }
 @keyframes luthesca-snackbar-in { from { opacity: 0; transform: translateY(16px); } to { opacity: 1; transform: none; } }
+
+/* Plain tooltips — M3-CO25/U4-01: 24dp container, 8dp padding, 4dp gap,
+   role="tooltip", hover + focus, inverse surface, 1.5 s hide delay --------- */
+.tooltip {
+  position: fixed; z-index: 100; display: inline-flex; align-items: center;
+  min-block-size: 24px; max-inline-size: min(320px, calc(100vw - 16px));
+  padding-block: 4px; padding-inline: 8px;
+  border-radius: var(--md-sys-shape-xs);
+  background: var(--md-sys-color-inverse-surface); color: var(--md-sys-color-inverse-on-surface);
+  font: var(--md-sys-typescale-body-small); letter-spacing: var(--md-sys-typescale-body-small-tracking);
+  overflow-wrap: anywhere; pointer-events: none;
+  opacity: 0; transform: translateY(2px);
+  transition: opacity var(--md-sys-motion-quick) linear,
+    transform var(--md-sys-motion-quick) var(--md-sys-motion-easing-quick);
+}
+.tooltip[data-visible] { opacity: 1; transform: none; }
+.tooltip[hidden] { display: none; }
 
 /* PaletteMotion — 160ms cover-adaptive crossfade hook (§B.1.1) ----------- */
 .palette-motion,
@@ -408,13 +561,18 @@ dialog.sheet[open] {
     stroke var(--md-sys-motion-palette) linear;
 }
 
-/* Touch targets — 44px minimum on coarse pointers (§B.1.3) --------------- */
+/* Touch targets — 48×48 CSS px floor on coarse pointers (M3-A01/L05/U6-02).
+   Fine-pointer visuals stay 40/32dp with invisible hit-area expansion above;
+   on touch the controls can simply be 48dp. Menu-item heights stay the
+   blueprint §B.1.3 36/44dp values (recorded as an intended exception). */
 @media (pointer: coarse) {
-  .icon-button { min-inline-size: var(--md-sys-touch-target-min); min-block-size: var(--md-sys-touch-target-min); }
+  .icon-button { min-inline-size: 48px; min-block-size: 48px; }
   .menu-item { min-block-size: var(--md-sys-touch-target-min); }
-  .filter-chip { min-block-size: var(--md-sys-touch-target-min); }
-  .button { min-block-size: var(--md-sys-touch-target-min); }
-  .snackbar__action { min-block-size: var(--md-sys-touch-target-min); }
+  .filter-chip { min-block-size: 48px; }
+  .button { min-block-size: 48px; }
+  .snackbar__action { min-block-size: 48px; }
+  .split-button__main { min-block-size: 48px; }
+  .split-button__trigger { min-block-size: 48px; min-inline-size: 48px; }
 }
 
 /* Reduced motion freeze (§B.1.2): static progress, no transitions --------- */
@@ -427,8 +585,10 @@ dialog.sheet[open] {
   }
   :where(.split-button__main, .split-button__trigger, .split-button__chevron, .filter-chip,
     .menu-item, .icon-button, .button, .progress-linear__active, .progress-circular__indicator,
+    .tooltip,
     .palette-motion, .palette-motion :where(div, section, header, footer, nav, aside, main, button, a, span, svg, path)) {
     transition: none !important;
   }
   .rounded-menu { transition: none !important; opacity: 1; transform: none; }
+  .tooltip { transform: none !important; }
 }

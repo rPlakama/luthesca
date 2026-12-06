@@ -22,11 +22,13 @@ import {
   formatBytes,
   formatCount,
   h,
+  svg,
 } from "./ui.js";
 import {
+  DEFAULT_PALETTE_CONTRAST,
   createThemeEngine,
   loadWasm,
-  paintThemeNow,
+  setThemePreferences,
   wasmVersion,
 } from "./wasm-client.js";
 
@@ -39,6 +41,15 @@ const PRESETS = [
 ];
 const KNOWN_VARIANTS = ["smart", "vibrant", "tonal_spot", "neutral", "monochrome"];
 const KNOWN_SPECS = ["dms", "2025", "2021"];
+/** M3 contrast levels (M3-C08) + the blueprint §B.1.1 palette-engine default. */
+const CONTRAST_LEVELS = [
+  [String(DEFAULT_PALETTE_CONTRAST), "Product default (0.4)"],
+  ["0", "Standard (0.0)"],
+  ["0.5", "Medium (0.5)"],
+  ["1", "High (1.0)"],
+];
+/** Representative cover seed for the live palette preview (M3 baseline primary). */
+const PALETTE_PREVIEW_SEED = "#6750a4";
 
 export async function renderSettings(ctx) {
   clear(ctx.root);
@@ -75,12 +86,14 @@ export async function renderSettings(ctx) {
     const themeButton = h("button", {
       class: "filter-chip",
       type: "button",
-      text: label,
       attrs: { "data-theme-choice": value },
     });
+    // U2-4/M3-A10 two-cue selection: leading checkmark + tonal fill, never
+    // colour alone (the checkmark CSS lives in components.css).
+    themeButton.append(svg("check", "filter-chip__check"), h("span", { class: "filter-chip__label", text: label }));
     themeButton.addEventListener("click", () => {
-      const applied = ctx.shell.applyTheme(value);
-      syncThemeChips(value === "auto" ? "auto" : applied);
+      ctx.shell.applyTheme(value);
+      syncThemeChips(value);
       persistPrefs(ctx, { theme: value });
     });
     themeRow.append(themeButton);
@@ -88,33 +101,36 @@ export async function renderSettings(ctx) {
   appearance.body.append(themeRow);
 
   const knobGrid = h("div", { class: "grid-auto", attrs: {} });
-  const contrast = selectField("settings-contrast", "Contrast", [
-    ["-1", "Low (-1.0)"], ["-0.5", "Muted (-0.5)"], ["0", "Standard (0.0)"], ["0.5", "High (0.5)"], ["1", "Maximum (1.0)"],
-  ], String(state.m3.contrast));
+  // U2-3: only M3 levels plus the engine default. The old "Low/Muted" negative
+  // values sat below M3's standard floor and produced 3.01-4.02:1 text pairs;
+  // the displayed default now equals the engine default (0.4), not 0.0.
+  const contrast = selectField("settings-contrast", "Contrast level", CONTRAST_LEVELS, String(state.m3.contrast));
   const variant = selectField("settings-variant", "Palette variant", KNOWN_VARIANTS.map((value) => [value, prettyVariant(value)]), state.m3.variant);
   const spec = selectField("settings-spec", "Material spec", KNOWN_SPECS.map((value) => [value, value.toUpperCase()]), state.m3.spec);
   const saturation = selectField("settings-saturation", "Saturation", [
     ["-1", "Greyscale (-1.0)"], ["-0.5", "Calm (-0.5)"], ["0", "Standard (0.0)"], ["0.5", "Expressive (0.5)"], ["1", "Vivid (1.0)"],
   ], String(state.m3.saturation));
   for (const control of [contrast, variant, spec, saturation]) knobGrid.append(control.field);
+  const knobHint = h("p", {
+    class: "field__hint",
+    text: "M3 contrast levels are standard 0.0, medium 0.5 and high 1.0; the product default 0.4 is the §B.1.1 palette-engine setting. These knobs drive cover-adaptive palettes (Library, Series detail, reader chrome) — the curated resting palette stays fixed.",
+  });
   const engineNote = h("p", { class: "field__hint", text: "Applying the palette through WebAssembly…" });
-  appearance.body.append(knobGrid, engineNote, buildPalettePreview());
+  appearance.body.append(knobGrid, knobHint, engineNote, buildPalettePreview());
   grid.append(appearance.element);
-  syncThemeChips(ctx.shell.currentTheme());
+  syncThemeChips(themePreference());
 
   const applyKnobs = async (patch) => {
     Object.assign(state.m3, patch);
     persistPrefs(ctx, { m3: state.m3 });
+    // U2-3: feed the knobs to the palette bridge so cover palettes honour them
+    // (previously persisted but read by nothing: the setting was a no-op).
+    setThemePreferences(state.m3);
     const engine = state.themeEngine;
     if (!engine) return;
     try {
-      const now = performance.now();
-      if (patch.contrast !== undefined) engine.setContrast(Number(patch.contrast), now, false);
-      if (patch.variant !== undefined) engine.setVariant(String(patch.variant), now, false);
-      if (patch.spec !== undefined) engine.setSpec(String(patch.spec), now, false);
-      if (patch.saturation !== undefined) engine.setSaturation(Number(patch.saturation), now, false);
-      paintThemeNow(engine, { animate: false });
-      refreshPalettePreview();
+      applyEngineKnobs(engine);
+      paintPalettePreviewRoles();
     } catch (error) {
       console.info("[settings] palette update failed:", error?.message ?? error);
     }
@@ -124,11 +140,35 @@ export async function renderSettings(ctx) {
   spec.select.addEventListener("change", () => applyKnobs({ spec: spec.select.value }));
   saturation.select.addEventListener("change", () => applyKnobs({ saturation: Number(saturation.select.value) }));
 
+  /** Apply the persisted knobs to an engine (M3 contrast/variant/spec/saturation). */
+  function applyEngineKnobs(engine) {
+    const now = performance.now();
+    engine.setContrast(Number(state.m3.contrast), now, false);
+    engine.setSaturation(Number(state.m3.saturation), now, false);
+    engine.setVariant(String(state.m3.variant), now, false);
+    engine.setSpec(String(state.m3.spec), now, false);
+  }
+
+  /** Generate a representative seeded scheme and paint the preview swatches. */
+  function seedPreviewEngine(engine) {
+    if (!engine) return;
+    try {
+      // colorfulness 40 ⇒ Smart resolves to TonalSpot (blueprint §B.1.1 maps
+      // 20..70 to TonalSpot), so the preview shows the representative palette
+      // instead of the Monochrome branch a 0 value would select.
+      engine.applySeedHex(PALETTE_PREVIEW_SEED, 40, performance.now(), false);
+      applyEngineKnobs(engine);
+    } catch (error) {
+      console.info("[settings] palette preview unavailable:", error?.message ?? error);
+    }
+    paintPalettePreviewRoles();
+  }
+
   loadWasm().then(async () => {
     state.themeEngine = await createThemeEngine(ctx.shell.currentTheme());
     if (state.themeEngine) {
-      engineNote.textContent = `WASM palette engine ready — ${state.themeEngine.roleCount} M3 roles.`;
-      refreshPalettePreview();
+      engineNote.textContent = `WASM palette engine ready — ${state.themeEngine.roleCount} M3 roles. Knobs preview below and apply to cover-adaptive pages.`;
+      seedPreviewEngine(state.themeEngine);
     } else {
       engineNote.textContent = "WASM palette engine unavailable — CSS token fallbacks stay active.";
     }
@@ -140,26 +180,55 @@ export async function renderSettings(ctx) {
   const reading = settingsCard("Reading", "Reading presets and prose typography for reflowable books.");
   const presetGrid = h("div", { class: "preset-grid", attrs: { "data-preset-group": "" } });
   const activePreset = String(ctx.account?.prefs?.reading_preset ?? "warm-paper");
+  /** Toggle the non-colour selection cue on the preset cards. */
+  function syncPresetCue(selected) {
+    for (const card of presetGrid.querySelectorAll("[data-preset]")) {
+      const cue = card.querySelector("[data-preset-cue]");
+      if (cue) cue.hidden = card !== selected;
+    }
+  }
+
+  let activePresetCard = null;
   for (const preset of PRESETS) {
+    const pressed = preset.value === activePreset;
     const presetButton = h("button", {
       class: "preset-card",
       type: "button",
-      attrs: { "data-preset": preset.value, "aria-pressed": String(preset.value === activePreset) },
+      attrs: { "data-preset": preset.value, "aria-pressed": String(pressed) },
     });
-    presetButton.append(
-      h("span", { class: "preset-card__swatch", text: "Aa" }),
-      h("span", { text: preset.label }),
-    );
+    // Two-cue selection (U2-4/M3-A10): the .preset-card outline is the colour
+    // cue; this checkmark is the non-colour cue. It is shown with the `hidden`
+    // attribute so it works with or without new CSS.
+    const cue = h("span", {
+      class: "preset-card__cue",
+      attrs: { "data-preset-cue": "", "aria-hidden": "true" },
+    });
+    const cueIcon = svg("check", "md-icon");
+    cueIcon.style.inlineSize = "16px";
+    cueIcon.style.blockSize = "16px";
+    cueIcon.style.display = "inline-block";
+    cue.append(cueIcon, h("span", { class: "visually-hidden", text: "Selected" }));
+    cue.style.display = "inline-flex";
+    cue.style.inlineSize = "16px";
+    cue.style.blockSize = "16px";
+    const labelRow = h("span", { class: "preset-card__label" });
+    labelRow.append(cue, h("span", { text: preset.label }));
+    presetButton.append(h("span", { class: "preset-card__swatch", text: "Aa" }), labelRow);
+    cue.hidden = !pressed;
+    if (pressed) activePresetCard = presetButton;
     presetButton.addEventListener("click", () => {
+      activePresetCard = presetButton;
       for (const sibling of presetGrid.querySelectorAll("[data-preset]")) {
         sibling.setAttribute("aria-pressed", String(sibling === presetButton));
       }
+      syncPresetCue(presetButton);
       preview.setAttribute("data-reading-preset", preset.value);
       persistPrefs(ctx, { reading_preset: preset.value });
       if (ctx.account) ctx.account.prefs.reading_preset = preset.value;
     });
     presetGrid.append(presetButton);
   }
+  syncPresetCue(activePresetCard);
   const preview = h("div", { class: "reader-prose", attrs: { "data-reading-preset": activePreset, "aria-hidden": "false" } });
   preview.append(
     h("p", { text: "The quiet library hummed as pages turned. Warm paper, sepia, sage and slate keep long reading sessions comfortable — the prose surface never inherits a neon cover palette." }),
@@ -305,33 +374,77 @@ export async function renderSettings(ctx) {
   /* --------------------------------------------------------------------- */
   /* Wiring helpers                                                        */
   /* --------------------------------------------------------------------- */
+  /** The stored theme preference ("light" | "dark" | "auto"), not the resolved mode. */
+  function themePreference() {
+    const stored = document.documentElement.dataset.theme;
+    return stored === "light" || stored === "dark" ? stored : "auto";
+  }
+
   function syncThemeChips(value) {
     for (const chip of themeRow.querySelectorAll("[data-theme-choice]")) {
       chip.setAttribute("aria-pressed", String(chip.dataset.themeChoice === value));
     }
   }
 
-  function refreshPalettePreview() {
+  /** Paint the live preview row from the engine's generated scheme (U2-3/U6-13). */
+  function paintPalettePreviewRoles() {
     const previewRow = document.getElementById("settings-palette-preview");
-    if (!previewRow) return;
+    const engine = state.themeEngine;
+    if (!previewRow || !engine) return;
+    let css = "";
+    try {
+      css = engine.css(performance.now());
+    } catch {
+      return;
+    }
+    const values = {};
+    for (const chunk of String(css).split(";")) {
+      const index = chunk.indexOf(":");
+      if (index < 0) continue;
+      values[chunk.slice(0, index).trim()] = chunk.slice(index + 1).trim();
+    }
     clear(previewRow);
     for (const role of ["primary", "secondary", "tertiary", "surface-container", "error"]) {
       const swatch = h("span", { class: "palette-swatch", attrs: { title: role } });
-      const value = getComputedStyle(document.documentElement).getPropertyValue(`--md-sys-color-${role}`).trim();
+      const value = values[`--md-sys-color-${role}`];
       if (value) swatch.style.setProperty("background-color", value);
       previewRow.append(swatch);
     }
   }
 
   function buildPalettePreview() {
-    const row = h("div", { class: "series-hero__palette", id: "settings-palette-preview", attrs: { "aria-label": "Current M3 palette roles" } });
+    const row = h("div", { class: "series-hero__palette", id: "settings-palette-preview", attrs: { "aria-label": "Cover-palette preview" } });
     return row;
   }
 
-  // Reflect the effective theme when the user toggles it elsewhere.
-  const onThemeEvent = () => syncThemeChips(ctx.shell.currentTheme());
+  /** Rebuild the preview engine for the newly resolved light/dark mode (U2-1/U2-2). */
+  async function rebuildPreviewEngine() {
+    const next = await createThemeEngine(ctx.shell.currentTheme());
+    if (!next) return;
+    const previous = state.themeEngine;
+    state.themeEngine = next;
+    seedPreviewEngine(next);
+    if (previous && typeof previous.free === "function") {
+      try { previous.free(); } catch { /* wasm gc */ }
+    }
+  }
+
+  // Reflect the effective theme + rebuild the preview when the mode changes.
+  const onThemeEvent = (event) => {
+    const preference = event?.detail?.preference;
+    syncThemeChips(
+      preference === "light" || preference === "dark" || preference === "auto" ? preference : themePreference(),
+    );
+    void rebuildPreviewEngine();
+  };
   window.addEventListener("luthesca:thememodechange", onThemeEvent);
-  addDisposer(() => window.removeEventListener("luthesca:thememodechange", onThemeEvent));
+  addDisposer(() => {
+    window.removeEventListener("luthesca:thememodechange", onThemeEvent);
+    if (state.themeEngine && typeof state.themeEngine.free === "function") {
+      try { state.themeEngine.free(); } catch { /* wasm gc */ }
+    }
+    state.themeEngine = null;
+  });
 
   return () => {
     for (const dispose of disposers.splice(0)) {
@@ -393,9 +506,19 @@ function infoItem(label, value) {
 
 function defaultKnobs(prefs) {
   const m3 = prefs?.m3 && typeof prefs.m3 === "object" ? prefs.m3 : {};
+  // U2-3: the displayed contrast default equals the engine default (0.4, the
+  // §B.1.1 blueprint value), never 0.0-by-accident. Legacy negative values are
+  // migrated to the M3 floor (standard 0.0); unknown values use the default.
+  const allowedContrast = CONTRAST_LEVELS.map(([value]) => Number(value));
+  const storedContrast = Number.isFinite(Number(m3.contrast)) ? Number(m3.contrast) : DEFAULT_PALETTE_CONTRAST;
+  const contrast = allowedContrast.includes(storedContrast)
+    ? storedContrast
+    : Math.min(1, Math.max(0, storedContrast));
   return {
-    contrast: Number.isFinite(Number(m3.contrast)) ? Number(m3.contrast) : 0,
-    saturation: Number.isFinite(Number(m3.saturation)) ? Number(m3.saturation) : 0,
+    contrast: allowedContrast.includes(contrast) ? contrast : DEFAULT_PALETTE_CONTRAST,
+    saturation: Number.isFinite(Number(m3.saturation))
+      ? Math.min(1, Math.max(-1, Number(m3.saturation)))
+      : 0,
     variant: KNOWN_VARIANTS.includes(m3.variant) ? m3.variant : "smart",
     spec: KNOWN_SPECS.includes(m3.spec) ? m3.spec : "dms",
   };

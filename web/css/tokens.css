@@ -165,6 +165,86 @@
   --md-sys-color-snackbar-action: var(--md-sys-color-inverse-primary);
 }
 
+/* -------------------------------------------------------------------- */
+/* System / auto appearance (M3-C10 MUST, U2-2)                          */
+/* `components.setTheme("auto")` removes data-theme (the preference is   */
+/* "system"), so this media block resolves the OS appearance with zero JS */
+/* for the first paint. It mirrors :root[data-theme="light"] exactly —    */
+/* CSS has no shared-declaration-block mechanism without a build step, so */
+/* the two lists intentionally duplicate the warm-paper palette.          */
+/* -------------------------------------------------------------------- */
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme]) {
+    color-scheme: light;
+
+    --md-sys-color-primary: #6750a4;
+    --md-sys-color-on-primary: #ffffff;
+    --md-sys-color-primary-container: #eaddff;
+    --md-sys-color-on-primary-container: #21005d;
+    --md-sys-color-primary-fixed: #eaddff;
+    --md-sys-color-primary-fixed-dim: #d0bcff;
+    --md-sys-color-on-primary-fixed: #21005d;
+    --md-sys-color-on-primary-fixed-variant: #4f378b;
+
+    --md-sys-color-secondary: #625b71;
+    --md-sys-color-on-secondary: #ffffff;
+    --md-sys-color-secondary-container: #e8def8;
+    --md-sys-color-on-secondary-container: #1d192b;
+    --md-sys-color-secondary-fixed: #e8def8;
+    --md-sys-color-secondary-fixed-dim: #ccc2dc;
+    --md-sys-color-on-secondary-fixed: #1d192b;
+    --md-sys-color-on-secondary-fixed-variant: #4a4458;
+
+    --md-sys-color-tertiary: #7d5260;
+    --md-sys-color-on-tertiary: #ffffff;
+    --md-sys-color-tertiary-container: #ffd8e4;
+    --md-sys-color-on-tertiary-container: #31111d;
+    --md-sys-color-tertiary-fixed: #ffd8e4;
+    --md-sys-color-tertiary-fixed-dim: #efb8c8;
+    --md-sys-color-on-tertiary-fixed: #31111d;
+    --md-sys-color-on-tertiary-fixed-variant: #633b48;
+
+    --md-sys-color-error: #b3261e;
+    --md-sys-color-on-error: #ffffff;
+    --md-sys-color-error-container: #f9dedc;
+    --md-sys-color-on-error-container: #410e0b;
+
+    --md-sys-color-background: #faf8f5;
+    --md-sys-color-on-background: #1c1b1f;
+    --md-sys-color-surface: #faf8f5;
+    --md-sys-color-on-surface: #1c1b1f;
+    --md-sys-color-surface-variant: #e7e0ec;
+    --md-sys-color-on-surface-variant: #49454f;
+    --md-sys-color-surface-dim: #e0dbd2;
+    --md-sys-color-surface-bright: #fdfbf8;
+    --md-sys-color-surface-container-lowest: #ffffff;
+    --md-sys-color-surface-container-low: #f4f1ec;
+    --md-sys-color-surface-container: #eeeae3;
+    --md-sys-color-surface-container-high: #e8e3db;
+    --md-sys-color-surface-container-highest: #e2ddd4;
+    --md-sys-color-inverse-surface: #313033;
+    --md-sys-color-inverse-on-surface: #f4eff4;
+    --md-sys-color-inverse-primary: #d0bcff;
+    --md-sys-color-outline: #79747e;
+    --md-sys-color-outline-variant: #cac4d0;
+    --md-sys-color-scrim: #000000;
+    --md-sys-color-shadow: #000000;
+    --md-sys-color-surface-tint: #6750a4;
+
+    --md-sys-color-menu-surface: var(--md-sys-color-surface-container-high);
+    --md-sys-color-menu-on-surface: var(--md-sys-color-on-surface);
+    --md-sys-color-sheet-surface: var(--md-sys-color-surface-container-low);
+    --md-sys-color-dialog-surface: var(--md-sys-color-surface-container-high);
+    --md-sys-color-toolbar-docked: var(--md-sys-color-surface-container);
+    --md-sys-color-toolbar-floating: var(--md-sys-color-surface-container-high);
+    --md-sys-color-toolbar-vibrant: var(--md-sys-color-primary-container);
+    --md-sys-color-on-toolbar-vibrant: var(--md-sys-color-on-primary-container);
+    --md-sys-color-snackbar-surface: var(--md-sys-color-inverse-surface);
+    --md-sys-color-snackbar-on-surface: var(--md-sys-color-inverse-on-surface);
+    --md-sys-color-snackbar-action: var(--md-sys-color-inverse-primary);
+  }
+}
+
 /* ==========================================================================
    Shape scale (InitialIMPL.md §B.1.2)
    ========================================================================== */
@@ -176,6 +256,12 @@
   --md-sys-shape-lg: 16px;
   --md-sys-shape-lg-inc: 20px;
   --md-sys-shape-xl: 28px;
+  /* M3 10-step scale completeness (M3-S01, U3-07): the Expressive scale adds
+     the extra-large-increased 32dp and extra-extra-large 48dp steps. Blueprint
+     §B.1.2 listed 8 steps; these two are additive tokens only (no existing
+     component value changed), available for large expressive containers. */
+  --md-sys-shape-xl-inc: 32px;
+  --md-sys-shape-xxl: 48px;
   --md-sys-shape-full: 9999px;
 }
 
@@ -186,92 +272,99 @@
    OpenDyslexic / Atkinson Hyperlegible families.
    ========================================================================== */
 :root {
+  /* UI face: humanist system stack (blueprint §B.1.2) with the platform faces
+     of each target Linux desktop kept in the fallback chain (U3-06). */
   --md-sys-typescale-font-family:
-    system-ui, "Inter", "Overused Grotesk", "Noto Sans", "Helvetica Neue",
-    sans-serif;
+    system-ui, "Inter", "Overused Grotesk", "Segoe UI", Roboto, "Noto Sans",
+    "Helvetica Neue", Arial, sans-serif;
   --md-sys-typescale-font-family-serif:
-    "Literata", Georgia, "Iowan Old Style", "Times New Roman", serif;
+    "Literata", Georgia, "Iowan Old Style", "Palatino Linotype",
+    "Book Antiqua", "Times New Roman", serif;
   --md-sys-typescale-font-family-sans: var(--md-sys-typescale-font-family);
   --md-sys-typescale-font-family-mono:
-    ui-monospace, "JetBrains Mono", "Cascadia Code", "SFMono-Regular",
-    Consolas, monospace;
+    ui-monospace, "JetBrains Mono", "Cascadia Code", "SFMono-Regular", Consolas,
+    "DejaVu Sans Mono", monospace;
+  /* Dyslexia-friendly reader option. The named faces are not bundled (no
+     @font-face, font-src 'self'); the stack still degrades to a wider,
+     high-legibility sans instead of the default UI face (U3-06 fallback). */
   --md-sys-typescale-font-family-dyslexic:
-    "Atkinson Hyperlegible", "OpenDyslexic", "Noto Sans", sans-serif;
+    "Atkinson Hyperlegible Next", "Atkinson Hyperlegible", "OpenDyslexic3",
+    "OpenDyslexic", Verdana, Tahoma, "Noto Sans", sans-serif;
 
-  --md-sys-typescale-display-large-size: 57px;
-  --md-sys-typescale-display-large-line-height: 64px;
+  --md-sys-typescale-display-large-size: 3.5625rem;
+  --md-sys-typescale-display-large-line-height: 4rem;
   --md-sys-typescale-display-large-weight: 400;
-  --md-sys-typescale-display-large-tracking: -0.25px;
+  --md-sys-typescale-display-large-tracking: -0.015625rem;
 
-  --md-sys-typescale-display-medium-size: 45px;
-  --md-sys-typescale-display-medium-line-height: 52px;
+  --md-sys-typescale-display-medium-size: 2.8125rem;
+  --md-sys-typescale-display-medium-line-height: 3.25rem;
   --md-sys-typescale-display-medium-weight: 400;
-  --md-sys-typescale-display-medium-tracking: 0px;
+  --md-sys-typescale-display-medium-tracking: 0rem;
 
-  --md-sys-typescale-display-small-size: 36px;
-  --md-sys-typescale-display-small-line-height: 44px;
+  --md-sys-typescale-display-small-size: 2.25rem;
+  --md-sys-typescale-display-small-line-height: 2.75rem;
   --md-sys-typescale-display-small-weight: 400;
-  --md-sys-typescale-display-small-tracking: 0px;
+  --md-sys-typescale-display-small-tracking: 0rem;
 
-  --md-sys-typescale-headline-large-size: 32px;
-  --md-sys-typescale-headline-large-line-height: 40px;
+  --md-sys-typescale-headline-large-size: 2rem;
+  --md-sys-typescale-headline-large-line-height: 2.5rem;
   --md-sys-typescale-headline-large-weight: 400;
-  --md-sys-typescale-headline-large-tracking: 0px;
+  --md-sys-typescale-headline-large-tracking: 0rem;
 
-  --md-sys-typescale-headline-medium-size: 28px;
-  --md-sys-typescale-headline-medium-line-height: 36px;
+  --md-sys-typescale-headline-medium-size: 1.75rem;
+  --md-sys-typescale-headline-medium-line-height: 2.25rem;
   --md-sys-typescale-headline-medium-weight: 400;
-  --md-sys-typescale-headline-medium-tracking: 0px;
+  --md-sys-typescale-headline-medium-tracking: 0rem;
 
-  --md-sys-typescale-headline-small-size: 24px;
-  --md-sys-typescale-headline-small-line-height: 32px;
+  --md-sys-typescale-headline-small-size: 1.5rem;
+  --md-sys-typescale-headline-small-line-height: 2rem;
   --md-sys-typescale-headline-small-weight: 400;
-  --md-sys-typescale-headline-small-tracking: 0px;
+  --md-sys-typescale-headline-small-tracking: 0rem;
 
-  --md-sys-typescale-title-large-size: 22px;
-  --md-sys-typescale-title-large-line-height: 28px;
+  --md-sys-typescale-title-large-size: 1.375rem;
+  --md-sys-typescale-title-large-line-height: 1.75rem;
   --md-sys-typescale-title-large-weight: 400;
-  --md-sys-typescale-title-large-tracking: 0px;
+  --md-sys-typescale-title-large-tracking: 0rem;
 
-  --md-sys-typescale-title-medium-size: 16px;
-  --md-sys-typescale-title-medium-line-height: 24px;
+  --md-sys-typescale-title-medium-size: 1rem;
+  --md-sys-typescale-title-medium-line-height: 1.5rem;
   --md-sys-typescale-title-medium-weight: 500;
-  --md-sys-typescale-title-medium-tracking: 0.15px;
+  --md-sys-typescale-title-medium-tracking: 0.009375rem;
 
-  --md-sys-typescale-title-small-size: 14px;
-  --md-sys-typescale-title-small-line-height: 20px;
+  --md-sys-typescale-title-small-size: 0.875rem;
+  --md-sys-typescale-title-small-line-height: 1.25rem;
   --md-sys-typescale-title-small-weight: 500;
-  --md-sys-typescale-title-small-tracking: 0.1px;
+  --md-sys-typescale-title-small-tracking: 0.00625rem;
 
-  --md-sys-typescale-body-large-size: 16px;
-  --md-sys-typescale-body-large-line-height: 24px;
+  --md-sys-typescale-body-large-size: 1rem;
+  --md-sys-typescale-body-large-line-height: 1.5rem;
   --md-sys-typescale-body-large-weight: 400;
-  --md-sys-typescale-body-large-tracking: 0.5px;
+  --md-sys-typescale-body-large-tracking: 0.03125rem;
 
-  --md-sys-typescale-body-medium-size: 14px;
-  --md-sys-typescale-body-medium-line-height: 20px;
+  --md-sys-typescale-body-medium-size: 0.875rem;
+  --md-sys-typescale-body-medium-line-height: 1.25rem;
   --md-sys-typescale-body-medium-weight: 400;
-  --md-sys-typescale-body-medium-tracking: 0.25px;
+  --md-sys-typescale-body-medium-tracking: 0.015625rem;
 
-  --md-sys-typescale-body-small-size: 12px;
-  --md-sys-typescale-body-small-line-height: 16px;
+  --md-sys-typescale-body-small-size: 0.75rem;
+  --md-sys-typescale-body-small-line-height: 1rem;
   --md-sys-typescale-body-small-weight: 400;
-  --md-sys-typescale-body-small-tracking: 0.4px;
+  --md-sys-typescale-body-small-tracking: 0.025rem;
 
-  --md-sys-typescale-label-large-size: 14px;
-  --md-sys-typescale-label-large-line-height: 20px;
+  --md-sys-typescale-label-large-size: 0.875rem;
+  --md-sys-typescale-label-large-line-height: 1.25rem;
   --md-sys-typescale-label-large-weight: 500;
-  --md-sys-typescale-label-large-tracking: 0.1px;
+  --md-sys-typescale-label-large-tracking: 0.00625rem;
 
-  --md-sys-typescale-label-medium-size: 12px;
-  --md-sys-typescale-label-medium-line-height: 16px;
+  --md-sys-typescale-label-medium-size: 0.75rem;
+  --md-sys-typescale-label-medium-line-height: 1rem;
   --md-sys-typescale-label-medium-weight: 500;
-  --md-sys-typescale-label-medium-tracking: 0.5px;
+  --md-sys-typescale-label-medium-tracking: 0.03125rem;
 
-  --md-sys-typescale-label-small-size: 11px;
-  --md-sys-typescale-label-small-line-height: 16px;
+  --md-sys-typescale-label-small-size: 0.6875rem;
+  --md-sys-typescale-label-small-line-height: 1rem;
   --md-sys-typescale-label-small-weight: 500;
-  --md-sys-typescale-label-small-tracking: 0.5px;
+  --md-sys-typescale-label-small-tracking: 0.03125rem;
 
   /* Convenience shorthands: `font: var(--md-sys-typescale-title-medium)`. */
   --md-sys-typescale-display-large: var(--md-sys-typescale-display-large-weight)
@@ -287,6 +380,13 @@
   --md-sys-typescale-display-small: var(--md-sys-typescale-display-small-weight)
     var(--md-sys-typescale-display-small-size) /
     var(--md-sys-typescale-display-small-line-height)
+    var(--md-sys-typescale-font-family);
+  /* U3-02: the 15th baseline composite (was the only missing shorthand). */
+  --md-sys-typescale-headline-large: var(
+      --md-sys-typescale-headline-large-weight
+    )
+    var(--md-sys-typescale-headline-large-size) /
+    var(--md-sys-typescale-headline-large-line-height)
     var(--md-sys-typescale-font-family);
   --md-sys-typescale-headline-medium: var(
       --md-sys-typescale-headline-medium-weight
@@ -340,12 +440,26 @@
 
 /* ==========================================================================
    Motion (InitialIMPL.md §B.1.2)
+   --------------------------------------------------------------------------
+   The named `--md-sys-motion-{quick,standard,emphasized,long,palette,wavy,
+   indeterminate}` tokens are the blueprint §B.1.2 contract (120/160/240ms with
+   the documented curves) and stay untouched: U6-08's M3 Expressive spring
+   tier is a product-tier DECISION (§B.1.2 pins the legacy vocabulary), so no
+   spring system is added here. The additive tokens below only complete the
+   official baseline vocabulary that components may consume (M3-MO05 easing
+   curves, M3-MO06 duration scale, M3-MO04 pairs are documented in the report
+   as a decision) and fix the token drift U6-14 reported:
+     - `--md-sys-motion-ease` was referenced by reader.css but never defined;
+     - `--md-sys-motion-long` was an orphan literal (now aliased to medium4);
+     - `--md-sys-motion-palette-easing` gives the palette crossfade the M3
+       effects curve instead of `linear` (consumer rule is components.css).
    ========================================================================== */
 :root {
   --md-sys-motion-quick: 120ms;
   --md-sys-motion-standard: 160ms;
   --md-sys-motion-emphasized: 240ms;
-  --md-sys-motion-long: 400ms;
+  /* U6-14: was an orphan literal; alias to the official duration scale. */
+  --md-sys-motion-long: var(--md-sys-motion-duration-medium4);
   --md-sys-motion-palette: 160ms;
   --md-sys-motion-wavy: 1200ms;
   --md-sys-motion-indeterminate: 1400ms;
@@ -355,41 +469,132 @@
   --md-sys-motion-easing-emphasized: cubic-bezier(0.05, 0.7, 0.1, 1);
   --md-sys-motion-easing-emphasized-decelerate: cubic-bezier(0.05, 0.7, 0.1, 1);
   --md-sys-motion-easing-linear: linear;
+
+  /* M3 baseline duration scale (M3-MO06, _md-sys-motion.scss v0_192). */
+  --md-sys-motion-duration-short1: 50ms;
+  --md-sys-motion-duration-short2: 100ms;
+  --md-sys-motion-duration-short3: 150ms;
+  --md-sys-motion-duration-short4: 200ms;
+  --md-sys-motion-duration-medium1: 250ms;
+  --md-sys-motion-duration-medium2: 300ms;
+  --md-sys-motion-duration-medium3: 350ms;
+  --md-sys-motion-duration-medium4: 400ms;
+  --md-sys-motion-duration-long1: 450ms;
+  --md-sys-motion-duration-long2: 500ms;
+  --md-sys-motion-duration-long3: 550ms;
+  --md-sys-motion-duration-long4: 600ms;
+  --md-sys-motion-duration-extra-long1: 700ms;
+  --md-sys-motion-duration-extra-long2: 800ms;
+  --md-sys-motion-duration-extra-long3: 900ms;
+  --md-sys-motion-duration-extra-long4: 1000ms;
+
+  /* M3 baseline easing curves (M3-MO05). `--md-sys-motion-easing-emphasized`
+     above keeps the blueprint value (0.05, 0.7, 0.1, 1) — the full official
+     set is available under the M3 spelling below for components migrating to
+     the baseline pairs (M3-MO04). */
+  --md-sys-motion-easing-standard-decelerate: cubic-bezier(0, 0, 0, 1);
+  --md-sys-motion-easing-standard-accelerate: cubic-bezier(0.3, 0, 1, 1);
+  --md-sys-motion-easing-emphasized-accelerate: cubic-bezier(0.3, 0, 0.8, 0.15);
+
+  /* U6-08/U6-MOT-07: token-drift compatibility. `--md-sys-motion-ease` was
+     referenced by reader.css but never defined (silent fallback); alias it to
+     the official standard curve. */
+  --md-sys-motion-ease: var(--md-sys-motion-easing-standard);
+
+  /* Effects motion for colour/opacity crossfades (M3 Table MO-1 default
+     effects row). U6-13: the visible PaletteMotion crossfade should use this
+     curve instead of `linear`; consumer rule lives in components.css. */
+  --md-sys-motion-palette-easing: cubic-bezier(0.34, 0.8, 0.34, 1);
 }
 
 /* ==========================================================================
    Elevation (M3 levels 0–5; ambient + key shadows, colour from shadow role)
+   --------------------------------------------------------------------------
+   Levels are the official v0.192 values (M3-E01, audit PASS); the shadow
+   colour resolves through the `--md-sys-color-shadow` role instead of a raw
+   black (U2-14 token purity). The semantic aliases at the end encode the M3
+   default resting levels (M3-E02, U3-17) so component surfaces can consume the
+   role instead of re-deciding a level: dialog 3, sheet 1, toolbar/HUD/menu 2,
+   snackbar 3, card 0.
    ========================================================================== */
 :root {
   --md-sys-elevation-0: none;
   --md-sys-elevation-1:
-    0 1px 2px 0 rgb(0 0 0 / 30%), 0 1px 3px 1px rgb(0 0 0 / 15%);
+    0 1px 2px 0 color-mix(in srgb, var(--md-sys-color-shadow) 30%, transparent),
+    0 1px 3px 1px color-mix(in srgb, var(--md-sys-color-shadow) 15%, transparent);
   --md-sys-elevation-2:
-    0 1px 2px 0 rgb(0 0 0 / 30%), 0 2px 6px 2px rgb(0 0 0 / 15%);
+    0 1px 2px 0 color-mix(in srgb, var(--md-sys-color-shadow) 30%, transparent),
+    0 2px 6px 2px color-mix(in srgb, var(--md-sys-color-shadow) 15%, transparent);
   --md-sys-elevation-3:
-    0 1px 3px 0 rgb(0 0 0 / 30%), 0 4px 8px 3px rgb(0 0 0 / 15%);
+    0 1px 3px 0 color-mix(in srgb, var(--md-sys-color-shadow) 30%, transparent),
+    0 4px 8px 3px color-mix(in srgb, var(--md-sys-color-shadow) 15%, transparent);
   --md-sys-elevation-4:
-    0 2px 3px 0 rgb(0 0 0 / 30%), 0 6px 10px 4px rgb(0 0 0 / 15%);
+    0 2px 3px 0 color-mix(in srgb, var(--md-sys-color-shadow) 30%, transparent),
+    0 6px 10px 4px color-mix(in srgb, var(--md-sys-color-shadow) 15%, transparent);
   --md-sys-elevation-5:
-    0 4px 4px 0 rgb(0 0 0 / 30%), 0 8px 12px 6px rgb(0 0 0 / 15%);
+    0 4px 4px 0 color-mix(in srgb, var(--md-sys-color-shadow) 30%, transparent),
+    0 8px 12px 6px color-mix(in srgb, var(--md-sys-color-shadow) 15%, transparent);
+
+  /* M3-E02 component resting levels (U3-17). */
+  --md-sys-elevation-card: var(--md-sys-elevation-0);
+  --md-sys-elevation-dialog: var(--md-sys-elevation-3);
+  --md-sys-elevation-sheet: var(--md-sys-elevation-1);
+  --md-sys-elevation-toolbar: var(--md-sys-elevation-2);
+  --md-sys-elevation-hud: var(--md-sys-elevation-2);
+  --md-sys-elevation-menu: var(--md-sys-elevation-2);
+  --md-sys-elevation-snackbar: var(--md-sys-elevation-3);
+}
+
+/* ==========================================================================
+   Scrim (M3 toast/backdrop separation: scrim role at 32 %)
+   --------------------------------------------------------------------------
+   U2-12/U3-18: dialogs and sheets hard-coded 40 %/48 % black. Consumers should
+   use `--md-sys-color-scrim-layer` for `::backdrop` background so the scrim
+   role stays single-sourced; the raw percentage token documents the value.
+   ========================================================================== */
+:root {
+  --md-sys-scrim-opacity: 32%;
+  --md-sys-color-scrim-layer: color-mix(
+    in srgb,
+    var(--md-sys-color-scrim) var(--md-sys-scrim-opacity),
+    transparent
+  );
 }
 
 /* ==========================================================================
    State layers, focus ring, touch targets
+   --------------------------------------------------------------------------
+   U3-14 root cause fix: the opacity tokens are <percentage> values because
+   every consumer feeds them straight into `color-mix(in srgb, <role>
+   var(--md-sys-state-*-opacity), transparent)`. A unitless number (the old
+   `0.08`) is invalid inside color-mix(), which made the declaration invalid
+   at computed-value time and dropped the whole state layer (hovered filled
+   buttons lost their fill app-wide). Percentages are the M3-E05 unit and keep
+   the same visual values (8 % hover, 12 % focus/pressed, 16 % dragged).
+   Convention note (M3-E05): the app targets the official Material Web v0.192
+   token convention (focus/pressed 0.12, documented in the audit U3-23) rather
+   than the live-spec 0.10; hover 8 % / dragged 16 % match both.
    ========================================================================== */
 :root {
-  --md-sys-state-hover-opacity: 0.08;
-  --md-sys-state-focus-opacity: 0.12;
-  --md-sys-state-pressed-opacity: 0.12;
-  --md-sys-state-dragged-opacity: 0.16;
-  --md-sys-state-disabled-content-opacity: 0.38;
-  --md-sys-state-disabled-container-opacity: 0.12;
+  --md-sys-state-hover-opacity: 8%;
+  --md-sys-state-focus-opacity: 12%;
+  --md-sys-state-pressed-opacity: 12%;
+  --md-sys-state-dragged-opacity: 16%;
+  --md-sys-state-disabled-content-opacity: 38%;
+  --md-sys-state-disabled-container-opacity: 12%;
 
   --md-sys-focus-ring-width: 2px;
   --md-sys-focus-ring-offset: 2px;
   --md-sys-focus-ring-color: var(--md-sys-color-primary);
 
-  --md-sys-touch-target-min: 44px;
+  /* M3-A01 target floor is 48×48 CSS px (U6-02). `-min` is the interactive
+     target floor consumed by coarse-pointer rules; `-visual`/`-compact` stay
+     the visual metrics (icon button 40, dense menu row 36) so controls keep
+     their M3 look while components pad the *target* out to the floor with an
+     invisible hit area (see --md-sys-touch-target-floor). */
+  --md-sys-touch-target-min: 48px;
+  --md-sys-touch-target-floor: 48px;
+  --md-sys-touch-target-visual: 40px;
   --md-sys-touch-target-compact: 36px;
   --md-sys-control-min-height: 40px;
 }
@@ -399,7 +604,8 @@
    ========================================================================== */
 :root {
   --md-sys-toolbar-docked-height: 64px;
-  --md-sys-toolbar-floating-height: 56px;
+  /* M3 Expressive floating toolbar height 64dp (F2 uses max(64px, token)). */
+  --md-sys-toolbar-floating-height: 64px;
   --md-sys-toolbar-inset-block-end: calc(
     16px + env(safe-area-inset-bottom, 0px)
   );
@@ -409,7 +615,8 @@
   --md-sys-sheet-side-width: 360px;
   --md-sys-dialog-max-width: 560px;
   --md-sys-menu-min-width: 220px;
-  --md-sys-menu-max-width: 320px;
+  /* M3 menus cap at 280dp (F2 enforces the component max). */
+  --md-sys-menu-max-width: 280px;
   --md-sys-menu-inline-padding: 6px;
   --md-sys-page-gutter: 16px;
   --md-sys-safe-area-bottom: env(safe-area-inset-bottom, 0px);
@@ -434,7 +641,9 @@
   --reading-bg: #f4ecd8;
   --reading-fg: #3b3222;
   --reading-muted: #6f6249;
-  --reading-accent: #8a6a3b;
+  /* U2-7: darkened from #8a6a3b (4.24:1) to pass 4.5:1 body-text contrast
+     against #f4ecd8 (5.24:1); used for prose links and in-chapter highlights. */
+  --reading-accent: #7a5c30;
   --reading-selection: #ecdcb6;
   --reading-border: #ddcfae;
 }
@@ -491,6 +700,25 @@
     --md-sys-motion-palette: 0.01ms;
     --md-sys-motion-wavy: 0.01ms;
     --md-sys-motion-indeterminate: 0.01ms;
+
+    /* M3-MO08: the additive M3-MO06 duration scale collapses too so any
+       future token-driven consumer stops with the blueprint tokens. */
+    --md-sys-motion-duration-short1: 0.01ms;
+    --md-sys-motion-duration-short2: 0.01ms;
+    --md-sys-motion-duration-short3: 0.01ms;
+    --md-sys-motion-duration-short4: 0.01ms;
+    --md-sys-motion-duration-medium1: 0.01ms;
+    --md-sys-motion-duration-medium2: 0.01ms;
+    --md-sys-motion-duration-medium3: 0.01ms;
+    --md-sys-motion-duration-medium4: 0.01ms;
+    --md-sys-motion-duration-long1: 0.01ms;
+    --md-sys-motion-duration-long2: 0.01ms;
+    --md-sys-motion-duration-long3: 0.01ms;
+    --md-sys-motion-duration-long4: 0.01ms;
+    --md-sys-motion-duration-extra-long1: 0.01ms;
+    --md-sys-motion-duration-extra-long2: 0.01ms;
+    --md-sys-motion-duration-extra-long3: 0.01ms;
+    --md-sys-motion-duration-extra-long4: 0.01ms;
   }
 
   html {

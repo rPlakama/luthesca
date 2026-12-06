@@ -22,6 +22,13 @@ import { createRouter } from "./router.js";
 import { createShell } from "./shell.js";
 import { TextCache } from "./text_cache.js";
 import { ROUTES } from "./routes/index.js";
+import {
+  THEME_MODE_EVENT,
+  clearThemeOverrides,
+  hasActivePalette,
+  prefersReducedMotion,
+  setThemePreferences,
+} from "./views/wasm-client.js";
 
 const APP_VERSION = "0.1.0";
 /** F1: assert the TextCache prefetch default stays at 2 chapters ahead. */
@@ -124,6 +131,9 @@ async function adoptSession(result) {
     shell.rememberAccount(state.account);
     await setupTextCache(state.account);
     connectSse();
+    // U2-3: the Settings palette knobs live in prefs.m3; the palette bridge
+    // needs them before any cover palette is applied (they used to be inert).
+    setThemePreferences(state.account.prefs?.m3 ?? null);
     applyAccountTheme();
   }
 }
@@ -181,6 +191,7 @@ async function signOut({ notify = true } = {}) {
   state.account = null;
   state.libraries = [];
   state.setupRequired = false;
+  setThemePreferences(null);
   document.documentElement.dataset.auth = "anonymous";
   shell.setAccount(null, []);
   if (notify) shell.notify("Signed out");
@@ -201,6 +212,7 @@ async function switchAccount(username) {
   state.account = null;
   state.libraries = [];
   state.setupRequired = false;
+  setThemePreferences(null);
   shell.setAccount(null, []);
   shell.setPendingUsername(target);
   const query = target ? `?username=${encodeURIComponent(target)}` : "";
@@ -388,6 +400,27 @@ async function authGuard(context) {
   return null;
 }
 
+/**
+ * U6-11: a short M3 fade on the freshly mounted view root (no shared-axis
+ * container transform — the app has no cross-route surface pair). Skipped
+ * entirely under `prefers-reduced-motion: reduce` (M3-MO08), so reduced-motion
+ * users keep the instant cut and every CSS transition stays collapsed.
+ */
+function animateViewEnter(root) {
+  if (!root || typeof root.animate !== "function" || prefersReducedMotion()) return;
+  const rootStyle = getComputedStyle(document.documentElement);
+  const duration = parseFloat(rootStyle.getPropertyValue("--md-sys-motion-standard")) || 160;
+  const easing = rootStyle.getPropertyValue("--md-sys-motion-easing-standard").trim() || "cubic-bezier(0.2, 0, 0, 1)";
+  try {
+    root.animate(
+      [{ opacity: 0 }, { opacity: 1 }],
+      { duration, easing, fill: "none" },
+    );
+  } catch {
+    /* WAAPI unavailable — the instant cut remains usable */
+  }
+}
+
 function runCleanups(cleanups) {
   for (const cleanup of cleanups.splice(0)) {
     try {
@@ -426,6 +459,7 @@ async function handleNavigate(context) {
   const activeRoute = context.route;
   activeRoute.title;
 
+  const titleBeforeRender = document.title;
   let module;
   try {
     module = await activeRoute.load();
@@ -450,8 +484,11 @@ async function handleNavigate(context) {
     currentView.cleanup = cleanup;
     window.scrollTo({ top: 0, behavior: "instant" });
     shell.focusMain();
+    // U6-24: a view that set a specific title during render wins over the
+    // route label ("The Lantern Sea Vol. 2" instead of "Title").
     const routeTitle = typeof activeRoute.title === "function" ? activeRoute.title(context) : activeRoute.title;
-    if (routeTitle) document.title = `${routeTitle} · Luthesca`;
+    if (routeTitle && document.title === titleBeforeRender) document.title = `${routeTitle} · Luthesca`;
+    animateViewEnter(root);
     debugPatch("route", {
       path: context.path,
       name: context.name,
@@ -530,13 +567,37 @@ async function openSearch(initialQuery = "") {
 /* ------------------------------------------------------------------------- */
 /* Theme preference persistence                                             */
 /* ------------------------------------------------------------------------- */
-function onThemeChange(theme) {
-  window.dispatchEvent(new CustomEvent("luthesca:thememodechange", { detail: { theme } }));
+/**
+ * Notify the app that the effective light/dark appearance changed.
+ *
+ * Contract (documented for view owners): `luthesca:thememodechange` carries
+ * `detail = { theme, preference, mode }`:
+ *   - `theme`/`preference` — the stored preference ("light" | "dark" | "auto");
+ *   - `mode` — the scheme that is actually painting now ("light" | "dark").
+ * A view that applied a cover-adaptive palette MUST re-derive it for
+ * `detail.mode`; wasm-client.js also repaints every active palette handle and
+ * derives the dynamic inverse-primary role centrally (U2-1/U2-6).
+ *
+ * U2-2/U2-1: the preference is `document.documentElement.dataset.theme`, which
+ * is absent exactly when the preference is "system". Previously this handler
+ * persisted the *resolved* mode, silently turning "System" into light/dark on
+ * the account. Persisting the preference keeps auto sticky and lets the CSS
+ * `prefers-color-scheme` fallback paint the right scheme on reload.
+ */
+function onThemeChange(applied) {
+  const preference = document.documentElement.dataset.theme ?? "auto";
+  const mode = applied === "light" || applied === "dark" ? applied : shell?.currentTheme?.() ?? "dark";
+  window.dispatchEvent(new CustomEvent(THEME_MODE_EVENT, {
+    detail: { theme: preference, preference, mode },
+  }));
+  // Safety net: a mode switch must never leave stale inline role overrides
+  // behind when no view owns a palette (views re-derive theirs from the event).
+  if (!hasActivePalette()) clearThemeOverrides();
   if (!state.account) return;
-  state.account.prefs = { ...(state.account.prefs ?? {}), theme };
+  state.account.prefs = { ...(state.account.prefs ?? {}), theme: preference };
   clearTimeout(themePrefsTimer);
   themePrefsTimer = setTimeout(() => {
-    api.prefs.patch({ theme }).catch(() => {
+    api.prefs.patch({ theme: preference }).catch(() => {
       /* preference sync is best-effort */
     });
   }, THEME_PREFS_DEBOUNCE_MS);
@@ -575,6 +636,21 @@ function registerGlobalEvents() {
   });
   window.addEventListener("online", onOnline);
   window.addEventListener("offline", onOffline);
+
+  // U2-2: when the preference is "System" (no data-theme attribute), follow
+  // live OS appearance changes — CSS repaints on its own, this re-derives the
+  // cover-adaptive palette and refreshes the shell icons.
+  if (typeof matchMedia === "function") {
+    const scheme = matchMedia("(prefers-color-scheme: light)");
+    if (typeof scheme.addEventListener === "function") {
+      scheme.addEventListener("change", () => {
+        if (document.documentElement.dataset.theme) return;
+        if (!shell) return;
+        shell.renderThemeState();
+        onThemeChange(shell.currentTheme());
+      });
+    }
+  }
 
   window.addEventListener("beforeprint", () => shell.closeMenus());
 }

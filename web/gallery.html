@@ -154,7 +154,8 @@
           <h1 class="gallery-title">Material 3 Expressive</h1>
           <p class="muted">
             Resting Dark + Resting Light tokens, expressive shapes, toolbars,
-            split buttons, progress, menus, chips, sheets, dialogs and snackbars.
+            split buttons, progress, menus, chips, tooltips, sheets, dialogs and
+            snackbars — all with M3 state layers and 48dp pointer targets.
           </p>
         </div>
         <div class="cluster" role="group" aria-label="Color theme">
@@ -176,7 +177,7 @@
       <section class="section" id="toolbars" aria-labelledby="toolbars-title">
         <div class="section__header">
           <h2 class="section__title" id="toolbars-title">Toolbars</h2>
-          <p class="section__subtitle">Docked 64px bottom bar · floating pill · vibrant</p>
+          <p class="section__subtitle">Docked 64px (square) · floating 64px pill · 16px outside padding · role=toolbar</p>
         </div>
         <div class="demo-grid">
           <div class="demo-card demo-card--wide">
@@ -266,7 +267,7 @@
       <section class="section" id="split-buttons" aria-labelledby="split-title">
         <div class="section__header">
           <h2 class="section__title" id="split-title">Split buttons</h2>
-          <p class="section__subtitle">XS–XL · morphing inner corners 4px → 12px on hover / open</p>
+          <p class="section__subtitle">XS–XL · inner corners 4/4/4/8/12px resting → 12px morph on hover / open · ≥48dp half targets</p>
         </div>
         <div class="demo-grid">
           <div class="demo-card demo-card--wide">
@@ -452,7 +453,7 @@
       <section class="section" id="menus" aria-labelledby="menus-title">
         <div class="section__header">
           <h2 class="section__title" id="menus-title">Rounded vertical menus</h2>
-          <p class="section__subtitle">Popover API + anchor positioning · <kbd>j</kbd>/<kbd>k</kbd>/<kbd>↑</kbd>/<kbd>↓</kbd> · <kbd>Enter</kbd> · <kbd>Esc</kbd></p>
+          <p class="section__subtitle">Popover API + anchor positioning · 112–280dp wide · <kbd>j</kbd>/<kbd>k</kbd>/<kbd>↑</kbd>/<kbd>↓</kbd> · <kbd>Enter</kbd> · <kbd>Esc</kbd></p>
         </div>
         <div class="demo-grid">
           <div class="demo-card">
@@ -483,11 +484,42 @@
         </div>
       </section>
 
+      <!-- ============================ Tooltips =========================== -->
+      <section class="section" id="tooltips" aria-labelledby="tooltips-title">
+        <div class="section__header">
+          <h2 class="section__title" id="tooltips-title">Tooltips</h2>
+          <p class="section__subtitle">M3 plain tooltip · 24dp high · 8dp padding · 4dp gap · role="tooltip" · hover after 500ms + keyboard focus</p>
+        </div>
+        <div class="demo-card">
+          <h3 class="demo-label">Icon-only controls</h3>
+          <div class="demo-row">
+            <button class="icon-button" type="button" aria-label="Bookmark this page" data-tooltip="Bookmark this page"><svg class="md-icon" aria-hidden="true"><use href="#i-bookmark" /></svg></button>
+            <button class="icon-button" type="button" aria-label="Settings"><svg class="md-icon" aria-hidden="true"><use href="#i-settings" /></svg></button>
+            <div class="split-button split-button--filled" data-size="m" role="group" aria-label="Continue reading">
+              <button class="split-button__main" type="button"><span class="split-button__label">Continue</span></button>
+              <button class="split-button__trigger" type="button" data-menu-trigger aria-haspopup="menu" aria-expanded="false" aria-controls="menu-tooltip-demo" aria-label="More reading options" data-tooltip="More reading options"><svg class="split-button__chevron" aria-hidden="true"><use href="#i-chevron" /></svg></button>
+            </div>
+          </div>
+          <p class="muted">
+            Tooltips attach by delegation from <code>aria-label</code> (icon-only controls)
+            or an explicit <code>data-tooltip</code>, so the reader HUDs and app-bar icon
+            buttons get them automatically. View-owner API exported from
+            <code>web/js/components.js</code>: <code>initTooltips(root)</code>,
+            <code>attachTooltip(element, text)</code>, <code>hideTooltip()</code> —
+            no per-control wiring required for dynamically rendered views.
+          </p>
+        </div>
+        <div class="rounded-menu" id="menu-tooltip-demo" popover role="menu" aria-label="Reading options">
+          <button class="menu-item" role="menuitem" type="button">Start from Ch. 1</button>
+          <button class="menu-item" role="menuitem" type="button">Jump to Chapter…</button>
+        </div>
+      </section>
+
       <!-- ============================ Filter chips ======================= -->
       <section class="section" id="chips" aria-labelledby="chips-title">
         <div class="section__header">
           <h2 class="section__title" id="chips-title">Filter chips</h2>
-          <p class="section__subtitle">8px radius · outline when resting · checkmark + tonal fill when selected</p>
+          <p class="section__subtitle">32dp exact · 8px radius · outline boundary ≥3:1 · checkmark + tonal fill when selected · 48dp target</p>
         </div>
         <div class="demo-card">
           <div class="chip-set" data-filter-group="single" role="group" aria-label="Media type">
@@ -513,13 +545,13 @@
       <section class="section" id="sheets" aria-labelledby="sheets-title">
         <div class="section__header">
           <h2 class="section__title" id="sheets-title">Adaptive sheets &amp; dialogs</h2>
-          <p class="section__subtitle">Bottom sheet &lt; 840px ↔ 360px trailing side sheet · &lt;dialog&gt; modals</p>
+          <p class="section__subtitle">Bottom sheet ≤640dp with 56dp margins above 640px ↔ 360px trailing side sheet · &lt;dialog&gt; modals · scrim 32%</p>
         </div>
         <div class="demo-grid">
           <div class="demo-card">
             <h3 class="demo-label">Adaptive sheet</h3>
             <button class="button button--filled" type="button" id="btn-sheet-open" data-dialog-open="sheet-toc" aria-expanded="false">Open table of contents</button>
-            <p class="muted">Drag handle + 28px top radius on Compact; flush 360px trailing panel on Expanded+.</p>
+            <p class="muted">48dp focusable drag handle (role=button, click/Enter cycles heights) + 28px top radius on Compact; flush 360px trailing panel on Expanded+.</p>
           </div>
           <div class="demo-card">
             <h3 class="demo-label">Modal dialog</h3>
@@ -529,7 +561,7 @@
         </div>
 
         <dialog class="sheet" id="sheet-toc" aria-labelledby="sheet-toc-title">
-          <span class="sheet__handle" aria-hidden="true"></span>
+          <button class="sheet__handle" type="button" role="button" aria-label="Resize table of contents"></button>
           <div class="sheet__header">
             <h2 class="sheet__title" id="sheet-toc-title">Table of contents</h2>
             <button class="icon-button" type="button" data-dialog-close aria-label="Close table of contents"><svg class="md-icon" aria-hidden="true"><use href="#i-close" /></svg></button>
@@ -563,7 +595,7 @@
       <section class="section" id="snackbars" aria-labelledby="snackbars-title">
         <div class="section__header">
           <h2 class="section__title" id="snackbars-title">Snackbars</h2>
-          <p class="section__subtitle">Queued one-at-a-time · inverse surface · 16px radius · aria-live</p>
+          <p class="section__subtitle">Queued one-at-a-time · inverse surface · 4px baseline radius · actionable snackbars persist until acted on · aria-live</p>
         </div>
         <div class="demo-card">
           <div class="demo-row">
@@ -724,7 +756,9 @@
             onAction: () => {
               window.__snackbarUndone = (window.__snackbarUndone ?? 0) + 1;
             },
-            duration: 4000,
+            // M3-A07/U6-07: actionable snackbars persist (duration ignored);
+            // plain feedback keeps the auto-dismiss duration.
+            duration: kind === "action" ? undefined : 4000,
           });
         });
       }
