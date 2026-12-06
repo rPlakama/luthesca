@@ -15,8 +15,10 @@ members = [
 
 [workspace.package]
 edition = "2024"
-# Edition 2024 is stable since Rust 1.85; flake.nix pins the exact toolchain.
-rust-version = "1.85"
+# Edition 2024 is stable since Rust 1.85. The floor is 1.97 because the
+# Material 3 engine (`material-colors` 0.5) declares rust-version = "1.97",
+# and later modules use let-chains (1.88+). flake.nix pins rustc 1.98.1.
+rust-version = "1.97"
 
 [workspace.lints.rust]
 # Inherited from MUSIKA/ao3instance: every unsafe block says `// SAFETY:` and
