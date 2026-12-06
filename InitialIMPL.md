@@ -1058,10 +1058,10 @@ lustheca/
 > 2. **Review (`[ ] Review`):** Run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, all task verification gates, and audit against `InitialIMPL.md` (zero `unwrap`, `SAFETY:` on every `unsafe`, zero secret leaks, strict scope hygiene).
 > 3. **Commit (`[ ] Commit`):** Mark `[x]` on all three checkboxes for the task in `InitialIMPL.md` and create a single atomic Git commit with the task's commit subject.
 
-#### Progress Overview (`4 / 21` Tasks Completed)
+#### Progress Overview (`5 / 21` Tasks Completed)
 | Segment | Title | Tasks | Completed |
 | :--- | :--- | :--- | :--- |
-| **M0** | Foundation, Nix & Linux Core | `T0.1` – `T0.3` (3) | `1 / 3` |
+| **M0** | Foundation, Nix & Linux Core | `T0.1` – `T0.3` (3) | `2 / 3` |
 | **M1** | Dual SQLite Engine & Batched `fsync` Durability | `T1.1` – `T1.2` (2) | `0 / 2` |
 | **M2** | OpenSSL Security, Multi-Account Auth & Middleware | `T2.1` – `T2.2` (2) | `0 / 2` |
 | **M3** | `fd` Scanner, Format Adapters, Covers, Colors & Hybrid Search | `T3.1` – `T3.6` (6) | `1 / 6` |
@@ -1086,7 +1086,7 @@ lustheca/
 - **Commit Subject:** `feat(config): add env.yaml loader with S5 permission validation`
 
 ##### `T0.3` — Linux Kernel Primitives & Optional `io_uring` Batch Reader
-- **Status:** `[ ] Impl`  `[ ] Review`  `[ ] Commit`
+- **Status:** `[x] Impl`  `[x] Review`  `[x] Commit`
 - **Scope & Files:** `crates/luthesca-server/src/linux.rs` (`mallopt` tuning, `malloc_trim`, `SCHED_IDLE` + `IOPRIO_CLASS_IDLE`, `readahead`/`posix_fadvise`, `close_range`, `/proc/self/smaps_rollup` RSS probe, `sd_notify`), `crates/luthesca-server/src/io_uring_read.rs` (`feature = "io-uring"` 64-slot ring with `EINTR` retry, short-read resubmission, and poison recovery).
 - **Review Gate:** `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, unit tests for RSS probe, `prefetch_file` validation, and `io_uring` chunk/short-read/poison tests.
 - **Commit Subject:** `feat(linux): add allocator tuning, idle priority, readahead, close_range, and io_uring`
