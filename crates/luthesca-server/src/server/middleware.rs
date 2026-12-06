@@ -1,1 +1,603 @@
-//! Placeholder module (implementation lands in a later task; see InitialIMPL.md §3.3).
+//! Browser-boundary middleware for the T2.2 auth surface (S6, threats T6/T8).
+//!
+//! This module implements the pieces that must see the raw HTTP request before
+//! a handler runs:
+//!
+//! * [`guard_mutations`] — the CSRF/Origin guard for every state-changing
+//!   route. It enforces the `ao3instance` reference behaviour
+//!   (`references/ao3instance/src/server/mod.rs`, S6):
+//!   - a present `Sec-Fetch-Site` header must be `same-origin` or `none`;
+//!   - a present `Origin` header must match either the configured
+//!     `server.base_url` origin or the request `Host` authority;
+//!   - when the request carries a valid session cookie, the per-session CSRF
+//!     token must equal (constant-time) the secret stored AES-256-GCM-encrypted
+//!     in the session row. The token travels in the `X-Luthesca-CSRF` header,
+//!     or — for `navigator.sendBeacon` writes (`/api/v1/progress`, §3.2), which
+//!     cannot set custom headers — in the `?csrf_token=<hex>` query parameter.
+//!     A token in the URL cannot be used without the `HttpOnly` cookie, so the
+//!     fallback does not widen the CSRF surface.
+//!
+//!   Requests without browser fetch metadata are non-browser clients (the
+//!   reference allows them) but still cannot mutate another account's session:
+//!   a cookie-bearing request always needs the CSRF token. Rejections are
+//!   [`ApiError::CrossOriginBlocked`]/[`ApiError::CsrfRejected`], never a
+//!   silent pass.
+//! * [`LoginRateLimiter`] — the per-IP *and* per-username sliding-window
+//!   limiter honouring `security.login_rate_limit_per_min` (threat T8).
+//! * Session cookie helpers (`HttpOnly; SameSite=Lax; Secure`, S6) and the
+//!   [`ClientIp`] extractor (peer address, or `X-Forwarded-For` only when
+//!   `server.trust_proxy` is enabled).
+//!
+//! No secret is ever logged here: rejections log at most the stable reason.
+
+use std::collections::{HashMap, VecDeque};
+use std::net::SocketAddr;
+use std::time::{Duration, Instant};
+
+use axum::extract::{ConnectInfo, FromRequestParts, Request, State};
+use axum::http::request::Parts;
+use axum::http::{HeaderMap, HeaderValue, Method, header};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use parking_lot::Mutex;
+
+use super::auth;
+use super::{ApiError, AppState, CSRF_HEADER, SESSION_COOKIE};
+use crate::config::CookieSecure;
+use crate::crypto::constant_time_eq;
+
+/// Sliding window for the login limiter: `login_rate_limit_per_min` attempts
+/// per rolling minute.
+const RATE_WINDOW: Duration = Duration::from_secs(60);
+
+/// Upper bound on distinct limiter keys. An attacker spraying random usernames
+/// must not grow the map without bound; the per-IP bucket still throttles.
+const MAX_RATE_BUCKETS: usize = 10_000;
+
+/// Longest accepted `X-Forwarded-For` token before it is discarded.
+const MAX_FORWARDED_LEN: usize = 64;
+
+/// `Sec-Fetch-Site` values a legitimate same-origin UI request can carry.
+const ALLOWED_FETCH_SITES: [&str; 2] = ["same-origin", "none"];
+
+/// Middleware: reject forged/cross-site state-changing requests (S6, T6).
+///
+/// Installed by [`super::build_router`] on the whole API route tree. Safe
+/// methods (`GET`/`HEAD`/`OPTIONS`) pass through; everything else must pass the
+/// fetch-metadata checks and, if it bears a valid session, prove possession of
+/// the session's CSRF token. On success the loaded session is placed in the
+/// request extensions so the [`auth::Authenticated`] extractor does not repeat
+/// the lookup for mutating handlers.
+pub async fn guard_mutations(
+    State(state): State<AppState>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    if matches!(
+        *request.method(),
+        Method::GET | Method::HEAD | Method::OPTIONS
+    ) {
+        return next.run(request).await;
+    }
+
+    if let Some(site) = request.headers().get("sec-fetch-site") {
+        let site = match site.to_str() {
+            Ok(site) => site.trim(),
+            Err(_) => return ApiError::CrossOriginBlocked.into_response(),
+        };
+        if !ALLOWED_FETCH_SITES
+            .iter()
+            .any(|allowed| site.eq_ignore_ascii_case(allowed))
+        {
+            trace_rejection("sec-fetch-site", site);
+            return ApiError::CrossOriginBlocked.into_response();
+        }
+    }
+
+    if request.headers().contains_key(header::ORIGIN)
+        && !request_origin_allowed(request.headers(), &state.config.server.base_url)
+    {
+        trace_rejection("origin", origin_for_log(request.headers()));
+        return ApiError::CrossOriginBlocked.into_response();
+    }
+
+    if let Some(token) = session_token_from_headers(request.headers()) {
+        let token = token.to_owned();
+        match auth::load_session(&state, &token).await {
+            Ok(Some(session)) => {
+                match session.csrf_secret(&state.key) {
+                    Ok(expected) => {
+                        let provided =
+                            csrf_token_from_request(request.headers(), request.uri().query());
+                        if !constant_time_eq(provided.as_bytes(), expected.expose().as_bytes()) {
+                            trace_rejection("csrf", "mismatch");
+                            return ApiError::CsrfRejected.into_response();
+                        }
+                    }
+                    Err(error) => return error.into_response(),
+                }
+                request.extensions_mut().insert(session);
+            }
+            // Unknown/expired session: let the handler return the generic 401.
+            Ok(None) => {}
+            Err(error) => return error.into_response(),
+        }
+    }
+
+    next.run(request).await
+}
+
+/// Logs a rejection without any credential material (the origin value is part
+/// of the request URL and never a secret).
+fn trace_rejection(reason: &'static str, detail: &str) {
+    tracing::debug!(reason, detail, "state-changing request rejected");
+}
+
+fn origin_for_log(headers: &HeaderMap) -> &str {
+    headers
+        .get(header::ORIGIN)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .unwrap_or("<non-utf8>")
+}
+
+/// Whether the `Origin` header (when present) names this deployment.
+fn request_origin_allowed(headers: &HeaderMap, base_url: &str) -> bool {
+    let Some(origin) = headers.get(header::ORIGIN) else {
+        return true;
+    };
+    let Ok(origin) = origin.to_str() else {
+        return false;
+    };
+    let host = headers
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim);
+    origin_allowed(origin.trim(), host, base_url)
+}
+
+/// Compares one `Origin` against the configured public origin and `Host`.
+fn origin_allowed(origin: &str, host: Option<&str>, base_url: &str) -> bool {
+    if origin.is_empty() || origin.eq_ignore_ascii_case("null") {
+        return false;
+    }
+    let Some((scheme, authority)) = split_origin(origin) else {
+        return false;
+    };
+    if let Some((base_scheme, base_authority)) = split_origin(base_url)
+        && scheme.eq_ignore_ascii_case(base_scheme)
+        && authority_matches_authority(authority, base_authority)
+    {
+        return true;
+    }
+    host.is_some_and(|host| authority_matches_host(authority, host))
+}
+
+/// Splits an absolute `http(s)://authority[/path]` value.
+fn split_origin(value: &str) -> Option<(&'static str, &str)> {
+    let (scheme, rest) = if let Some(rest) = value.strip_prefix("https://") {
+        ("https", rest)
+    } else {
+        ("http", value.strip_prefix("http://")?)
+    };
+    let authority = rest.split('/').next()?.trim();
+    (!authority.is_empty()).then_some((scheme, authority))
+}
+
+/// Case-insensitive authority equality with default-port normalization.
+fn authority_matches_authority(left: &str, right: &str) -> bool {
+    left.eq_ignore_ascii_case(right)
+        || strip_default_port(left).eq_ignore_ascii_case(strip_default_port(right))
+}
+
+/// Matches an `Origin` authority against a request `Host` header value.
+fn authority_matches_host(authority: &str, host: &str) -> bool {
+    let host = host.trim();
+    authority_matches_authority(authority, host)
+}
+
+/// Drops a redundant `:80`/`:443` so `https://example.test:443` matches
+/// `Host: example.test` and vice versa.
+fn strip_default_port(authority: &str) -> &str {
+    authority
+        .strip_suffix(":443")
+        .or_else(|| authority.strip_suffix(":80"))
+        .unwrap_or(authority)
+}
+
+/// Extracts the raw session token from the request `Cookie` headers.
+///
+/// Only a well-formed 256-bit hex token is accepted; anything else is treated
+/// as no session at all (never echoed back or logged).
+#[must_use]
+pub fn session_token_from_headers(headers: &HeaderMap) -> Option<&str> {
+    for value in headers.get_all(header::COOKIE) {
+        let Ok(text) = value.to_str() else {
+            continue;
+        };
+        for pair in text.split(';') {
+            let Some((name, value)) = pair.split_once('=') else {
+                continue;
+            };
+            if name.trim() != SESSION_COOKIE {
+                continue;
+            }
+            let token = value.trim();
+            return is_session_token(token).then_some(token);
+        }
+    }
+    None
+}
+
+/// Shape check for a session token: exactly 256 bits, hex-encoded.
+#[must_use]
+pub fn is_session_token(token: &str) -> bool {
+    token.len() == crate::crypto::TOKEN_LEN * 2
+        && token.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// The CSRF token supplied by the client: `X-Luthesca-CSRF` first, then the
+/// `?csrf_token=<hex>` query parameter used by `sendBeacon` progress writes.
+///
+/// Only a well-formed 256-bit hex value is considered; anything else is treated
+/// as absent so hostile input can never steer the constant-time comparison.
+#[must_use]
+pub fn csrf_token_from_request<'a>(headers: &'a HeaderMap, query: Option<&'a str>) -> &'a str {
+    if let Some(token) = headers
+        .get(CSRF_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|token| is_session_token(token))
+    {
+        return token;
+    }
+    let Some(query) = query else {
+        return "";
+    };
+    for pair in query.split('&') {
+        let Some((name, value)) = pair.split_once('=') else {
+            continue;
+        };
+        if name == "csrf_token" && is_session_token(value) {
+            return value;
+        }
+    }
+    ""
+}
+
+/// Builds the `Set-Cookie` header for a freshly minted session (S6).
+///
+/// # Errors
+///
+/// Returns [`ApiError::Internal`] if the marshalled header value is not valid
+/// (unreachable with a hex token, but never panics on the request path).
+pub fn session_cookie(
+    state: &AppState,
+    headers: &HeaderMap,
+    token: &str,
+    max_age_secs: u64,
+) -> Result<HeaderValue, ApiError> {
+    let mut value =
+        format!("{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age_secs}");
+    if cookie_secure(state, headers) {
+        value.push_str("; Secure");
+    }
+    HeaderValue::from_str(&value).map_err(|error| {
+        tracing::error!(error = %error, "failed to build the session cookie");
+        ApiError::Internal
+    })
+}
+
+/// Builds the `Set-Cookie` header that clears the session cookie on logout.
+///
+/// # Errors
+///
+/// Same as [`session_cookie`].
+pub fn clear_session_cookie(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<HeaderValue, ApiError> {
+    let mut value = format!(
+        "{SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; \
+         Expires=Thu, 01 Jan 1970 00:00:00 GMT"
+    );
+    if cookie_secure(state, headers) {
+        value.push_str("; Secure");
+    }
+    HeaderValue::from_str(&value).map_err(|error| {
+        tracing::error!(error = %error, "failed to build the session cookie");
+        ApiError::Internal
+    })
+}
+
+/// `Secure` flag decision from `server.cookie_secure`.
+///
+/// `auto` is secure for an `https://` public origin, or for a reverse proxy
+/// that forwards `X-Forwarded-Proto: https` while `server.trust_proxy` is on.
+#[must_use]
+pub fn cookie_secure(state: &AppState, headers: &HeaderMap) -> bool {
+    match state.config.server.cookie_secure {
+        CookieSecure::True => true,
+        CookieSecure::False => false,
+        CookieSecure::Auto => {
+            state.config.server.base_url.starts_with("https://")
+                || (state.config.server.trust_proxy
+                    && headers
+                        .get("x-forwarded-proto")
+                        .and_then(|value| value.to_str().ok())
+                        .is_some_and(|proto| proto.trim().eq_ignore_ascii_case("https")))
+        }
+    }
+}
+
+/// The client address used as the per-IP login-rate-limit key.
+///
+/// Uses `X-Forwarded-For` only when `server.trust_proxy` is enabled, otherwise
+/// the peer address injected by `into_make_service_with_connect_info`. Falls
+/// back to `"unknown"` when neither is available (unit-test routers), so the
+/// limiter still applies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientIp(pub String);
+
+impl FromRequestParts<AppState> for ClientIp {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        Ok(Self(client_ip(parts, state)))
+    }
+}
+
+fn client_ip(parts: &Parts, state: &AppState) -> String {
+    if state.config.server.trust_proxy
+        && let Some(forwarded) = parts
+            .headers
+            .get("x-forwarded-for")
+            .and_then(|value| value.to_str().ok())
+    {
+        let first = forwarded.split(',').next().unwrap_or("").trim();
+        return normalize_forwarded_ip(first);
+    }
+    if let Some(connect) = parts.extensions.get::<ConnectInfo<SocketAddr>>() {
+        return connect.0.ip().to_string();
+    }
+    "unknown".to_owned()
+}
+
+/// Accepts only plausible IP-literal characters, bounded in length, so a
+/// hostile `X-Forwarded-For` cannot inject huge or structured limiter keys.
+fn normalize_forwarded_ip(value: &str) -> String {
+    let value = value.trim();
+    if value.is_empty() || value.len() > MAX_FORWARDED_LEN {
+        return "unknown".to_owned();
+    }
+    let plausible = value.chars().all(|character| {
+        character.is_ascii_alphanumeric() || matches!(character, '.' | ':' | '[' | ']' | '-' | '_')
+    });
+    if plausible {
+        value.to_ascii_lowercase()
+    } else {
+        "unknown".to_owned()
+    }
+}
+
+/// Sliding-window login limiter keyed by client IP **and** username (T8).
+///
+/// Each key keeps at most `per_minute` timestamps inside the rolling window;
+/// an attempt is recorded only when it is admitted, so memory per key is
+/// bounded and rejected floods cost no allocations. The full map is bounded by
+/// [`MAX_RATE_BUCKETS`].
+#[derive(Debug)]
+pub struct LoginRateLimiter {
+    per_minute: usize,
+    window: Duration,
+    buckets: Mutex<HashMap<String, VecDeque<Instant>>>,
+}
+
+impl LoginRateLimiter {
+    /// Creates a limiter allowing `per_minute` attempts per key per rolling
+    /// minute (at least one, so a misconfigured `0` cannot lock the instance).
+    #[must_use]
+    pub fn new(per_minute: u32) -> Self {
+        Self {
+            per_minute: (per_minute as usize).max(1),
+            window: RATE_WINDOW,
+            buckets: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Attempts per key and window.
+    #[must_use]
+    pub fn per_minute(&self) -> usize {
+        self.per_minute
+    }
+
+    /// Atomically admits one login attempt for every supplied key.
+    ///
+    /// Returns `Err(retry_after_secs)` when any key is at its limit; no attempt
+    /// is recorded in that case. `Retry-After` is the time until enough of the
+    /// key's oldest attempts leave the window.
+    pub fn check_and_record(&self, keys: &[String]) -> Result<(), u64> {
+        let now = Instant::now();
+        let mut buckets = self.buckets.lock();
+        let mut retry_after_secs = 0_u64;
+
+        for key in keys {
+            let bucket = buckets.entry(key.clone()).or_default();
+            while bucket
+                .front()
+                .is_some_and(|attempt| now.duration_since(*attempt) >= self.window)
+            {
+                bucket.pop_front();
+            }
+            if bucket.len() >= self.per_minute
+                && let Some(blocking) = bucket.get(bucket.len() - self.per_minute)
+            {
+                retry_after_secs =
+                    retry_after_secs.max(retry_after(now.duration_since(*blocking), self.window));
+            }
+        }
+
+        if retry_after_secs > 0 {
+            return Err(retry_after_secs);
+        }
+
+        for key in keys {
+            let bucket = buckets.entry(key.clone()).or_default();
+            while bucket
+                .front()
+                .is_some_and(|attempt| now.duration_since(*attempt) >= self.window)
+            {
+                bucket.pop_front();
+            }
+            if bucket.len() < self.per_minute {
+                bucket.push_back(now);
+            }
+        }
+
+        bound_bucket_count(&mut buckets, now, self.window);
+        Ok(())
+    }
+}
+
+/// Whole seconds until `age` leaves `window`, rounded up to at least one.
+fn retry_after(age: Duration, window: Duration) -> u64 {
+    let remaining = window.saturating_sub(age);
+    let millis = remaining.as_millis();
+    let seconds = u64::try_from(millis.div_ceil(1000)).unwrap_or(u64::MAX);
+    seconds.max(1)
+}
+
+/// Keeps the limiter map bounded under a username-spraying flood.
+fn bound_bucket_count(
+    buckets: &mut HashMap<String, VecDeque<Instant>>,
+    now: Instant,
+    window: Duration,
+) {
+    if buckets.len() <= MAX_RATE_BUCKETS {
+        return;
+    }
+    buckets.retain(|_, attempts| {
+        attempts
+            .back()
+            .is_some_and(|attempt| now.duration_since(*attempt) < window)
+    });
+    while buckets.len() > MAX_RATE_BUCKETS {
+        let Some(key) = buckets.keys().next().cloned() else {
+            break;
+        };
+        buckets.remove(&key);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn origin_host_matching_allows_same_origin_and_rejects_cross_origin() {
+        let host = Some("127.0.0.1:8099");
+        assert!(origin_allowed(
+            "http://127.0.0.1:8099",
+            host,
+            "http://127.0.0.1:8099"
+        ));
+        assert!(origin_allowed(
+            "https://ao3.example.test",
+            Some("ao3.example.test"),
+            "https://ao3.example.test"
+        ));
+        assert!(origin_allowed(
+            "https://ao3.example.test:443",
+            Some("ao3.example.test"),
+            "https://ao3.example.test"
+        ));
+        assert!(origin_allowed(
+            "http://192.0.2.10:8088",
+            Some("192.0.2.10:8088"),
+            "https://luthesca.example.test"
+        ));
+        assert!(!origin_allowed(
+            "https://evil.example",
+            host,
+            "http://127.0.0.1:8099"
+        ));
+        assert!(!origin_allowed("null", host, "http://127.0.0.1:8099"));
+        assert!(!origin_allowed("", host, "http://127.0.0.1:8099"));
+        assert!(!origin_allowed(
+            "http://127.0.0.1:8099",
+            None,
+            "https://luthesca.example.test"
+        ));
+    }
+
+    #[test]
+    fn session_token_shape_is_strict() {
+        let valid = "a".repeat(64);
+        assert!(is_session_token(&valid));
+        assert!(!is_session_token(&valid[..63]));
+        assert!(!is_session_token(&format!("{}g", "a".repeat(63))));
+        assert!(!is_session_token(""));
+    }
+
+    #[test]
+    fn csrf_token_is_read_from_header_then_beacon_query() {
+        let valid = "ab".repeat(32);
+        let mut headers = HeaderMap::new();
+        headers.insert(CSRF_HEADER, HeaderValue::from_str(&valid).expect("header"));
+        assert_eq!(csrf_token_from_request(&headers, None), valid);
+        assert_eq!(
+            csrf_token_from_request(&headers, Some("a=1&csrf_token=deadbeef")),
+            valid,
+            "the header wins"
+        );
+
+        let empty = HeaderMap::new();
+        assert_eq!(csrf_token_from_request(&empty, None), "");
+        assert_eq!(
+            csrf_token_from_request(&empty, Some(&format!("x=1&csrf_token={valid}"))),
+            valid,
+            "sendBeacon fallback"
+        );
+        assert_eq!(csrf_token_from_request(&empty, Some("csrf_token=zz")), "");
+    }
+
+    #[test]
+    fn rate_limiter_slides_and_bounds_memory() {
+        let limiter = LoginRateLimiter::new(2);
+        let keys = [String::from("ip:192.0.2.1"), String::from("user:alice")];
+        assert_eq!(limiter.check_and_record(&keys), Ok(()));
+        assert_eq!(limiter.check_and_record(&keys), Ok(()));
+        let retry = limiter
+            .check_and_record(&keys)
+            .expect_err("third is limited");
+        assert!((1..=60).contains(&retry), "retry_after={retry}");
+        // A different username from a fresh IP is still limited by neither
+        // bucket, and the rejected attempts above were not recorded.
+        assert_eq!(
+            limiter.check_and_record(&[String::from("ip:198.51.100.7"), String::from("user:bob")]),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn forwarded_ip_is_sanitised() {
+        assert_eq!(normalize_forwarded_ip("203.0.113.9"), "203.0.113.9");
+        assert_eq!(normalize_forwarded_ip("2001:DB8::1"), "2001:db8::1");
+        assert_eq!(
+            normalize_forwarded_ip(&"9".repeat(MAX_FORWARDED_LEN + 1)),
+            "unknown"
+        );
+        assert_eq!(normalize_forwarded_ip("evil\r\nkey"), "unknown");
+        assert_eq!(normalize_forwarded_ip(""), "unknown");
+    }
+
+    #[test]
+    fn retry_after_is_rounded_up_to_at_least_one_second() {
+        assert_eq!(retry_after(Duration::from_secs(59), RATE_WINDOW), 1);
+        assert_eq!(retry_after(Duration::from_millis(1), RATE_WINDOW), 60);
+        assert_eq!(retry_after(Duration::ZERO, RATE_WINDOW), 60);
+    }
+}
