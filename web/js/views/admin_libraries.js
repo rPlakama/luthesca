@@ -126,7 +126,9 @@ export async function renderAdminLibraries({ panel, ctx, addDisposer }) {
     try {
       const result = await admin.scan(payload);
       ctx.shell.notify("Scan requested — live progress will appear here.");
-      hud.label.textContent = "Scan requested…";
+      // Do not write hud.label here: the scan can complete before this line
+      // runs (fast libraries), and an unconditional "Scan requested…" would
+      // then overwrite the SSE "scan_completed" state with a stale label.
       if (ctx.debug) ctx.debug.patch("admin", { lastScanRequest: { payload, result } });
       return result;
     } catch (error) {

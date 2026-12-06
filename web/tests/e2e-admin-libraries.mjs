@@ -416,6 +416,15 @@ export async function runAdminLibrariesPhase({ page, client, check, fixture, tar
     JSON.stringify(createdScan?.payload ?? null),
   );
   await waitForNode(async () => (await page.evaluate("window.__luthesca?.shell?.scanState?.().discovered ?? 0")) > 0, 8000, "scan progress HUD");
+  // LIBUI-D1 regression: a fast scan may complete before triggerScan() returns;
+  // the HUD must never be left with the stale "Scan requested…" label.
+  await waitForNode(async () => (await page.evaluate("window.__luthesca?.shell?.scanState?.().active ?? true")) === false, 10000, "scan completion");
+  const settledLabel = await page.evaluate("document.querySelector('.admin-scan .muted')?.textContent ?? ''");
+  check(
+    "scan HUD does not stay at 'Scan requested…' after a fast scan completes",
+    !/Scan requested/.test(settledLabel),
+    settledLabel,
+  );
   const hudProgress = await page.evaluate(`(() => ({
     discovered: window.__luthesca?.shell?.scanState?.().discovered ?? 0,
     label: document.querySelector("#admin-panel-libraries .admin-scan .muted")?.textContent?.trim() ?? "",
