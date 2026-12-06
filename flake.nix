@@ -67,6 +67,9 @@
         pkg-config
         llvmPackages.clang
         llvmPackages.libclang
+        # wasm32-unknown-unknown linking: the pinned rustc ships no bundled
+        # rust-lld, so the LLVM linker (wasm-ld/lld) must be on PATH.
+        llvmPackages.lld
       ];
       # Runtime/build inputs of the future server: OpenSSL (AES-256-GCM +
       # scrypt), SQLite (SQLx), MuPDF/DjVuLibre (book rendering), libunrar
@@ -77,6 +80,10 @@
         mupdf
         djvulibre
         unrar
+        # `mupdf` bindings link/render through fontconfig + freetype.
+        fontconfig
+        freetype
+        harfbuzz
       ];
       libclangPath = "${pkgs.llvmPackages.libclang.lib}/lib";
 
@@ -129,12 +136,20 @@
             binaryen # provides wasm-opt
             fd # library scanner
             git # shellHook repo-root detection
+            # Headless-browser gates (T4.2/T4.3/T5.x/T6.2): Chromium driven over
+            # CDP by the Node.js WebSocket client, plus small shell helpers.
+            chromium
+            nodejs
+            curl
+            jq
+            python3
           ]);
         inherit buildInputs;
 
         LIBCLANG_PATH = libclangPath;
         RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
         SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
+        CHROME_BIN = "${pkgs.chromium}/bin/chromium";
 
         shellHook = ''
           # Keep cargo's registry/cache inside the project so sandboxed runs and

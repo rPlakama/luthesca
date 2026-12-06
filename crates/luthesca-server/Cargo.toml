@@ -7,3 +7,90 @@ description = "Luthesca server: Linux-only Axum + SQLx self-hosted library and r
 
 [lints]
 workspace = true
+
+[lib]
+name = "luthesca_server"
+path = "src/lib.rs"
+
+[[bin]]
+name = "luthesca-server"
+path = "src/main.rs"
+
+[dependencies]
+# Shared Material 3 HCT palette engine (workspace path dep, wasm-safe).
+luthesca-theme = { path = "../luthesca-theme" }
+# --- HTTP / async core (M2+) ---
+axum = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "time", "fs", "io-util", "sync"] }
+tokio-util = { version = "0.7", features = ["io"] }
+tower = "0.5"
+tower-http = { version = "0.7", features = ["compression-gzip", "compression-zstd", "trace", "cors", "timeout"] }
+http-body-util = "0.1"
+bytes = "1"
+futures-util = "0.3"
+async-trait = "0.1"
+
+# --- SQLite (M1+) ---
+sqlx = { version = "0.9", features = ["sqlite", "runtime-tokio", "migrate"] }
+
+# --- Security (M2+) ---
+openssl = "0.10"
+sha2 = "0.10"
+base64 = "0.22"
+getrandom = "0.3"
+
+# --- Config / serialization ---
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml_ng = "0.10"
+thiserror = "2"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+
+# --- Linux primitives (M0) / scanning (M3) ---
+libc = "0.2"
+io-uring = { version = "0.7", optional = true }
+walkdir = "2"
+globset = "0.4"
+
+# --- Formats / media (M3) ---
+ammonia = "4"
+quick-xml = "0.42"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+tar = "0.4"
+sevenz-rust2 = "0.27"
+unrar = "0.5"
+mupdf = "0.8"
+mobi = "0.8"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp", "tiff", "avif"] }
+jxl-oxide = "0.12"
+chardetng = "1"
+encoding_rs = "0.8"
+pulldown-cmark = "0.13"
+scraper = "0.29"
+
+# --- Search / catalog (M3) ---
+nucleo = "0.5"
+uuid = { version = "1", features = ["v7", "serde"] }
+time = { version = "0.3", features = ["formatting", "macros"] }
+
+# --- Asset embedding / compression (M4) ---
+include_dir = "0.7"
+zstd = "0.14"
+flate2 = "1"
+mime_guess = "2"
+
+# --- misc utilities ---
+parking_lot = "0.12"
+dashmap = "6"
+bytemuck = { version = "1", features = ["derive"] }
+rand = "0.9"
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "time", "fs", "io-util", "sync", "test-util"] }
+
+[features]
+default = []
+io-uring = ["dep:io-uring"]

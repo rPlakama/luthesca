@@ -11,3 +11,7 @@ env.yaml
 # runs work (see flake.nix devShell shellHook).
 /.nix-cache/
 /.nix-state/
+
+# Crash dumps (headless Chromium / sandboxed tools)
+core
+core.*
