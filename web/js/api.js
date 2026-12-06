@@ -333,6 +333,7 @@ export const auth = {
 
   /** POST /api/v1/auth/logout — revokes the session + clears the cookie. */
   async logout(options = {}) {
+    teardownEventStream("logout"); // sign-out closes the shared SSE socket now
     try {
       await request("/auth/logout", { ...options, method: "POST", body: {} });
     } finally {
@@ -574,85 +575,165 @@ export const admin = {
   },
 };
 
-/** Subscribe to `/api/v1/events`; native reconnect + capped backoff on CLOSED. */
+/* ------------------------------------------------------------------------- */
+/* Shared `/api/v1/events` stream (bfcache-safe, ref-counted)                */
+/* ------------------------------------------------------------------------- */
+/**
+ * One EventSource per document, shared by every subscriber. A stream per
+ * `connectEvents()` call that only closed on unload left a live SSE socket
+ * (one of the six HTTP/1.1 per-origin sockets) in every document Chromium's
+ * back/forward cache retained, so ~6 full navigations exhausted the pool and
+ * later fetches hung. The stream is ref-counted (first subscriber opens, last
+ * `close()` closes), closes on `pagehide` before bfcache can retain it,
+ * reopens exactly once on `pageshow` (incl. `event.persisted`) while
+ * subscribers remain, and is torn down on logout/`luthesca:unauthorized`.
+ * CLOSED errors keep the capped-backoff reconnect; injected
+ * `handlers.EventSourceImpl`/`retryMs`/callbacks keep their old contract.
+ */
+const eventStream = {
+  subscribers: new Set(), source: null, impl: null, retryMs: 1500, attempt: 0,
+  retryTimer: 0, generation: 0, pageHidden: false, listening: false,
+};
+function streamFanOut(name, ...args) {
+  for (const sub of eventStream.subscribers) {
+    try { sub.handlers[name]?.(...args); } catch { /* isolate subscribers */ }
+  }
+}
+function streamReport(status, detail = {}) {
+  streamFanOut("onStatus", status, detail);
+  emit("luthesca:sse-status", { status, ...detail });
+}
+function streamDispatch(detail) {
+  streamFanOut("onEvent", detail);
+  emit("luthesca:sse-event", detail);
+}
+/** Close the socket (idempotent) without touching subscribers/listeners. */
+function streamCloseSource() {
+  eventStream.generation += 1;
+  clearTimeout(eventStream.retryTimer);
+  eventStream.retryTimer = 0;
+  const source = eventStream.source;
+  eventStream.source = null;
+  try { source?.close(); } catch { /* already closed */ }
+}
+function streamReconnect() {
+  if (eventStream.pageHidden || eventStream.subscribers.size === 0 || eventStream.retryTimer) return;
+  eventStream.attempt = Math.min(eventStream.attempt + 1, 6);
+  const delay = Math.min(eventStream.retryMs * 2 ** (eventStream.attempt - 1), 30000);
+  eventStream.retryTimer = setTimeout(() => {
+    eventStream.retryTimer = 0;
+    streamCloseSource();
+    streamOpen();
+  }, delay);
+}
+function streamOpen() {
+  if (eventStream.source || eventStream.pageHidden || eventStream.subscribers.size === 0) return;
+  if (typeof window === "undefined") return;
+  const impl = eventStream.impl ?? (typeof EventSource === "function" ? EventSource : null);
+  if (!impl) return;
+  const generation = ++eventStream.generation;
+  let source;
+  try {
+    source = new impl(`${API_PREFIX}/events`, { withCredentials: true });
+  } catch (error) {
+    streamReport("error", { error: String(error?.message ?? error) });
+    return streamReconnect();
+  }
+  eventStream.source = source;
+  const dispatch = (name) => (event) => {
+    if (generation !== eventStream.generation) return;
+    eventStream.attempt = 0;
+    let payload = null;
+    try { payload = event?.data ? JSON.parse(event.data) : null; } catch { payload = event?.data ?? null; }
+    streamDispatch({ type: name, payload, lastEventId: event?.lastEventId ?? null });
+  };
+  for (const name of SSE_EVENT_NAMES) {
+    if (name !== "message") source.addEventListener(name, dispatch(name));
+  }
+  source.addEventListener("message", dispatch("message"));
+  source.addEventListener("open", () => {
+    if (generation !== eventStream.generation) return;
+    eventStream.attempt = 0;
+    streamReport("open", {});
+  });
+  source.addEventListener("error", () => {
+    if (generation !== eventStream.generation) return;
+    if (source.readyState !== 2) return streamReport("reconnecting", { readyState: source.readyState });
+    streamReport("error", { readyState: 2 });
+    streamFanOut("onError", new Error("event stream closed"));
+    streamReconnect();
+  });
+}
+function streamOnPageHide() {
+  eventStream.pageHidden = true;
+  if (eventStream.source) streamCloseSource();
+  streamReport("suspended", { hidden: true });
+}
+function streamOnPageShow() {
+  eventStream.pageHidden = false;
+  if (eventStream.subscribers.size === 0) return;
+  if (eventStream.source && eventStream.source.readyState !== 2) return;
+  streamCloseSource(); // drop a CLOSED handle before reopening — no duplicates
+  streamOpen();
+}
+const streamLifecycle = [
+  ["pagehide", streamOnPageHide],
+  ["pageshow", streamOnPageShow],
+  ["luthesca:unauthorized", () => teardownEventStream("unauthorized")],
+];
+function streamListen(active) {
+  if (eventStream.listening === active || typeof window === "undefined") return;
+  eventStream.listening = active;
+  const method = active ? "addEventListener" : "removeEventListener"; // same handler refs
+  for (const [type, handler] of streamLifecycle) window[method](type, handler);
+}
+/** Hard teardown for logout/401: close the socket and drop every subscriber. */
+function teardownEventStream(reason = null) {
+  streamCloseSource();
+  Object.assign(eventStream, { pageHidden: false, attempt: 0, impl: null, retryMs: 1500 });
+  for (const sub of eventStream.subscribers) sub.closed = true;
+  eventStream.subscribers.clear();
+  streamListen(false);
+  if (reason) emit("luthesca:sse-status", { status: "disconnected", reason });
+}
+/** Subscribe to the shared stream; the returned handle's `close()` is ref-counted. */
 export function connectEvents(handlers = {}) {
-  const EventSourceImpl =
-    handlers.EventSourceImpl ?? (typeof EventSource === "function" ? EventSource : null);
-  if (!EventSourceImpl) {
+  if (!(handlers.EventSourceImpl ?? (typeof EventSource === "function" ? EventSource : null))) {
     return { close() {}, source: null, status: "unsupported" };
   }
-  let source = null;
-  let closed = false;
-  let attempt = 0;
-  let retryTimer = 0;
-  const baseRetry = Number.isFinite(handlers.retryMs) ? handlers.retryMs : 1500;
-
-  const reportStatus = (status, detail) => {
-    if (handlers.onStatus) handlers.onStatus(status, detail);
-    emit("luthesca:sse-status", { status, ...detail });
-  };
-
-  const handle = (name) => (event) => {
-    attempt = 0;
-    let payload = null;
-    try {
-      payload = event?.data ? JSON.parse(event.data) : null;
-    } catch {
-      payload = event?.data ?? null;
-    }
-    const detail = { type: name, payload, lastEventId: event?.lastEventId ?? null };
-    if (handlers.onEvent) handlers.onEvent(detail);
-    emit("luthesca:sse-event", detail);
-  };
-
-  const open = () => {
-    if (closed) return;
-    try {
-      source = new EventSourceImpl(`${API_PREFIX}/events`, { withCredentials: true });
-    } catch (error) {
-      reportStatus("error", { error: String(error?.message ?? error) });
-      scheduleReconnect();
-      return;
-    }
-    for (const name of SSE_EVENT_NAMES) {
-      if (name === "message") continue;
-      source.addEventListener(name, handle(name));
-    }
-    source.addEventListener("open", () => reportStatus("open", {}));
-    source.addEventListener("message", handle("message"));
-    source.addEventListener("error", () => {
-      if (closed) return;
-      if (source.readyState === 2) {
-        reportStatus("error", { readyState: 2 });
-        if (handlers.onError) handlers.onError(new Error("event stream closed"));
-        scheduleReconnect();
-      } else {
-        reportStatus("reconnecting", { readyState: source.readyState });
-      }
-    });
-  };
-
-  const scheduleReconnect = () => {
-    if (closed || retryTimer) return;
-    attempt += 1;
-    const delay = Math.min(baseRetry * 2 ** Math.min(attempt - 1, 5), 30000);
-    retryTimer = setTimeout(() => {
-      retryTimer = 0;
-      try { source?.close(); } catch { /* already closed */ }
-      open();
-    }, delay);
-  };
-
-  open();
-  return {
+  const subscription = {
+    handlers,
+    closed: false,
     close() {
-      closed = true;
-      clearTimeout(retryTimer);
-      retryTimer = 0;
-      try { source?.close(); } catch { /* already closed */ }
+      if (subscription.closed) return;
+      subscription.closed = true;
+      eventStream.subscribers.delete(subscription);
+      if (eventStream.subscribers.size === 0) teardownEventStream();
     },
-    get source() { return source; },
-    get status() { return source?.readyState === 1 ? "open" : closed ? "closed" : "connecting"; },
+    get source() { return subscription.closed ? null : eventStream.source; },
+    get status() {
+      if (subscription.closed) return "closed";
+      if (eventStream.source?.readyState === 1) return "open";
+      return eventStream.pageHidden ? "suspended" : "connecting";
+    },
+  };
+  if (handlers.EventSourceImpl) eventStream.impl = handlers.EventSourceImpl;
+  if (Number.isFinite(handlers.retryMs)) eventStream.retryMs = handlers.retryMs;
+  eventStream.subscribers.add(subscription);
+  streamListen(true);
+  streamOpen();
+  return subscription;
+}
+/** Debug/test surface: observable shared-stream state (the UI never reads it). */
+export function eventStreamState() {
+  const source = eventStream.source;
+  return {
+    subscribers: eventStream.subscribers.size,
+    open: Boolean(source && source.readyState !== 2),
+    pageHidden: eventStream.pageHidden,
+    listenerAttached: eventStream.listening,
+    retryScheduled: Boolean(eventStream.retryTimer),
+    generation: eventStream.generation,
   };
 }
 
@@ -703,6 +784,7 @@ export const api = {
   search,
   admin,
   connectEvents,
+  eventStreamState,
   sendProgressBeacon,
   coverUrl,
   pageUrl,

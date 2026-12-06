@@ -55,6 +55,7 @@ import {
   STATE_ROOT,
   sleep,
 } from "./audit-support.mjs";
+import { runEventsStreamPhase } from "./e2e-events-phase.mjs";
 import { startFixtureServer } from "./e2e-fixture.mjs";
 import { captureEvidence, probeRegistrationContract } from "./e2e-fixture-support.mjs";
 import { runSeriesMetadataPhase } from "./e2e-series-phase.mjs";
@@ -720,8 +721,8 @@ async function main() {
 
   await page.setViewport(DESKTOP.width, DESKTOP.height, false);
   await runShellPhases({ page, client, check, fixture, targetBase });
-  // REG-FE: config-gated self-service registration (fixture-only — an external
-  // server's registration config is operator-owned and not asserted here).
+  await runEventsStreamPhase({ page, client, check, fixture, targetBase });
+  // REG-FE: config-gated self-service registration (fixture-only; external server config is operator-owned).
   if (fixture) {
     await runSeriesMetadataPhase(page, check);
     await runSeriesBrowsePhase(page, check, fixture);
