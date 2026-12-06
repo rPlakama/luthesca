@@ -224,6 +224,17 @@ fn progress_events_are_sse_json_ready() {
     })
     .expect("serialize stage");
     assert_eq!(stage["stage"], "classify");
+
+    // Discovery progress: unbounded total, growing "files found" count.
+    let discovering = serde_json::to_value(ScanProgress::StageProgress {
+        stage: ScanStage::Discover,
+        processed: 7,
+        total: 0,
+    })
+    .expect("serialize discovery stage");
+    assert_eq!(discovering["stage"], "discover");
+    assert_eq!(discovering["processed"], 7);
+    assert_eq!(discovering["total"], 0);
 }
 
 #[test]
@@ -245,6 +256,117 @@ fn root_validation_rejects_missing_and_non_directory_roots() {
     ));
     let roots = validate_roots(&[dir.path().to_path_buf()]).expect("valid root");
     assert_eq!(roots.len(), 1);
+}
+
+#[tokio::test]
+async fn scan_with_progress_streams_discovery_counts_before_files_discovered() {
+    if !fd_available() {
+        eprintln!("skipping fd discovery progress test: `fd` binary not on PATH");
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    for name in ["Vol.01.cbz", "Vol.02.cbz", "Vol.03.pdf"] {
+        write_zip(&root.join(name), &[("001.jpg", b"jpeg-bytes")]);
+    }
+
+    let scanner = FdScanner::new(ScanOptions::new([root.to_path_buf()]));
+    let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+    let outcome = scanner
+        .scan_with_progress(&StatGate::new(), None, Some(&sender))
+        .await
+        .expect("scan with progress");
+    drop(sender);
+    let mut events = Vec::new();
+    while let Some(event) = receiver.recv().await {
+        events.push(event);
+    }
+
+    assert!(
+        matches!(events.first(), Some(ScanProgress::ScanStarted { .. })),
+        "first event must be scan_started: {events:?}"
+    );
+    let discovery: Vec<(u64, u64)> = events
+        .iter()
+        .filter_map(|event| match event {
+            ScanProgress::StageProgress {
+                stage: ScanStage::Discover,
+                processed,
+                total,
+            } => Some((*processed, *total)),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !discovery.is_empty(),
+        "discovery must stream at least one progress event before files_discovered: {events:?}"
+    );
+    assert!(
+        discovery.iter().all(|(_, total)| *total == 0),
+        "discovery total stays unknown (0) until fd finishes: {discovery:?}"
+    );
+    let counts: Vec<u64> = discovery.iter().map(|(processed, _)| *processed).collect();
+    assert!(
+        counts.windows(2).all(|pair| pair[0] <= pair[1]),
+        "discovery counts must be monotonic: {counts:?}"
+    );
+    assert_eq!(
+        counts.last().copied(),
+        Some(outcome.stats.discovered),
+        "the last discovery count reports the discovered total: {counts:?}"
+    );
+    let files_index = events
+        .iter()
+        .position(|event| matches!(event, ScanProgress::FilesDiscovered { .. }))
+        .expect("files_discovered event");
+    let last_discovery_index = events
+        .iter()
+        .rposition(|event| {
+            matches!(
+                event,
+                ScanProgress::StageProgress {
+                    stage: ScanStage::Discover,
+                    ..
+                }
+            )
+        })
+        .expect("discovery stage event");
+    assert!(
+        last_discovery_index < files_index,
+        "discovery progress must precede files_discovered: {events:?}"
+    );
+}
+
+/// Discovery progress must not delay or duplicate the scan pipeline: the
+/// events are purely additive on the existing SSE stream.
+#[tokio::test]
+async fn discovery_progress_events_keep_the_scan_pipeline_intact() {
+    if !fd_available() {
+        eprintln!("skipping fd discovery pipeline test: `fd` binary not on PATH");
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    write_zip(&root.join("Vol.01.cbz"), &[("001.jpg", b"jpeg-bytes")]);
+    let scanner = FdScanner::new(ScanOptions::new([root.to_path_buf()]));
+    let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+    let outcome = scanner
+        .scan_with_progress(&StatGate::new(), None, Some(&sender))
+        .await
+        .expect("scan with progress");
+    drop(sender);
+    let mut events = Vec::new();
+    while let Some(event) = receiver.recv().await {
+        events.push(event);
+    }
+    assert_eq!(outcome.stats.discovered, 1);
+    assert_eq!(outcome.changed.len(), 1);
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, ScanProgress::FilesDiscovered { count } if *count == 1)),
+        "files_discovered still reports the final count: {events:?}"
+    );
 }
 
 #[tokio::test]

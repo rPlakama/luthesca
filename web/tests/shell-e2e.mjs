@@ -61,6 +61,7 @@ import { runSeriesMetadataPhase } from "./e2e-series-phase.mjs";
 import { runSeriesBrowsePhase } from "./e2e-series-browse.mjs";
 import { DESKTOP, MOBILE, isExpectedHttp, runShellPhases } from "./e2e-phases.mjs";
 import { runAdminLibrariesPhase } from "./e2e-admin-libraries.mjs";
+import { runScanHudPhase } from "./e2e-scan-hud.mjs";
 
 const PROFILE_DIR = path.join(STATE_ROOT, "chrome-profile-t43-e2e");
 const CHROME_BIN = process.env.CHROME_BIN ?? "";
@@ -727,6 +728,7 @@ async function main() {
       check,
     });
     await runAdminLibrariesPhase({ page, client, check, fixture, targetBase });
+    await runScanHudPhase({ page, client, check, fixture, targetBase });
   }
 
   if (fixture) {

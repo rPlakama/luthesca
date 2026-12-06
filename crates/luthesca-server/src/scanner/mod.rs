@@ -214,10 +214,16 @@ pub enum ScanProgress {
         roots: usize,
     },
     /// Progress within one pipeline stage.
+    ///
+    /// During [`ScanStage::Discover`] the total is not known yet (`fd` streams
+    /// matches while it walks): `total` is always `0` and `processed` is the
+    /// number of matching files found so far. Later stages report both values,
+    /// so the admin HUD can render a determinate `processed/total` bar after
+    /// discovery finishes.
     StageProgress {
         /// Pipeline stage.
         stage: ScanStage,
-        /// Items processed so far.
+        /// Items processed (or, while discovering, files found) so far.
         processed: u64,
         /// Total items known for the stage (`0` when unbounded).
         total: u64,

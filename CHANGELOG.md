@@ -3,6 +3,18 @@
 All notable changes to Luthesca are documented here. The project follows
 semantic versioning once it leaves 0.x.
 
+## Unreleased
+
+### Scanner progress
+
+- The admin scanner HUD now answers "how much?" during the long `fd` walk: the
+  server streams discovery counts (`stage_progress {stage:"discover",
+  processed:<files found>, total:0}`) roughly five times a second, so the panel
+  shows a growing *files found* count instead of a dead "Scanning…" line, and
+  the elapsed time ticks every second while the scan runs. After discovery the
+  existing determinate `processed/total (percent%)` extraction/commit progress
+  and the wavy M3 bar are unchanged.
+
 ## 0.0.1 — "a blazing fast library, init."
 
 First release. Luthesca is a Linux-only, Nix-first self-hosted library and

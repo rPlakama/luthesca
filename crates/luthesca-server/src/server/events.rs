@@ -24,8 +24,11 @@
 //!   `root_empty_aborted {root, existing_works}`, `warning {code, message}`,
 //!   `scan_completed {discovered, changed, unchanged, non_media,
 //!   aborted_roots, duration_ms}`, `scan_cancelled`, `scan_failed {message}`.
-//!   The wavy admin progress can map `stage` (`discover`, `stat`, `classify`,
-//!   `extract`, `commit`) to its five segments and use `processed/total`.
+//!   The wavy admin progress maps `stage` (`discover`, `stat`, `classify`,
+//!   `extract`, `commit`) to its five segments. Discovery events carry
+//!   `total: 0` with a growing `processed` ("N files found") because `fd`
+//!   streams matches before the tree walk ends; once `files_discovered` fixes
+//!   the total, later stages stream `processed/total` for a determinate bar.
 //! * `checkpoint` data repeats the T1.2 checkpoint outcome for the
 //!   "Checkpoint (fsync) Now" action.
 //! * `shutdown` lets the shell show a "server stopping" snackbar.

@@ -9,17 +9,28 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader as AsyncBufReader};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::formats::SCAN_EXTENSIONS;
-use crate::scanner::{ScanCancellation, ScanError, ScanResult, ScanWarning, ScanWarningCode};
+use crate::scanner::{
+    ScanCancellation, ScanError, ScanProgress, ScanResult, ScanStage, ScanWarning, ScanWarningCode,
+};
 
 use super::ValidatedRoot;
 
 /// Longest `fd` stderr tail retained for diagnostics.
 const MAX_STDERR_BYTES: usize = 8 * 1024;
+/// Minimum wall-clock spacing between discovery progress events. The walk is
+/// dominated by `fd` (a real collection can take minutes just to enumerate),
+/// so a steady ~5 Hz "N files found" stream keeps the admin HUD alive without
+/// flooding the SSE broadcast ring on a fast filesystem.
+const DISCOVER_EMIT_INTERVAL: Duration = Duration::from_millis(200);
+/// Hard cadence fallback: emit a discovery event at least every this many files
+/// even if the filesystem delivers paths faster than the time window below.
+const DISCOVER_EMIT_EVERY: u64 = 4096;
 pub const FD_BASE_ARGS: &[&str] = &[
     "--print0",
     "--type",
@@ -241,6 +252,7 @@ pub(crate) async fn discover_paths(
     fd_bin: &Path,
     roots: &[ValidatedRoot],
     cancellation: Option<&ScanCancellation>,
+    progress: Option<&UnboundedSender<ScanProgress>>,
 ) -> ScanResult<(Vec<PathBuf>, Vec<ScanWarning>)> {
     let mut command = build_fd_command(fd_bin, roots);
     let mut child = command.spawn().map_err(|source| ScanError::FdSpawn {
@@ -276,10 +288,26 @@ pub(crate) async fn discover_paths(
     let mut discovered = Vec::new();
     let mut read_error = None;
     let mut cancelled = false;
+    // Announce the discovery phase immediately; the total is unknown until
+    // `fd` finishes (it streams matches), so the HUD shows an indeterminate bar
+    // with a growing "files found" count instead of a dead "Scanning…" line.
+    emit_discover_progress(progress, 0);
+    let mut reported: u64 = 0;
+    let mut last_progress = Instant::now();
     loop {
         tokio::select! {
             item = receiver.recv() => match item {
-                Some(FdStreamItem::Path(path)) => discovered.push(path),
+                Some(FdStreamItem::Path(path)) => {
+                    discovered.push(path);
+                    let count = discovered.len() as u64;
+                    if last_progress.elapsed() >= DISCOVER_EMIT_INTERVAL
+                        || count.saturating_sub(reported) >= DISCOVER_EMIT_EVERY
+                    {
+                        emit_discover_progress(progress, count);
+                        reported = count;
+                        last_progress = Instant::now();
+                    }
+                }
                 Some(FdStreamItem::Failed(error)) => {
                     read_error = Some(error);
                     break;
@@ -291,6 +319,13 @@ pub(crate) async fn discover_paths(
                 break;
             }
         }
+    }
+    // Final discovery count (FilesDiscovered follows immediately in the scan
+    // driver, but emitting the last count keeps `processed` monotonic for
+    // clients that only track stage_progress).
+    let discovered_count = discovered.len() as u64;
+    if progress.is_some() && discovered_count != reported {
+        emit_discover_progress(progress, discovered_count);
     }
     // Dropping the receiver makes the next sender call fail (thread exits);
     // killing fd closes the stdout pipe so a blocked reader also reaches EOF.
@@ -325,4 +360,18 @@ pub(crate) async fn discover_paths(
         warnings.push(ScanWarning::new(ScanWarningCode::FdStderr, stderr_snippet));
     }
     Ok((discovered, warnings))
+}
+
+/// Push one discovery-phase progress event. `fd` streams matches without a
+/// known total, so `total` is always `0` here and `processed` is the number of
+/// matching files found so far; the HUD keeps its bar indeterminate until
+/// `files_discovered` fixes the total.
+fn emit_discover_progress(progress: Option<&UnboundedSender<ScanProgress>>, count: u64) {
+    if let Some(sender) = progress {
+        let _ = sender.send(ScanProgress::StageProgress {
+            stage: ScanStage::Discover,
+            processed: count,
+            total: 0,
+        });
+    }
 }

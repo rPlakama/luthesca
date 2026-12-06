@@ -250,7 +250,7 @@ impl FdScanner {
         cancellation: Option<&ScanCancellation>,
     ) -> ScanResult<Vec<DiscoveredFile>> {
         let roots = validate_roots(&self.options.roots)?;
-        let (files, _warnings) = self.discover_detailed(&roots, cancellation).await?;
+        let (files, _warnings) = self.discover_detailed(&roots, cancellation, None).await?;
         Ok(files)
     }
 
@@ -278,7 +278,9 @@ impl FdScanner {
         let started = Instant::now();
         let roots = validate_roots(&self.options.roots)?;
         emit(progress, ScanProgress::ScanStarted { roots: roots.len() });
-        let (files, mut warnings) = self.discover_detailed(&roots, cancellation).await?;
+        let (files, mut warnings) = self
+            .discover_detailed(&roots, cancellation, progress)
+            .await?;
         emit(
             progress,
             ScanProgress::FilesDiscovered {
@@ -449,9 +451,10 @@ impl FdScanner {
         &self,
         roots: &[ValidatedRoot],
         cancellation: Option<&ScanCancellation>,
+        progress: Option<&UnboundedSender<ScanProgress>>,
     ) -> ScanResult<(Vec<DiscoveredFile>, Vec<ScanWarning>)> {
         let (discovered, warnings) =
-            discover_paths(&self.options.fd_bin, roots, cancellation).await?;
+            discover_paths(&self.options.fd_bin, roots, cancellation, progress).await?;
         let mut files = Vec::with_capacity(discovered.len());
         for path in discovered {
             let root = root_for_path(roots, &path)

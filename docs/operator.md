@@ -453,7 +453,13 @@ library is available directly under **Admin → Libraries & Scanner**.
 - Live progress is streamed over SSE (`GET /api/v1/events`): `discovered`,
   `updated`, `thumbnails`, `errors`, `elapsed_ms`, plus a terminal completion
   event. The admin card shows the same numbers with an M3 wavy progress
-  indicator.
+  indicator and a wall-clock elapsed time that ticks while the scan runs.
+- **How much has been done?** Discovery (`fd` walking the roots) has no known
+  total, so it streams a growing *files found* count with an indeterminate
+  progress bar (`discovering · 1,234 files found · 12s`). Once discovery
+  finishes, the total is known and the stat/extract/commit stages stream
+  `processed/total (percent%)` with a determinate bar; very large archives can
+  leave the extraction bar paused between events, which is normal.
 
 ### Scan diagnostics
 
@@ -736,7 +742,7 @@ like `SIGTERM` (graceful shutdown), not as a rescan trigger.
 | `failed to spawn fd` / scan never starts | `fd` not installed or not on the service `PATH` | install it (dev shell/module do) or pin `scanner.fd_bin` to an absolute path |
 | scan aborts with an empty-root warning | root unmounted, wrong path, permission lost | fix mount/permissions, then rescan; the guard intentionally refuses to prune |
 | catalog lost works after a scan | never happens for the above: guard aborts instead | check the warning; restore the root and rescan |
-| scan progress jumps/resets or stays indeterminate | `fd` streams an unknown total; unpacking/thumbnail stages are indeterminate; admin scans are incremental | watch `discovered`/`updated`/`errors`; this is normal for large trees |
+| scan progress stays indeterminate | discovery has no known total, so the bar is indeterminate until `files_discovered`; extraction of very large archives can pause between events | watch the live *files found* count and elapsed time during discovery, then the `processed/total (percent%)` line; this is normal for large trees |
 | scan is slow while reading pages | scan workers are demoted to `SCHED_IDLE`/`IOPRIO_CLASS_IDLE` by design | expected; first scans finish eventually, later scans are stat-gated |
 | `io_uring_setup: EPERM/ENOSYS` in logs | kernel/container/seccomp blocks io_uring | none — the reader falls back to buffered reads automatically |
 | `-wal` keeps growing past `max_wal_mib` | a long-lived reader holds back checkpoints; a filesystem is slow | check the admin card; the batcher escalates to `RESTART`; restart when convenient |

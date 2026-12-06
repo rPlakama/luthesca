@@ -103,11 +103,22 @@ export async function renderAdminLibraries({ panel, ctx, addDisposer }) {
 
   /** Paint the scan HUD from a `shell.scanState()` / `luthesca:scan` payload. */
   function applyScan(state) {
+    const indeterminate = state.pct === null || state.pct === undefined;
     updateWavy(hud.progress, state.pct ?? 0);
-    if (state.pct === null || state.pct === undefined) {
+    if (indeterminate) {
+      // Discovery has no known total: keep the bar indeterminate and drop the
+      // misleading aria-valuenow (an indeterminate progressbar has no value).
+      // The idle HUD (no scan running) must not announce a scan either.
       hud.progress.classList.add("progress-wavy--indeterminate");
+      hud.progress.removeAttribute("aria-valuenow");
+      hud.progress.setAttribute(
+        "aria-valuetext",
+        state.active ? "Scanning — discovering files" : "No scan running",
+      );
     } else {
       hud.progress.classList.remove("progress-wavy--indeterminate");
+      hud.progress.setAttribute("aria-valuenow", String(Math.round(state.pct)));
+      hud.progress.setAttribute("aria-valuetext", `${Math.round(state.pct)}%`);
     }
     hud.label.textContent = state.active
       ? (state.message || `Scanning… ${(state.discovered ?? 0).toLocaleString()} discovered`)

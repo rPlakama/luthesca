@@ -19,11 +19,10 @@ import {
   closeDialog,
   openDialog,
   openMenu,
-  setProgress,
-  setProgressIndeterminate,
   setTheme,
   showSnackbar,
 } from "./components.js";
+import { createScanHud } from "./scan_hud.js";
 
 /* ------------------------------------------------------------------------- */
 
@@ -176,23 +175,14 @@ export function createShell(handlers = {}) {
     account: null,
     libraries: [],
     route: null,
-    scan: {
-      active: false,
-      pct: null,
-      discovered: 0,
-      updated: 0,
-      thumbnails: 0,
-      errors: 0,
-      elapsedMs: 0,
-      skipped: 0,
-      stage: null,
-      processed: 0,
-      total: 0,
-      message: "",
-      libraryId: null,
-    },
     theme: effectiveTheme(),
   };
+
+  const scanHud = createScanHud({
+    refs,
+    notify,
+    onNavigate: (target) => handlers.onNavigate?.(target),
+  });
 
   /* ----------------------------------------------------------------------- */
   /* Navigation                                                              */
@@ -309,171 +299,6 @@ export function createShell(handlers = {}) {
         );
       }
       if (!current.isConnected && refs.drawerFooter) refs.drawerFooter.append(current);
-    }
-  }
-
-  /* ----------------------------------------------------------------------- */
-  /* Scan HUD                                                                */
-  /* ----------------------------------------------------------------------- */
-  function numberOr(value, fallback = 0) {
-    const number = Number(value);
-    return Number.isFinite(number) ? number : fallback;
-  }
-
-  function stageLabel(stage) {
-    return ({
-      discover: "discovering",
-      stat: "stat gate",
-      classify: "classifying",
-      extract: "extracting covers",
-      commit: "committing",
-    })[stage] ?? String(stage ?? "scanning");
-  }
-
-  /** Human label for the scan HUD. */
-  function scanMessage(scan) {
-    if (scan.message) return scan.message;
-    if (!scan.active) return scan.discovered > 0 ? "Last scan finished" : "Idle — no scan running.";
-    const bits = [];
-    if (scan.stage) bits.push(stageLabel(scan.stage));
-    if (scan.discovered) bits.push(`${scan.discovered.toLocaleString()} discovered`);
-    if (scan.updated) bits.push(`${scan.updated.toLocaleString()} updated`);
-    return bits.length > 0 ? `Scanning — ${bits.join(" · ")}` : "Scanning…";
-  }
-
-  /** Paint the live scan HUD in the app bar, rail and drawer. */
-  function renderScan() {
-    const scan = state.scan;
-    const show = Boolean(scan.active);
-    const label = scanMessage(scan);
-    for (const host of [refs.scanHost, refs.scanDrawer, refs.scanRail]) {
-      if (host) host.hidden = !show;
-    }
-    if (refs.scanLabel) refs.scanLabel.textContent = label;
-    if (refs.scanDrawerLabel) refs.scanDrawerLabel.textContent = label;
-    const knownPct = scan.pct !== null && scan.pct !== undefined;
-    for (const bar of [refs.scanProgress, refs.scanDrawerProgress]) {
-      if (!bar) continue;
-      if (knownPct) {
-        setProgress(bar, scan.pct);
-        bar.setAttribute("aria-valuenow", String(Math.round(scan.pct)));
-      } else {
-        setProgressIndeterminate(bar, true);
-      }
-    }
-    if (refs.scanRailProgress) {
-      if (knownPct) {
-        refs.scanRailProgress.style.setProperty("--progress", String(Math.round(scan.pct)));
-        refs.scanRailProgress.setAttribute("aria-valuenow", String(Math.round(scan.pct)));
-      }
-    }
-  }
-
-  /**
-   * Feed one scanner event into the HUD. The server publishes one SSE family
-   * (`event: scan`) whose payload is an internally tagged ScanProgress
-   * (`scan_started`, `stage_progress`, `files_discovered`, `scan_completed`,
-   * `scan_cancelled`, `scan_failed`, plus warnings). The older
-   * `scan-start`/`scan-progress`/`scan-complete` names stay supported for the
-   * local fixture and other early servers.
-   */
-  function updateScan(subtype, payload) {
-    const kind = String(subtype ?? payload?.type ?? "scan");
-    const data = payload && typeof payload === "object" ? payload : {};
-    const scan = state.scan;
-    const completed = kind.includes("completed") || kind.includes("complete") || kind === "scan-done";
-    const failed = kind.includes("failed") || kind === "scan-error";
-    const cancelled = kind.includes("cancel");
-    const started = kind.includes("started") || kind === "scan-start" || kind === "scan_start";
-    if (started) {
-      state.scan = {
-        active: true,
-        pct: null,
-        discovered: 0,
-        updated: 0,
-        thumbnails: 0,
-        errors: 0,
-        elapsedMs: 0,
-        skipped: 0,
-        stage: null,
-        libraryId: data.library_id ?? data.libraryId ?? null,
-        message: data.roots ? `Scanning ${data.roots} librar${data.roots === 1 ? "y" : "ies"}…` : "Scan started…",
-      };
-      renderScan();
-      emitScan();
-      return;
-    }
-    if (completed) {
-      state.scan = {
-        ...scan,
-        active: false,
-        pct: 100,
-        discovered: numberOr(data.discovered, scan.discovered),
-        updated: numberOr(data.changed, scan.updated),
-        errors: scan.errors + numberOr(data.warnings, 0),
-        elapsedMs: numberOr(data.duration_ms, scan.elapsedMs),
-        message: "",
-      };
-      renderScan();
-      emitScan();
-      const count = state.scan.discovered > 0 ? ` — ${state.scan.discovered.toLocaleString()} works discovered` : "";
-      notify(`Library scan complete${count}`, {
-        actionLabel: "Open admin",
-        onAction: () => handlers.onNavigate?.("/admin"),
-      });
-      return;
-    }
-    if (failed || cancelled) {
-      state.scan = {
-        ...scan,
-        active: false,
-        message: failed ? String(data.message ?? "Scan failed") : "Scan cancelled",
-      };
-      renderScan();
-      emitScan();
-      notify(failed ? `Library scan failed: ${data.message ?? "unknown error"}` : "Library scan cancelled", { error: failed });
-      return;
-    }
-    // Progress-ish payloads (stage_progress / files_discovered / warnings …).
-    const next = { ...scan, active: true };
-    if (kind === "stage_progress") {
-      const processed = numberOr(data.processed, 0);
-      const total = numberOr(data.total, 0);
-      next.stage = data.stage ?? next.stage;
-      next.processed = processed;
-      next.total = total;
-      if (total > 0) next.pct = Math.max(0, Math.min(100, (processed / total) * 100));
-      next.message = "";
-    } else if (kind === "files_discovered") {
-      next.discovered = numberOr(data.count, next.discovered);
-      next.message = "";
-    } else if (kind === "stat_skipped") {
-      next.skipped = numberOr(data.count, next.skipped);
-    } else if (kind === "warning") {
-      next.errors = next.errors + 1;
-      next.message = String(data.message ?? data.code ?? "Scan warning");
-    } else if (kind === "root_empty_aborted") {
-      next.errors = next.errors + 1;
-      next.message = `Empty-root guard aborted ${data.root ?? "a root"} (${numberOr(data.existing_works, 0)} existing works kept)`;
-    }
-    if (next.message === "") {
-      const bits = [];
-      if (next.stage) bits.push(stageLabel(next.stage));
-      if (next.processed && next.total) bits.push(`${next.processed}/${next.total}`);
-      if (next.discovered) bits.push(`${next.discovered.toLocaleString()} discovered`);
-      next.message = bits.length > 0 ? `Scanning — ${bits.join(" · ")}` : "Scanning…";
-      next.message = next.message;
-    }
-    state.scan = next;
-    renderScan();
-    emitScan();
-  }
-
-  function emitScan() {
-    try {
-      window.dispatchEvent(new CustomEvent("luthesca:scan", { detail: { ...state.scan } }));
-    } catch {
-      /* ignore */
     }
   }
 
@@ -616,6 +441,9 @@ export function createShell(handlers = {}) {
   function setAccount(account, libraries = []) {
     state.account = account ?? null;
     state.libraries = Array.isArray(libraries) ? libraries : [];
+    // Signing out ends the SSE stream; do not leave a ticking "Scanning…" HUD
+    // behind on the sign-in screen.
+    if (!state.account) scanHud.reset();
     renderAccount();
   }
 
@@ -709,7 +537,7 @@ export function createShell(handlers = {}) {
     renderNavigation();
     renderAccount();
     renderThemeState();
-    renderScan();
+    scanHud.render();
     return api;
   }
 
@@ -720,9 +548,9 @@ export function createShell(handlers = {}) {
     setAccount,
     setRoute,
     focusMain,
-    updateScan,
-    renderScan,
-    scanState: () => ({ ...state.scan }),
+    updateScan: scanHud.updateScan,
+    renderScan: scanHud.render,
+    scanState: scanHud.scanState,
     notify,
     reportError,
     applyTheme,
