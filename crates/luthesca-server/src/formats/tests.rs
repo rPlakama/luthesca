@@ -232,3 +232,50 @@ fn render_pipeline_ids_round_trip() {
     assert_eq!(RenderPipeline::Text.to_string(), "text");
     assert_eq!(pipeline_for_format_id("txt"), Some(RenderPipeline::Text));
 }
+
+#[test]
+fn filename_title_cleaning_matches_documented_algorithm() {
+    // §5.3 of docs/moontier/expected-metadata.md: drop [...] and (...) groups,
+    // decode `_` as a space, collapse whitespace and trim separators.
+    let cases = [
+        (
+            "Blood on the Tracks v01 (2020) (Digital) (LuCaZ)",
+            "Blood on the Tracks v01",
+        ),
+        (
+            "The Boxer 001 (2020) (Digital) (YameteOnii-sama)",
+            "The Boxer 001",
+        ),
+        ("Vol. 81 [Caps. 001 - 005]", "Vol. 81"),
+        (
+            "Golden Kamuy - Satoru Noda - Vol. 1",
+            "Golden Kamuy - Satoru Noda - Vol. 1",
+        ),
+        (
+            "HighQualitySoftwareEnginnering",
+            "HighQualitySoftwareEnginnering",
+        ),
+        // Trailing space before the extension must be trimmed, not preserved.
+        ("Trigun Maximum - Volume 01 ", "Trigun Maximum - Volume 01"),
+        ("_Leading and trailing_", "Leading and trailing"),
+        ("Todo_[_]List", "Todo List"),
+        // Only tags: nothing survives, so the raw stem is kept.
+        ("[Only Tags] (2020)", "[Only Tags] (2020)"),
+        // Unbalanced brackets must not swallow the remainder.
+        (
+            "Sentenced to Be a Hero - Volume 07 [Yen Press][Kob_translated",
+            "Sentenced to Be a Hero - Volume 07 [Kob translated",
+        ),
+    ];
+    for (raw, expected) in cases {
+        assert_eq!(clean_filename_title(raw), expected, "raw stem: {raw:?}");
+    }
+    assert_eq!(
+        filename_title_fallback(Path::new("/books/Some Novel v01 (2020).epub")),
+        "Some Novel v01"
+    );
+    assert_eq!(
+        filename_title_fallback(Path::new("/books/ .epub")),
+        "Untitled"
+    );
+}

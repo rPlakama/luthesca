@@ -4,9 +4,8 @@
 use std::path::Path;
 
 use pulldown_cmark::{Options, Parser, html};
-use scraper::Html;
 
-use super::html::book_from_document;
+use super::html::{book_from_document, parse_html_document};
 use super::{FORMAT_MD, MAX_TEXT_BYTES, TextBook, decode_text, file_stem_title, read_file_capped};
 use super::{inspect_text, read_text_chapter};
 use crate::formats::{
@@ -17,7 +16,7 @@ use crate::formats::{
 fn book_from_markdown(source: &str, format_id: &'static str) -> FormatResult<TextBook> {
     let mut rendered = String::with_capacity(source.len() + source.len() / 4);
     html::push_html(&mut rendered, Parser::new_ext(source, Options::empty()));
-    let document = Html::parse_document(&rendered);
+    let document = parse_html_document(&rendered);
     book_from_document(&document, format_id, None)
 }
 

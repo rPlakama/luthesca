@@ -36,7 +36,7 @@ use pages::{inspect_fixed_layout, read_fixed_layout_page};
 use crate::formats::markup;
 use crate::formats::{
     AcceptCaps, FormatAdapter, FormatError, FormatResult, InspectedWork, PagePayload,
-    RenderPipeline, SanitizedChapter, WorkRecord,
+    RenderPipeline, SanitizedChapter, WorkRecord, filename_title_fallback,
 };
 
 /// `works.format` id for reflowable EPUB 2/3.
@@ -60,10 +60,7 @@ impl FormatAdapter for EpubAdapter {
 
     async fn inspect(&self, path: &Path) -> FormatResult<InspectedWork> {
         let owned = path.to_path_buf();
-        let fallback = path
-            .file_stem()
-            .map(|stem| stem.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "Untitled".to_string());
+        let fallback = filename_title_fallback(path);
         tokio::task::spawn_blocking(move || {
             let (mut zip, mut budget) = open_text_archive(&owned)?;
             let package = open_package(&mut zip, &mut budget)?;

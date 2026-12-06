@@ -30,7 +30,7 @@
 //!
 //! [`Databases::scan_write`]: crate::db::Databases
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -40,9 +40,11 @@ use futures_util::StreamExt;
 use serde::Serialize;
 
 use super::write;
+use crate::formats::InspectedWork;
+use crate::scanner::fallbacks;
 use crate::scanner::{
-    FdScanner, FileClassification, ScanOptions, ScanProgress, ScanStage, ScanWarningCode,
-    ScannedFile,
+    FdScanner, FileClassification, FileFingerprint, ScanOptions, ScanProgress, ScanStage,
+    ScanWarningCode, ScannedFile,
 };
 use crate::search;
 use crate::server::AppState;
@@ -226,12 +228,15 @@ async fn execute(
     };
     let stats = outcome.stats;
 
-    // Stage 3: bounded parallel extraction. Media type per root is carried in
-    // `owners`; every future writes its own work row on the scan writer.
+    // Stage 3a: bounded parallel inspection + cover pipeline. Media type per
+    // root is carried in `owners`; every future only *prepares* a work row, so
+    // the series identity of the whole batch can be resolved before the first
+    // row is written (a folder's §5.1 declared majority needs every work in the
+    // folder, and one folder must upsert exactly one series row).
     let workers = usize::try_from(state.config.scanner.parallel_workers.max(1)).unwrap_or(1);
     let total = u64::try_from(outcome.changed.len()).unwrap_or(u64::MAX);
     let processed = Arc::new(AtomicU64::new(0));
-    let results: Vec<FileOutcome> =
+    let prepared_outcomes: Vec<Result<PreparedFile, FileOutcome>> =
         futures_util::stream::iter(outcome.changed.into_iter().map(|file| {
             let state = state.clone();
             let services = Arc::clone(services);
@@ -240,12 +245,12 @@ async fn execute(
             let processed = Arc::clone(&processed);
             async move {
                 let Some(owner) = owners.get(&file.root).cloned() else {
-                    return FileOutcome {
+                    return Err(FileOutcome {
                         error: Some("discovered file is under an unknown library root".to_owned()),
                         ..FileOutcome::default()
-                    };
+                    });
                 };
-                let outcome = extract_file(&state, &services, &file, &owner, &existing_ids).await;
+                let prepared = prepare_file(&state, &services, &file, &owner, &existing_ids).await;
                 let done = processed.fetch_add(1, Ordering::Relaxed) + 1;
                 if done.is_multiple_of(16) || done == total {
                     services.events.publish_scan(ScanProgress::StageProgress {
@@ -254,12 +259,38 @@ async fn execute(
                         total,
                     });
                 }
-                outcome
+                prepared
             }
         }))
         .buffer_unordered(workers)
         .collect()
         .await;
+
+    let mut prepared = Vec::with_capacity(prepared_outcomes.len());
+    let mut results: Vec<FileOutcome> = Vec::with_capacity(prepared_outcomes.len());
+    for prepared_outcome in prepared_outcomes {
+        match prepared_outcome {
+            Ok(work) => prepared.push(work),
+            Err(file_outcome) => results.push(file_outcome),
+        }
+    }
+
+    // Stage 3b: folder/filename fallbacks (§5.1/§5.2), then one series row per
+    // (library, title), then the parallel work-row write pass.
+    resolve_series(&mut prepared);
+    let series_warnings = assign_series_ids(state, &mut prepared).await;
+    for warning in series_warnings {
+        publish_warning(services, ScanWarningCode::UnreadableFile, &warning);
+    }
+    let write_results: Vec<FileOutcome> =
+        futures_util::stream::iter(prepared.into_iter().map(|work| {
+            let state = state.clone();
+            async move { commit_prepared(&state, work).await }
+        }))
+        .buffer_unordered(workers)
+        .collect()
+        .await;
+    results.extend(write_results);
 
     let mut updated = 0_u64;
     let mut errors = 0_u64;
@@ -422,14 +453,52 @@ async fn execute(
     Ok(report)
 }
 
-/// Stage 3 for one file: inspect, cover/palette and catalog write.
-async fn extract_file(
+/// One inspected file held between the parallel extraction pass and the
+/// series-resolution + write pass.
+#[derive(Debug)]
+struct PreparedFile {
+    /// Canonical filesystem path.
+    path: PathBuf,
+    /// Fresh stat fingerprint.
+    fingerprint: FileFingerprint,
+    /// Existing `works.id` for an unchanged path, fresh UUIDv7 otherwise.
+    work_id: String,
+    /// Owning `library_roots.id`.
+    library_id: String,
+    /// Library media family (`manga`/`novel`/`book`).
+    media_type: String,
+    /// Canonical library root the file was discovered under.
+    root: PathBuf,
+    /// Adapter metadata; the cover payload was already consumed.
+    inspected: InspectedWork,
+    /// Display title (container title, else the raw file stem).
+    title: String,
+    /// Sort key derived from the display title.
+    sort_title: String,
+    /// Cover id when the cover pipeline succeeded.
+    cover_id: Option<String>,
+    /// Non-fatal warnings gathered during preparation.
+    warnings: Vec<String>,
+    /// Resolved `series.id` (after [`assign_series_ids`]).
+    series_id: Option<String>,
+    /// Resolved series title (metadata, folder majority or cleaned folder).
+    series_title: Option<String>,
+    /// Resolved series order (metadata, else filename fallback).
+    series_order: Option<f64>,
+}
+
+/// Stage 3a for one file: inspect the container and run the cover pipeline.
+///
+/// The returned [`PreparedFile`] carries no writes yet; `Err` reports a file
+/// that cannot be catalogued (non-media skip or extraction failure) and is
+/// merged into the scan report by the caller.
+async fn prepare_file(
     state: &AppState,
     services: &Services,
     file: &ScannedFile,
     owner: &RootOwner,
     existing_ids: &HashMap<PathBuf, String>,
-) -> FileOutcome {
+) -> Result<PreparedFile, FileOutcome> {
     let (library_id, media_type) = owner;
     let Some(format_id) = file.classification.format_id() else {
         // `NonMedia` archives and loose raster images are not catalogued; the
@@ -437,21 +506,21 @@ async fn extract_file(
         if matches!(file.classification, FileClassification::RasterImage) {
             tracing::debug!(path = %file.path.display(), "loose raster image left ungrouped");
         }
-        return FileOutcome::default();
+        return Err(FileOutcome::default());
     };
     let Some(adapter) = services.formats.get_by_format_id(format_id) else {
-        return FileOutcome {
+        return Err(FileOutcome {
             error: Some(format!("no adapter registered for format {format_id}")),
             ..FileOutcome::default()
-        };
+        });
     };
-    let inspected = match adapter.inspect(&file.path).await {
+    let mut inspected = match adapter.inspect(&file.path).await {
         Ok(inspected) => inspected,
         Err(error) => {
-            return FileOutcome {
+            return Err(FileOutcome {
                 error: Some(write::short_format_error(&error)),
                 ..FileOutcome::default()
-            };
+            });
         }
     };
     // The adapter may refine the persisted format (content-detected
@@ -461,20 +530,18 @@ async fn extract_file(
         .get_by_format_id(inspected.format_id)
         .is_none()
     {
-        return FileOutcome {
+        return Err(FileOutcome {
             error: Some(format!(
                 "adapter reported unregistered format {}",
                 inspected.format_id
             )),
             ..FileOutcome::default()
-        };
+        });
     }
-    let fs_path = file.path.to_string_lossy().into_owned();
     let work_id = existing_ids
         .get(&file.path)
         .cloned()
         .unwrap_or_else(|| uuid::Uuid::now_v7().to_string());
-    let now = now_ms();
     let title = if inspected.title.trim().is_empty() {
         file.path
             .file_stem()
@@ -488,21 +555,8 @@ async fn extract_file(
         .clone()
         .unwrap_or_else(|| crate::server::services::sort_title(&title));
     let mut warnings = Vec::new();
-    let series_id = match inspected.series_title.as_deref().map(str::trim) {
-        Some(series_title) if !series_title.is_empty() => {
-            match write::ensure_series(&state.databases.scan_write, library_id, series_title, now)
-                .await
-            {
-                Ok(id) => Some(id),
-                Err(error) => {
-                    warnings.push(bounded(&format!("{error:#}")));
-                    None
-                }
-            }
-        }
-        Some(_) | None => None,
-    };
-    let cover_id = match (inspected.cover, services.covers.as_ref()) {
+    let cover = inspected.cover.take();
+    let cover_id = match (cover, services.covers.as_ref()) {
         (Some(cover), Some(store)) => {
             let options = write::cover_options(&state.config);
             match write::write_cover(&state.databases.media, store, &options, &work_id, cover).await
@@ -520,27 +574,154 @@ async fn extract_file(
         }
         (None, _) => None,
     };
-
-    let work = write::WorkWrite {
-        id: work_id,
+    Ok(PreparedFile {
+        path: file.path.clone(),
+        fingerprint: file.fingerprint,
+        work_id,
         library_id: library_id.clone(),
-        series_id,
-        series_order: inspected.series_order.map(f64::from),
         media_type: media_type.clone(),
-        format: inspected.format_id.to_owned(),
-        pipeline: inspected.pipeline,
+        inspected,
         title,
         sort_title,
-        author: inspected.author,
-        summary: inspected.summary,
-        language: inspected.language,
-        fs_path: fs_path.clone(),
-        fingerprint: file.fingerprint,
+        root: file.root.clone(),
         cover_id,
-        page_count: inspected.page_count,
-        chapter_count: inspected.chapter_count,
-        chapters: inspected.chapters,
-        tags: inspected.tags,
+        warnings,
+        series_id: None,
+        series_title: None,
+        series_order: None,
+    })
+}
+
+/// Resolves the folder-derived series title and filename-derived series order
+/// of every prepared work (§5.1/§5.2) before any row is written.
+fn resolve_series(prepared: &mut [PreparedFile]) {
+    let titles = {
+        let inputs: Vec<fallbacks::SeriesInput<'_>> = prepared
+            .iter()
+            .map(|work| fallbacks::SeriesInput {
+                library_id: &work.library_id,
+                path: &work.path,
+                library_root: &work.root,
+                media_type: &work.media_type,
+                declared: work.inspected.series_title.as_deref(),
+            })
+            .collect();
+        fallbacks::resolve_series_titles(&inputs)
+    };
+    for (work, series_title) in prepared.iter_mut().zip(titles) {
+        let filename = work
+            .path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        work.series_order = fallbacks::resolve_series_order(
+            &work.media_type,
+            work.inspected.series_order,
+            series_title.is_some(),
+            &filename,
+        );
+        work.series_title = series_title;
+    }
+}
+
+/// First non-null series-level values observed for one series row.
+#[derive(Debug, Default)]
+struct SeriesBackfill {
+    /// First declared author.
+    author: Option<String>,
+    /// First declared summary.
+    summary: Option<String>,
+    /// First work cover id.
+    cover_id: Option<String>,
+}
+
+impl SeriesBackfill {
+    /// Keeps the first non-null value of each series-level column.
+    fn fill(&mut self, work: &PreparedFile) {
+        if self.author.is_none() {
+            self.author.clone_from(&work.inspected.author);
+        }
+        if self.summary.is_none() {
+            self.summary.clone_from(&work.inspected.summary);
+        }
+        if self.cover_id.is_none() {
+            self.cover_id.clone_from(&work.cover_id);
+        }
+    }
+}
+
+/// Finds or creates every series row of one scan batch and assigns ids.
+///
+/// Rows are written serially (one scan writer) before the parallel work pass so
+/// all works of a folder resolve to the same `series.id` without the historical
+/// find-or-create race. Backfill values are chosen in `fs_path` order, so "first
+/// non-null wins" is deterministic across scans.
+async fn assign_series_ids(state: &AppState, prepared: &mut [PreparedFile]) -> Vec<String> {
+    let mut order: Vec<usize> = (0..prepared.len()).collect();
+    order.sort_by(|&left, &right| prepared[left].path.cmp(&prepared[right].path));
+    let mut backfills: BTreeMap<(String, String), SeriesBackfill> = BTreeMap::new();
+    for index in order {
+        let Some(series_title) = prepared[index].series_title.clone() else {
+            continue;
+        };
+        backfills
+            .entry((prepared[index].library_id.clone(), series_title))
+            .or_default()
+            .fill(&prepared[index]);
+    }
+    let mut ids: HashMap<(String, String), String> = HashMap::new();
+    let mut warnings = Vec::new();
+    for ((library_id, series_title), backfill) in backfills {
+        let series = write::ensure_series(
+            &state.databases.scan_write,
+            &library_id,
+            &series_title,
+            now_ms(),
+            backfill.author.as_deref(),
+            backfill.summary.as_deref(),
+            backfill.cover_id.as_deref(),
+        )
+        .await;
+        match series {
+            Ok(id) => {
+                ids.insert((library_id, series_title), id);
+            }
+            Err(error) => warnings.push(bounded(&format!("{error:#}"))),
+        }
+    }
+    for work in prepared.iter_mut() {
+        let Some(series_title) = work.series_title.clone() else {
+            continue;
+        };
+        work.series_id = ids.get(&(work.library_id.clone(), series_title)).cloned();
+    }
+    warnings
+}
+
+/// Stage 3c for one file: persists the prepared work row.
+async fn commit_prepared(state: &AppState, prepared: PreparedFile) -> FileOutcome {
+    let fs_path = prepared.path.to_string_lossy().into_owned();
+    let now = crate::server::services::now_ms();
+    let work = write::WorkWrite {
+        id: prepared.work_id,
+        library_id: prepared.library_id,
+        series_id: prepared.series_id,
+        series_order: prepared.series_order,
+        media_type: prepared.media_type,
+        format: prepared.inspected.format_id.to_owned(),
+        pipeline: prepared.inspected.pipeline,
+        title: prepared.title,
+        sort_title: prepared.sort_title,
+        author: prepared.inspected.author,
+        summary: prepared.inspected.summary,
+        language: prepared.inspected.language,
+        fs_path: fs_path.clone(),
+        fingerprint: prepared.fingerprint,
+        cover_id: prepared.cover_id,
+        page_count: prepared.inspected.page_count,
+        chapter_count: prepared.inspected.chapter_count,
+        chapters: prepared.inspected.chapters,
+        tags: prepared.inspected.tags,
         added_at: now,
         updated_at: now,
     };
@@ -549,13 +730,13 @@ async fn extract_file(
             updated: true,
             catalogued_path: Some(fs_path),
             error: None,
-            warnings,
+            warnings: prepared.warnings,
         },
         Err(error) => FileOutcome {
             updated: false,
             catalogued_path: None,
             error: Some(bounded(&format!("{error:#}"))),
-            warnings,
+            warnings: prepared.warnings,
         },
     }
 }
@@ -574,13 +755,4 @@ fn bounded(message: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn bounded_messages_stay_small() {
-        let long = "x".repeat(1000);
-        assert_eq!(bounded(&long).chars().count(), 240);
-        assert_eq!(bounded("ok"), "ok");
-    }
-}
+mod tests;

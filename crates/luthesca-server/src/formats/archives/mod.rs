@@ -24,7 +24,7 @@ use super::images::{
 };
 use super::{
     AcceptCaps, CoverImage, FormatAdapter, FormatError, FormatResult, InspectedWork, PagePayload,
-    Registry, RenderPipeline, WorkRecord, natural_cmp,
+    Registry, RenderPipeline, WorkRecord, filename_title_fallback, natural_cmp,
 };
 use unpack::ensure_unpacked;
 
@@ -294,15 +294,37 @@ impl FormatAdapter for ArchiveAdapter {
 
 fn inspect_archive(path: &Path) -> FormatResult<InspectedWork> {
     let probe = probe(path)?;
-    let title = probe
-        .comic_info
-        .as_ref()
+    // Solid RAR backends can only be read sequentially and the listing pass
+    // cannot see inside the entries, so ComicInfo metadata + the first-page
+    // cover are extracted here in one bounded, best-effort streaming pass.
+    // A failure only costs the cover/metadata, never the work itself.
+    let mut rar_extras = probes::RarExtras::default();
+    if probe.kind == ArchiveKind::Rar {
+        let cover_target = probe
+            .pages
+            .iter()
+            .min_by_key(|page| page.raw_index)
+            .map(|page| page.name.as_str());
+        let info_target = probe
+            .entry_names
+            .iter()
+            .find(|name| is_comic_info_name(name))
+            .map(String::as_str);
+        match probes::extract_rar_extras(path, cover_target, info_target) {
+            Ok(extras) => rar_extras = extras,
+            Err(error) => {
+                tracing::debug!(path = %path.display(), %error, "cbr extras pass skipped");
+            }
+        }
+    }
+    let comic_info = probe.comic_info.as_ref().or(rar_extras.comic_info.as_ref());
+    let title = comic_info
         .and_then(|info| info.title.clone())
         .filter(|title| !title.is_empty())
-        .unwrap_or_else(|| file_stem_lossy(path));
+        .unwrap_or_else(|| filename_title_fallback(path));
     let mut work = InspectedWork::new(probe.kind.format_id(), RenderPipeline::Pages, title);
     work.page_count = probe.page_count();
-    if let Some(info) = &probe.comic_info {
+    if let Some(info) = comic_info {
         work.author = info.writer.clone().filter(|author| !author.is_empty());
         work.series_title = info.series.clone().filter(|series| !series.is_empty());
         work.series_order = info
@@ -311,11 +333,13 @@ fn inspect_archive(path: &Path) -> FormatResult<InspectedWork> {
             .or(info.volume.as_deref())
             .and_then(|number| number.trim().parse::<f32>().ok());
         work.summary = info.summary.clone().filter(|summary| !summary.is_empty());
+        work.tags = info.tag_list();
+        work.language = info.language_tag();
     }
-    // Covers are surfaced for random-access backends (zip/tar) only; solid
-    // backends avoid decompressing at scan time and the cover pipeline can use
-    // the first served page instead.
-    if matches!(probe.kind, ArchiveKind::Zip | ArchiveKind::Tar)
+    if let Some(cover) = rar_extras.cover {
+        let mime = sniff_image_mime(&cover, "");
+        work.cover = Some(CoverImage::new(cover, mime));
+    } else if matches!(probe.kind, ArchiveKind::Zip | ArchiveKind::Tar)
         && let Some(first) = probe.pages.first()
         && let Ok(cover) = read_direct_page(path, probe.kind, first)
     {
@@ -492,13 +516,6 @@ fn is_comic_info_name(name: &str) -> bool {
 
 fn page_file_name(ordinal: u32) -> String {
     format!("{ordinal:06}.bin")
-}
-
-fn file_stem_lossy(path: &Path) -> String {
-    path.file_stem()
-        .map(|stem| stem.to_string_lossy().into_owned())
-        .filter(|stem| !stem.is_empty())
-        .unwrap_or_else(|| "Untitled".to_owned())
 }
 
 fn map_unrar_error(error: unrar::error::UnrarError) -> FormatError {

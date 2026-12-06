@@ -7,6 +7,10 @@ use ::zip::write::SimpleFileOptions;
 
 use super::*;
 use crate::formats::{AcceptCaps, FormatAdapter, FormatError, RenderPipeline, WorkRecord};
+
+#[cfg(test)]
+#[path = "tolerant_tests.rs"]
+mod tolerant_tests;
 const CONTAINER: &str = r##"<?xml version="1.0"?>
 <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
   <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>

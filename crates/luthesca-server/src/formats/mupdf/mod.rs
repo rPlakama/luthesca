@@ -24,7 +24,7 @@ use super::images::{Tile, TileCache, encode_dynamic};
 use super::types::MIME_PNG;
 use super::{
     AcceptCaps, CoverImage, FormatAdapter, FormatError, FormatResult, InspectedWork, PagePayload,
-    Registry, RenderPipeline, TocEntry, WorkRecord,
+    Registry, RenderPipeline, TocEntry, WorkRecord, filename_title_fallback,
 };
 
 /// Long-edge render target in pixels (client DPR/zoom is honoured up to this).
@@ -314,7 +314,7 @@ impl Worker {
     }
 
     fn inspect(&mut self, path: &Path) -> FormatResult<InspectedWork> {
-        let fallback_title = file_stem(path);
+        let fallback_title = filename_title_fallback(path);
         let (page_count, title, author, toc, cover) = {
             let document = self.document(path)?;
             let page_count = u32::try_from(document.page_count().map_err(map_mupdf)?).unwrap_or(0);
@@ -493,13 +493,6 @@ fn document_key(path: &Path) -> FormatResult<String> {
     hash ^= metadata.len().rotate_left(17);
     hash = hash.rotate_left(23) ^ (modified as u64);
     Ok(format!("{hash:016x}"))
-}
-
-fn file_stem(path: &Path) -> String {
-    path.file_stem()
-        .map(|stem| stem.to_string_lossy().into_owned())
-        .filter(|stem| !stem.is_empty())
-        .unwrap_or_else(|| "Untitled".to_owned())
 }
 
 /// Render one page to encoded bytes, its MIME and pixel dimensions.

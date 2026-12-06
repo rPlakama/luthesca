@@ -72,6 +72,7 @@ pub use traits::{FormatAdapter, FormatError, FormatResult};
 pub use types::{
     ChapterInfo, CoverImage, FORMAT_MATRIX, FormatSpec, InspectedWork, MIME_AVIF, MIME_GIF,
     MIME_JPEG, MIME_JXL, MIME_PNG, MIME_WEBP, RASTER_IMAGE_EXTENSIONS, RenderPipeline,
-    SCAN_EXTENSIONS, TocEntry, WorkRecord, format_id_for_extension, format_spec,
-    is_raster_image_extension, natural_cmp, pipeline_for_format_id,
+    SCAN_EXTENSIONS, TocEntry, WorkRecord, clean_filename_title, filename_title_fallback,
+    format_id_for_extension, format_spec, is_raster_image_extension, natural_cmp,
+    pipeline_for_format_id,
 };

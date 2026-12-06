@@ -1,7 +1,16 @@
 //! Reflowable EPUB 2/3 book extraction: chapters, TOC mapping and cover.
 //!
-//! One chapter per spine item; TOC labels come from the nav/NCX documents and
-//! every chapter body is sanitized by [`crate::formats::markup`] (threat T1).
+//! One chapter per readable spine item; TOC labels come from the nav/NCX
+//! documents and every chapter body is sanitized by [`crate::formats::markup`]
+//! (threat T1).
+//!
+//! Tolerance contract: spine items that carry no readable text (image-only
+//! front matter, blank wrapper pages) or that cannot be sanitized are skipped
+//! instead of failing the whole book, while real resource-limit errors (T2
+//! read caps, compression bombs) still propagate. The persisted
+//! `chapter_count` is the raw number of HTML spine items (the oracle's
+//! `spine_html` semantics) so reader navigation remains comparable with
+//! container ground truth; `chapters` rows only cover the readable ones.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -16,22 +25,51 @@ use crate::formats::markup::{
 };
 use crate::formats::{CoverImage, FormatResult, TocEntry};
 
-/// Reads and sanitizes the embedded cover, when the package declares one.
+/// Reads and sanitizes the embedded cover, when the container has one.
+///
+/// Precedence: declared cover (`cover-image` property / `<meta name="cover">` /
+/// guide reference / `*cover*` image), then — only when nothing is declared —
+/// the first raster manifest item, so an illustrated book without a cover
+/// declaration still gets one (§G10 of the metadata analysis).
 pub(super) fn extract_cover(
     zip: &mut Archive,
     package: &Package,
     budget: &mut ReadBudget,
 ) -> FormatResult<Option<CoverImage>> {
-    let Some((href, declared_mime)) = package.cover_href() else {
-        return Ok(None);
-    };
-    let Some(bytes) = budget.try_read_entry(zip, &href, MAX_IMAGE_BYTES)? else {
+    if let Some((href, declared_mime)) = package.cover_href() {
+        return read_cover_entry(zip, budget, &href, declared_mime.as_deref());
+    }
+    // Fallback: no declared cover. Use the first raster manifest entry (one
+    // bounded attempt only: the fallback must not eat the chapter read budget).
+    let first_image = package
+        .manifest
+        .iter()
+        .find(|item| item.is_image() && !item.href.is_empty());
+    if let Some(item) = first_image
+        && let Ok(href) = package.resolved(&item.href)
+        && let Ok(Some(cover)) =
+            read_cover_entry(zip, budget, &href, Some(item.media_type.as_str()))
+    {
+        return Ok(Some(cover));
+    }
+    Ok(None)
+}
+
+fn read_cover_entry(
+    zip: &mut Archive,
+    budget: &mut ReadBudget,
+    href: &str,
+    declared_mime: Option<&str>,
+) -> FormatResult<Option<CoverImage>> {
+    let Some(bytes) = budget.try_read_entry(zip, href, MAX_IMAGE_BYTES)? else {
         return Ok(None);
     };
     let sniffed = sniff_image_media_type(&bytes);
-    let mime = sniffed
-        .map(str::to_string)
-        .or_else(|| declared_mime.filter(|mime| mime.starts_with("image/")));
+    let mime = sniffed.map(str::to_string).or_else(|| {
+        declared_mime
+            .filter(|mime| mime.starts_with("image/"))
+            .map(str::to_string)
+    });
     Ok(mime.map(|mime| CoverImage::new(bytes, mime)))
 }
 
@@ -91,16 +129,32 @@ pub(crate) fn parse_epub_book(path: &Path) -> FormatResult<TextBook> {
     let titles = titles_by_path(&toc);
     let mut chapters: Vec<TextChapter> = Vec::new();
     let mut path_to_chapter: HashMap<String, u32> = HashMap::new();
+    let mut spine_html_items: u32 = 0;
     for entry in spine_entries(&package) {
         if !media_type_is_html(&entry.media_type, &entry.href) {
             continue;
         }
+        spine_html_items = spine_html_items.saturating_add(1);
+        // A missing/renamed spine entry is skipped, not fatal: real books carry
+        // dangling manifest/spine references. Real read-limit errors (T2 caps)
+        // still propagate through `?`.
         let Some(bytes) = budget.try_read_entry(&mut zip, &entry.href, MAX_TEXT_BYTES)? else {
             continue;
         };
         let source = decode_text(&bytes);
         let title = titles.get(&entry.href).cloned();
-        let chapter = markup::chapter_from_html_source(&source, title, Some(entry.href.clone()))?;
+        let Ok(chapter) =
+            markup::chapter_from_html_source(&source, title, Some(entry.href.clone()))
+        else {
+            // Unsupported/unparsable item: keep the readable chapters.
+            tracing::debug!(href = %entry.href, "epub: skipping unparsable spine item");
+            continue;
+        };
+        if chapter.word_count == 0 {
+            // Image-only/blank spine page: counted in `chapter_count`, never
+            // persisted as a reader row (§A17 + empty-chapter fix).
+            continue;
+        }
         let Ok(chapter_idx) = u32::try_from(chapters.len() + 1) else {
             break;
         };
@@ -108,6 +162,9 @@ pub(crate) fn parse_epub_book(path: &Path) -> FormatResult<TextBook> {
         chapters.push(chapter);
     }
     book.chapters = chapters;
+    // Raw HTML-spine count (image-only pages included), matching the oracle's
+    // `spine_html` semantics; readable rows stay in `book.chapters`.
+    book.declared_chapter_count = Some(spine_html_items);
     book.toc = toc
         .iter()
         .filter_map(|(title, path)| {

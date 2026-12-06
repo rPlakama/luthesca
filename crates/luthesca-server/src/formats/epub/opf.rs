@@ -313,9 +313,17 @@ fn finalize_capture(package: &mut Package, capture: Capture, text: &str) {
         }
         Capture::Description => {
             if package.description.is_none() {
+                // `clean_meta` trims to 512 chars (display-name cap); summaries
+                // keep the documented 2,000-char adapter cap instead.
                 let plain = normalize_text(&markup::plain_text(&text));
-                let capped: String = plain.chars().take(2000).collect();
-                package.description = clean_meta(&capped);
+                let capped = if plain.chars().count() > 2000 {
+                    plain.chars().take(2000).collect()
+                } else {
+                    plain
+                };
+                if !capped.is_empty() {
+                    package.description = Some(capped);
+                }
             }
         }
         Capture::Subject => {
@@ -357,16 +365,23 @@ fn parse_package(source: &str, opf_path: &str) -> FormatResult<Package> {
             Event::Start(start) => {
                 let local = start.local_name().into_inner().to_ascii_lowercase();
                 handle_package_start(&mut package, &start, &local);
-                capture = if local == "meta" {
-                    Some(Capture::MetaText {
-                        name: xml_attribute(&start, "name"),
-                        property: xml_attribute(&start, "property"),
-                        content: xml_attribute(&start, "content"),
-                    })
+                if capture.is_none() {
+                    capture = if local == "meta" {
+                        Some(Capture::MetaText {
+                            name: xml_attribute(&start, "name"),
+                            property: xml_attribute(&start, "property"),
+                            content: xml_attribute(&start, "content"),
+                        })
+                    } else {
+                        start_capture(&local)
+                    };
+                    text.clear();
                 } else {
-                    start_capture(&local)
-                };
-                text.clear();
+                    // Nested markup inside the captured Dublin Core element
+                    // (e.g. `<dc:description><p>…</p></dc:description>`): keep
+                    // the capture and preserve a word boundary.
+                    text.push(' ');
+                }
             }
             Event::Empty(empty) => {
                 let local = empty.local_name().into_inner().to_ascii_lowercase();
@@ -401,8 +416,11 @@ fn parse_package(source: &str, opf_path: &str) -> FormatResult<Package> {
                     && let Some(done) = capture.take()
                 {
                     finalize_capture(&mut package, done, &text);
+                    text.clear();
+                } else if capture.is_some() {
+                    // Closing a nested element inside the captured text.
+                    text.push(' ');
                 }
-                text.clear();
             }
             _ => {}
         }

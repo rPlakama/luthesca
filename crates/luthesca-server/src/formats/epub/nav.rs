@@ -6,11 +6,11 @@
 use quick_xml::XmlVersion;
 use quick_xml::events::Event;
 use quick_xml::reader::Reader as XmlReader;
-use scraper::{Html, Selector};
+use scraper::Selector;
 
 use super::opf::{Package, resolve_xml_reference, xml_attribute};
 use super::zip::{Archive, MAX_XML_BYTES, ReadBudget, parent_dir, resolve_path};
-use crate::formats::markup::{clean_meta, decode_text};
+use crate::formats::markup::{clean_meta, decode_text, parse_html_document};
 
 /// One raw TOC entry: display title + resolved archive path.
 pub(super) type RawToc = (String, String);
@@ -46,7 +46,7 @@ pub(super) fn toc_entries(
 }
 
 fn nav_toc_entries(source: &str, nav_path: &str) -> Vec<RawToc> {
-    let document = Html::parse_document(source);
+    let document = parse_html_document(source);
     let Ok(nav_selector) = Selector::parse("nav") else {
         return Vec::new();
     };

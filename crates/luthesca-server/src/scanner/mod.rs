@@ -31,6 +31,7 @@
 //! blocking task (`tokio::task::spawn_blocking`) or an idle-priority worker.
 
 pub mod covers;
+pub mod fallbacks;
 pub mod fd;
 
 pub use fd::{

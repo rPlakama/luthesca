@@ -271,17 +271,28 @@ pub(crate) async fn write_work(pool: &SqlitePool, work: &WorkWrite) -> Result<()
     Ok(())
 }
 
-/// Finds or creates the series row for `(library_id, title)`.
+/// Finds or creates the series row for `(library_id, title)` and backfills its
+/// series-level columns from the work's metadata.
+///
+/// The scan resolves every series title of a batch before writing works, so the
+/// normal flow calls this once per distinct `(library_id, title)` (serial, on
+/// the single scan writer). The find-or-create still tolerates a pre-existing
+/// row: `author`/`summary`/`cover_id` are only ever filled where the column is
+/// still `NULL`, so an explicitly stored value is never overwritten ("first
+/// non-null wins", expected-metadata §8.4/G8).
 ///
 /// Deferred follow-up (review A6): `series` has no `UNIQUE (library_id, title)`
-/// constraint yet, so this find-or-create has no database-level guarantee and
-/// concurrent scans could duplicate a series row. Fixing it needs a new
-/// migration; the committed `migrations_library/0001_init.sql` is immutable.
+/// constraint yet, so `ensure_series` has no database-level duplicate guard
+/// across concurrent scans. Fixing it needs a new migration; the committed
+/// `migrations_library/0001_init.sql` is immutable.
 pub(crate) async fn ensure_series(
     pool: &SqlitePool,
     library_id: &str,
     title: &str,
     updated_at: i64,
+    author: Option<&str>,
+    summary: Option<&str>,
+    cover_id: Option<&str>,
 ) -> Result<String> {
     if let Some(id) = sqlx::query_scalar::<_, String>(
         "SELECT id FROM series WHERE library_id = ?1 AND title = ?2 LIMIT 1",
@@ -292,17 +303,35 @@ pub(crate) async fn ensure_series(
     .await
     .context("failed to look up a scanned series")?
     {
+        // COALESCE keeps every explicit (non-NULL) series value: the scan only
+        // fills holes, it never replaces curated series metadata.
+        sqlx::query(
+            "UPDATE series SET author = COALESCE(author, ?1), \
+             summary = COALESCE(summary, ?2), cover_id = COALESCE(cover_id, ?3), \
+             updated_at = ?4 WHERE id = ?5",
+        )
+        .bind(author)
+        .bind(summary)
+        .bind(cover_id)
+        .bind(updated_at)
+        .bind(&id)
+        .execute(pool)
+        .await
+        .context("failed to enrich a scanned series")?;
         return Ok(id);
     }
     let id = uuid::Uuid::now_v7().to_string();
     sqlx::query(
-        "INSERT INTO series (id, library_id, title, sort_title, author, summary, updated_at) \
-         VALUES (?1, ?2, ?3, ?4, NULL, NULL, ?5)",
+        "INSERT INTO series (id, library_id, title, sort_title, author, summary, cover_id, \
+         updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
     )
     .bind(&id)
     .bind(library_id)
     .bind(title)
     .bind(crate::server::services::sort_title(title))
+    .bind(author)
+    .bind(summary)
+    .bind(cover_id)
     .bind(updated_at)
     .execute(pool)
     .await
@@ -544,4 +573,133 @@ pub(crate) async fn shrink_scan_memory(pool: &SqlitePool) {
 pub(crate) fn short_format_error(error: &FormatError) -> String {
     let message = error.to_string();
     message.chars().take(240).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// In-memory `series` table matching `migrations_library/0001_init.sql`.
+    async fn series_pool() -> SqlitePool {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("in-memory sqlite");
+        sqlx::query(
+            "CREATE TABLE series (id TEXT PRIMARY KEY, library_id TEXT NOT NULL, \
+             title TEXT NOT NULL, sort_title TEXT NOT NULL, author TEXT, summary TEXT, \
+             cover_id TEXT, updated_at INTEGER NOT NULL)",
+        )
+        .execute(&pool)
+        .await
+        .expect("create series table");
+        pool
+    }
+
+    #[tokio::test]
+    async fn ensure_series_creates_then_backfills_only_null_columns() {
+        let pool = series_pool().await;
+        let id = ensure_series(
+            &pool,
+            "lib",
+            "The Boxer",
+            1,
+            Some("Ada Lovelace"),
+            Some("A summary"),
+            Some("cover-hash"),
+        )
+        .await
+        .expect("create series");
+        let row =
+            sqlx::query("SELECT author, summary, cover_id, sort_title FROM series WHERE id = ?1")
+                .bind(&id)
+                .fetch_one(&pool)
+                .await
+                .expect("load created series");
+        assert_eq!(
+            row.get::<Option<String>, _>("author").as_deref(),
+            Some("Ada Lovelace")
+        );
+        assert_eq!(
+            row.get::<Option<String>, _>("summary").as_deref(),
+            Some("A summary")
+        );
+        assert_eq!(
+            row.get::<Option<String>, _>("cover_id").as_deref(),
+            Some("cover-hash")
+        );
+        assert_eq!(row.get::<String, _>("sort_title"), "boxer");
+
+        // A later scan finds the row and must never overwrite explicit values.
+        let same = ensure_series(
+            &pool,
+            "lib",
+            "The Boxer",
+            2,
+            Some("Other Writer"),
+            None,
+            None,
+        )
+        .await
+        .expect("reuse series");
+        assert_eq!(id, same);
+        let row = sqlx::query("SELECT author, summary, cover_id FROM series WHERE id = ?1")
+            .bind(&id)
+            .fetch_one(&pool)
+            .await
+            .expect("reload series");
+        assert_eq!(
+            row.get::<Option<String>, _>("author").as_deref(),
+            Some("Ada Lovelace")
+        );
+        assert_eq!(
+            row.get::<Option<String>, _>("summary").as_deref(),
+            Some("A summary")
+        );
+        assert_eq!(
+            row.get::<Option<String>, _>("cover_id").as_deref(),
+            Some("cover-hash")
+        );
+    }
+
+    #[tokio::test]
+    async fn ensure_series_fills_columns_that_are_still_null() {
+        let pool = series_pool().await;
+        let id = ensure_series(&pool, "lib", "Vagabond", 1, None, None, None)
+            .await
+            .expect("create bare series");
+        let row = sqlx::query("SELECT author FROM series WHERE id = ?1")
+            .bind(&id)
+            .fetch_one(&pool)
+            .await
+            .expect("load series");
+        assert_eq!(row.get::<Option<String>, _>("author"), None);
+
+        // The next scan backfills the NULL columns from its work metadata.
+        ensure_series(
+            &pool,
+            "lib",
+            "Vagabond",
+            2,
+            Some("Takehiko Inoue"),
+            Some("Miyamoto Musashi"),
+            None,
+        )
+        .await
+        .expect("enrich series");
+        let row = sqlx::query("SELECT author, summary FROM series WHERE id = ?1")
+            .bind(&id)
+            .fetch_one(&pool)
+            .await
+            .expect("reload series");
+        assert_eq!(
+            row.get::<Option<String>, _>("author").as_deref(),
+            Some("Takehiko Inoue")
+        );
+        assert_eq!(
+            row.get::<Option<String>, _>("summary").as_deref(),
+            Some("Miyamoto Musashi")
+        );
+    }
 }

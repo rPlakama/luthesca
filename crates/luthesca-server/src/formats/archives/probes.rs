@@ -3,13 +3,107 @@
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use super::{
-    ArchiveKind, ArchiveProbe, MAX_MAGIC_PROBE_BYTES, MAX_META_ENTRY_BYTES, check_entry_limits,
-    is_comic_info_name, map_unrar_error, parse_comic_info, validate_entry_name,
+    ArchiveKind, ArchiveProbe, ComicInfo, MAX_MAGIC_PROBE_BYTES, MAX_META_ENTRY_BYTES,
+    MAX_PAGE_ENTRY_BYTES, check_entry_limits, is_comic_info_name, map_unrar_error,
+    parse_comic_info, validate_entry_name,
 };
 use crate::formats::images::read_stream_capped;
 use crate::formats::{FormatError, FormatResult};
+
+/// Maximum archive entries examined by one scan-time RAR extras pass.
+///
+/// Solid RARs decompress sequentially, so the pass stops as soon as the
+/// ComicInfo/cover targets have been read; this is the hard entry-count guard
+/// for pathological archives whose targets are missing.
+pub(crate) const RAR_EXTRAS_MAX_ENTRIES: usize = 4096;
+/// Wall-clock guard for one scan-time RAR extras pass.
+///
+/// The reference collection's 85 CBRs finish their cover pass in a few
+/// milliseconds each; a pathological/solid archive that would exceed this
+/// budget is simply left without a scan-time cover (the page pipeline can
+/// still serve pages later).
+pub(crate) const RAR_EXTRAS_TIME_BUDGET: Duration = Duration::from_secs(5);
+
+/// Bytes extracted from a RAR archive in the optional scan-time extras pass.
+#[derive(Debug, Default)]
+pub(crate) struct RarExtras {
+    /// Parsed root `ComicInfo.xml`, when present.
+    pub(crate) comic_info: Option<ComicInfo>,
+    /// First raster page payload (scan-time cover candidate).
+    pub(crate) cover: Option<Vec<u8>>,
+}
+
+/// Opens a RAR archive and reads only the `ComicInfo.xml` and first-page
+/// entries selected by name, skipping everything else.
+///
+/// Used at scan time for the two things the cheap listing pass cannot provide:
+/// the embedded ComicInfo metadata and the first-page cover. Both the declared
+/// per-entry caps ([`MAX_PAGE_ENTRY_BYTES`] / [`MAX_META_ENTRY_BYTES`]) and the
+/// entry/time guards apply; the caller treats any error as "no extras" so a
+/// malformed CBR can never fail the scan.
+pub(crate) fn extract_rar_extras(
+    path: &Path,
+    cover_name: Option<&str>,
+    comic_info_name: Option<&str>,
+) -> FormatResult<RarExtras> {
+    let mut extras = RarExtras::default();
+    if cover_name.is_none() && comic_info_name.is_none() {
+        return Ok(extras);
+    }
+    let mut archive = unrar::Archive::new(path)
+        .open_for_processing()
+        .map_err(map_unrar_error)?;
+    let started = Instant::now();
+    let mut seen = 0usize;
+    while let Some(headers) = archive.read_header().map_err(map_unrar_error)? {
+        let header = headers.entry();
+        let name = header.filename.to_string_lossy().into_owned();
+        seen += 1;
+        let want_cover = extras.cover.is_none()
+            && header.is_file()
+            && cover_name.is_some_and(|target| target == name);
+        let want_info = extras.comic_info.is_none()
+            && header.is_file()
+            && comic_info_name.is_some_and(|target| target == name);
+        if want_cover || want_info {
+            let declared = header.unpacked_size;
+            let cap = if want_cover {
+                MAX_PAGE_ENTRY_BYTES
+            } else {
+                MAX_META_ENTRY_BYTES
+            };
+            if declared > cap {
+                return Err(FormatError::too_large(format!(
+                    "rar entry {name} declares {declared} bytes above the {cap} byte cap"
+                )));
+            }
+            let (bytes, rest) = headers.read().map_err(map_unrar_error)?;
+            archive = rest;
+            if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > cap {
+                return Err(FormatError::too_large(format!(
+                    "rar entry {name} expanded above the {cap} byte cap"
+                )));
+            }
+            if want_info {
+                extras.comic_info = Some(parse_comic_info(&bytes));
+            } else {
+                extras.cover = Some(bytes);
+            }
+        } else {
+            archive = headers.skip().map_err(map_unrar_error)?;
+        }
+        let satisfied =
+            extras.cover.is_some() && (comic_info_name.is_none() || extras.comic_info.is_some());
+        if satisfied || seen >= RAR_EXTRAS_MAX_ENTRIES || started.elapsed() > RAR_EXTRAS_TIME_BUDGET
+        {
+            break;
+        }
+    }
+    Ok(extras)
+}
 
 // ---------------------------------------------------------------------------
 // Listing.

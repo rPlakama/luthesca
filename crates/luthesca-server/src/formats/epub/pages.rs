@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::io::Cursor;
 use std::path::Path;
 
-use scraper::{Html, Selector};
+use scraper::Selector;
 
 use super::FORMAT_EPUB_FXL;
 use super::book::{extract_cover, spine_entries, titles_by_path};
@@ -154,7 +154,7 @@ fn fixed_layout_image_href(
     page_href: &str,
     package: &Package,
 ) -> Option<(String, Option<String>)> {
-    let document = Html::parse_document(page_html);
+    let document = crate::formats::markup::parse_html_document(page_html);
     let selector = Selector::parse("img, image").ok()?;
     let base = parent_dir(page_href);
     for element in document.select(&selector) {

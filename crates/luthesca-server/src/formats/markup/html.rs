@@ -15,6 +15,115 @@ use crate::formats::{
     FormatAdapter, FormatResult, InspectedWork, RenderPipeline, SanitizedChapter, WorkRecord,
 };
 
+/// Elements whose content the HTML5 tokenizer treats as raw text.
+///
+/// XHTML permits the self-closing form (`<script .../>`), but an HTML5 parser
+/// ignores the slash on non-void elements and keeps the element *open*; when no
+/// closing tag follows, the whole remainder of the document is swallowed as raw
+/// text. Kobo-exported EPUBs in the reference collection do exactly this with
+/// `<script .../>` in `<head>`, which used to empty every chapter body.
+const RAW_TEXT_ELEMENTS: &[&str] = &[
+    "script",
+    "style",
+    "textarea",
+    "title",
+    "xmp",
+    "iframe",
+    "noembed",
+    "noframes",
+    "noscript",
+    "plaintext",
+];
+
+/// Rewrites self-closing raw-text elements to empty start/end pairs.
+///
+/// Returns the input unchanged (borrowed) when there is nothing to rewrite.
+fn normalize_self_closing_raw_text(source: &str) -> std::borrow::Cow<'_, str> {
+    let bytes = source.as_bytes();
+    let mut rewritten: Option<String> = None;
+    // `scan` is the next byte to examine; `flushed` is the start of the source
+    // region not yet copied into `rewritten`.
+    let mut scan = 0usize;
+    let mut flushed = 0usize;
+    while let Some(relative) = bytes[scan..].iter().position(|byte| *byte == b'<') {
+        let start = scan + relative;
+        let mut cursor = start + 1;
+        // Comments, declarations, processing instructions and end tags never
+        // open a raw-text element.
+        if !bytes.get(cursor).is_some_and(u8::is_ascii_alphabetic) {
+            scan = start + 1;
+            continue;
+        }
+        let name_start = cursor;
+        while bytes.get(cursor).is_some_and(|byte| {
+            byte.is_ascii_alphanumeric() || *byte == b'-' || *byte == b':' || *byte == b'_'
+        }) {
+            cursor += 1;
+        }
+        let name = &source[name_start..cursor];
+        if !RAW_TEXT_ELEMENTS
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(name))
+        {
+            scan = start + 1;
+            continue;
+        }
+        // Find the start tag's `>`, skipping quoted attribute values.
+        let mut end = cursor;
+        let mut quote: Option<u8> = None;
+        while end < bytes.len() {
+            let byte = bytes[end];
+            match quote {
+                Some(open) => {
+                    if byte == open {
+                        quote = None;
+                    }
+                }
+                None => {
+                    if byte == b'"' || byte == b'\'' {
+                        quote = Some(byte);
+                    } else if byte == b'>' {
+                        break;
+                    }
+                }
+            }
+            end += 1;
+        }
+        if end >= bytes.len() {
+            break;
+        }
+        let mut slash = end;
+        while slash > cursor && bytes[slash - 1].is_ascii_whitespace() {
+            slash -= 1;
+        }
+        if slash > cursor && bytes[slash - 1] == b'/' {
+            let buffer = rewritten.get_or_insert_with(|| String::with_capacity(source.len() + 8));
+            buffer.push_str(&source[flushed..slash - 1]);
+            buffer.push_str("></");
+            buffer.push_str(name);
+            buffer.push('>');
+            flushed = end + 1;
+        }
+        scan = end + 1;
+    }
+    match rewritten {
+        Some(mut buffer) => {
+            buffer.push_str(&source[flushed..]);
+            std::borrow::Cow::Owned(buffer)
+        }
+        None => std::borrow::Cow::Borrowed(source),
+    }
+}
+
+/// Parses untrusted HTML/XHTML into a `scraper` document.
+///
+/// Normalizes XHTML self-closing raw-text elements first (see
+/// [`normalize_self_closing_raw_text`]) so a `<script .../>` in the head cannot
+/// swallow the body.
+pub(crate) fn parse_html_document(source: &str) -> Html {
+    Html::parse_document(&normalize_self_closing_raw_text(source))
+}
+
 fn parse_selector(css: &str) -> FormatResult<Selector> {
     Selector::parse(css)
         .map_err(|err| text_error(FORMAT_HTML, format!("bad static selector {css:?}: {err}")))
@@ -137,7 +246,7 @@ pub(crate) fn chapter_from_html_source(
     title: Option<String>,
     href: Option<String>,
 ) -> FormatResult<TextChapter> {
-    let document = Html::parse_document(source);
+    let document = parse_html_document(source);
     let heading = first_heading_title(&document);
     let body_html = document
         .select(&parse_selector("body")?)
@@ -153,7 +262,7 @@ pub(crate) fn chapter_from_html_source(
 /// Splits one HTML/XHTML source document into sanitized chapters at `h1`–`h3`
 /// boundaries (used by MOBI/RTF/FB2-style single-stream HTML).
 pub(crate) fn html_chapters_from_source(source: &str) -> FormatResult<Vec<TextChapter>> {
-    let document = Html::parse_document(source);
+    let document = parse_html_document(source);
     chapters_from_document(&document)
 }
 
@@ -186,7 +295,7 @@ pub(super) fn book_from_document(
 /// Parses HTML/XHTML bytes into the intermediate model.
 pub(crate) fn parse_html_bytes(bytes: &[u8], format_id: &'static str) -> FormatResult<TextBook> {
     let source = decode_text(bytes);
-    let document = Html::parse_document(&source);
+    let document = parse_html_document(&source);
     book_from_document(&document, format_id, None)
 }
 

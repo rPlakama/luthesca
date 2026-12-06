@@ -252,3 +252,17 @@ async fn invalid_pdf_returns_typed_error() {
         "{error}"
     );
 }
+
+#[tokio::test]
+async fn pdf_without_info_title_uses_cleaned_filename_fallback() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let path = write_fixture(
+        &dir,
+        "Vinland Saga Vol.01 (2005) (Digital).pdf",
+        &build_pdf(&["page"], None),
+    );
+    let adapter = MupdfAdapter::new().expect("adapter");
+    let inspected = adapter.inspect(&path).await.expect("inspect pdf");
+    assert_eq!(inspected.title, "Vinland Saga Vol.01");
+    assert!(inspected.cover.is_some());
+}

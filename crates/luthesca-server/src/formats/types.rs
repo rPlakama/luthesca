@@ -5,7 +5,7 @@
 //! root path so the internal module layout stays free to change.
 
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 // ---------------------------------------------------------------------------
@@ -265,6 +265,93 @@ pub fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
         }
     }
     (ab.len() - i).cmp(&(bb.len() - j))
+}
+
+/// Removes `[...]` / `(...)` groups from a raw filename part.
+///
+/// A group is only dropped when its closing bracket appears later in the
+/// string: the reference collection has two filenames with an unbalanced `[`
+/// (`… Volume 07 [Yen Press][Kob_translated.epub`) whose remainder must survive.
+fn strip_bracket_groups(raw: &str) -> String {
+    let characters: Vec<char> = raw.chars().collect();
+    let mut out = String::with_capacity(raw.len());
+    let mut index = 0usize;
+    while index < characters.len() {
+        let close = match characters[index] {
+            '[' => Some(']'),
+            '(' => Some(')'),
+            _ => None,
+        };
+        if let Some(close) = close
+            && let Some(offset) = characters[index + 1..]
+                .iter()
+                .position(|character| *character == close)
+        {
+            index += offset + 2;
+            continue;
+        }
+        out.push(characters[index]);
+        index += 1;
+    }
+    out
+}
+
+/// Collapses every whitespace run to a single space (no trim).
+fn collapse_whitespace(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut pending_space = false;
+    for character in raw.chars() {
+        if character.is_whitespace() {
+            pending_space = !out.is_empty();
+        } else {
+            if pending_space {
+                out.push(' ');
+                pending_space = false;
+            }
+            out.push(character);
+        }
+    }
+    out
+}
+
+/// Deterministic filename → display-title cleaning (Moontier expected-metadata
+/// §5.3; `docs/moontier/expected-metadata.md`).
+///
+/// Steps: drop `[...]` release/scanlation tags and `(...)` year/group groups,
+/// decode `_` as a space, collapse whitespace and trim `- – — . , _`. The raw
+/// stem is returned unchanged when nothing remains. Container metadata titles
+/// never pass through this helper: they win verbatim.
+#[must_use]
+pub fn clean_filename_title(raw: &str) -> String {
+    let ungrouped = strip_bracket_groups(raw);
+    let spaced = ungrouped.replace('_', " ");
+    let collapsed = collapse_whitespace(&spaced);
+    let trimmed = collapsed.trim_matches(|character: char| {
+        character.is_whitespace() || matches!(character, '-' | '–' | '—' | '.' | ',' | '_')
+    });
+    if trimmed.is_empty() {
+        raw.to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+/// Display-title fallback for a work without container metadata.
+///
+/// Uses [`clean_filename_title`] on the file stem and never returns an empty
+/// string (`"Untitled"` is the catalog's last resort).
+#[must_use]
+pub fn filename_title_fallback(path: &Path) -> String {
+    let stem = path
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let cleaned = clean_filename_title(&stem);
+    if cleaned.trim().is_empty() {
+        "Untitled".to_owned()
+    } else {
+        cleaned
+    }
 }
 
 /// One chapter (or page group) discovered by [`FormatAdapter::inspect`].

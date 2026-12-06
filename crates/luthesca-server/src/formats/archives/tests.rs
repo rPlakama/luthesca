@@ -338,3 +338,81 @@ fn malformed_archives_and_comic_info_helpers() {
     assert_eq!(info.title.as_deref(), Some("A & B"));
     assert_eq!(info.writer.as_deref(), Some("W"));
 }
+
+#[tokio::test]
+async fn comic_info_genre_tags_language_and_cleaned_fallback_title() {
+    let dir = TempDir::new().unwrap();
+    let comic = b"<ComicInfo><Title>Cap\xC3\xADtulo 1</Title><Series>Tokyo Ghoul</Series>\
+<Number>1</Number><Writer>Sui Ishida</Writer>\
+<Genre>Horror, Supernatural, Drama</Genre>\
+<Tags>Seinen; Mature</Tags>\
+<Language>ES</Language></ComicInfo>";
+    let path = fixture(
+        &dir,
+        "Tokyo Ghoul - Capitulo 1 [ShadowCam].cbz",
+        &zip_bytes(&[("001.png", &png_bytes(1)), ("ComicInfo.xml", comic)]),
+    );
+    let work = adapter(&dir)
+        .inspect(&path)
+        .await
+        .expect("inspect enriched");
+    assert_eq!(work.title, "Capítulo 1");
+    assert_eq!(
+        work.tags,
+        [
+            "Horror".to_string(),
+            "Supernatural".to_string(),
+            "Drama".to_string(),
+            "Seinen".to_string(),
+            "Mature".to_string()
+        ]
+    );
+    // Declared language is normalized to a lowercase-ish tag.
+    assert_eq!(work.language.as_deref(), Some("es"));
+
+    // Metadata-free archives fall back to the documented cleaned stem.
+    let fallback = fixture(
+        &dir,
+        "Blood on the Tracks v01 (2020) (Digital) (LuCaZ).cbz",
+        &zip_bytes(&[("001.png", &png_bytes(2))]),
+    );
+    let work = adapter(&dir)
+        .inspect(&fallback)
+        .await
+        .expect("inspect fallback");
+    assert_eq!(work.title, "Blood on the Tracks v01");
+    assert!(work.tags.is_empty());
+    assert_eq!(work.language, None);
+}
+
+#[tokio::test]
+async fn cbr_rar_probes_comic_info_and_extracts_first_page_cover() {
+    let dir = TempDir::new().unwrap();
+    let first = png_bytes(11);
+    let comic = b"<ComicInfo><Title>RAR Chapter 1</Title><Series>JoJolion</Series>\
+<Number>3</Number><Writer>Hirohiko Araki</Writer>\
+<Genre>Action, Mystery</Genre><Language>pt-BR</Language></ComicInfo>";
+    let path = fixture(
+        &dir,
+        "JoJolion - Vol. 03 [Caps. 010 - 013].cbr",
+        &rar4_archive(&[
+            ("ComicInfo.xml", comic),
+            ("Ch. 1.png", &first),
+            ("Ch. 2.png", &png_bytes(12)),
+        ]),
+    );
+    let work = adapter(&dir)
+        .inspect(&path)
+        .await
+        .expect("inspect cbr extras");
+    assert_eq!(work.format_id, "cbr");
+    assert_eq!(work.title, "RAR Chapter 1");
+    assert_eq!(work.series_title.as_deref(), Some("JoJolion"));
+    assert_eq!(work.series_order, Some(3.0));
+    assert_eq!(work.author.as_deref(), Some("Hirohiko Araki"));
+    assert_eq!(work.tags, ["Action".to_string(), "Mystery".to_string()]);
+    assert_eq!(work.language.as_deref(), Some("pt-br"));
+    let cover = work.cover.expect("cbr cover extracted from the first page");
+    assert_eq!(cover.mime, crate::formats::MIME_PNG);
+    assert_eq!(cover.bytes, first);
+}

@@ -37,7 +37,7 @@ mod tests;
 pub use html::HtmlAdapter;
 #[cfg(test)]
 pub(crate) use html::parse_html_file;
-pub(crate) use html::{chapter_from_html_source, html_chapters_from_source};
+pub(crate) use html::{chapter_from_html_source, html_chapters_from_source, parse_html_document};
 pub use markdown::MarkdownAdapter;
 #[cfg(test)]
 pub(crate) use markdown::{parse_markdown_bytes, parse_markdown_file};
@@ -127,6 +127,13 @@ pub(crate) struct TextBook {
     pub tags: Vec<String>,
     /// Chapters in display order, before index assignment.
     pub chapters: Vec<TextChapter>,
+    /// Container-declared chapter count when it exceeds the number of readable
+    /// [`Self::chapters`] (EPUB spine HTML items, including image-only front
+    /// matter that sanitizes to no text). `None` means "use `chapters.len()`".
+    ///
+    /// The catalog persists this raw count (`works.chapter_count`) while the
+    /// reader rows stay limited to readable chapters; see the EPUB book parser.
+    pub declared_chapter_count: Option<u32>,
     /// Table of contents, pointing at 1-based chapter indices.
     pub toc: Vec<TocEntry>,
 }
@@ -142,20 +149,26 @@ impl TextBook {
 
     /// Assigns 1-based chapter indices, derives a TOC fallback and rejects
     /// payloads with no readable content.
+    ///
+    /// Chapters whose sanitized body carries no readable text are dropped: a
+    /// blank/image-only front-matter page sanitizes to empty markup (relative
+    /// `<img>` URLs are denied) or entity-only whitespace, and persisting it as
+    /// a reader row would make the reader open on an empty chapter.
     pub(crate) fn finalize(mut self) -> FormatResult<Self> {
-        self.chapters
-            .retain(|chapter| !chapter.html.trim().is_empty());
+        self.chapters.retain(|chapter| chapter.word_count > 0);
         if self.chapters.is_empty() {
             return Err(text_error(
                 self.format_id,
                 "no readable chapter content found",
             ));
         }
-        if self.chapters.len() > MAX_TEXT_CHAPTERS {
+        let readable_chapters = u32::try_from(self.chapters.len()).unwrap_or(u32::MAX);
+        let declared_chapters = self.declared_chapter_count.unwrap_or(readable_chapters);
+        let chapter_cap = u32::try_from(MAX_TEXT_CHAPTERS).unwrap_or(u32::MAX);
+        if readable_chapters > chapter_cap || declared_chapters > chapter_cap {
             return Err(FormatError::too_large(format!(
-                "{}: {} chapters exceed the {MAX_TEXT_CHAPTERS}-chapter text cap",
-                self.format_id,
-                self.chapters.len()
+                "{}: {declared_chapters} declared spine chapters ({readable_chapters} readable) exceed the {MAX_TEXT_CHAPTERS}-chapter text cap",
+                self.format_id
             )));
         }
         let mut sanitized_bytes: u64 = 0;
@@ -231,7 +244,9 @@ impl TextBook {
         work.series_order = self.series_index;
         work.summary = self.summary.clone();
         work.language = self.language.clone();
-        work.chapter_count = u32::try_from(self.chapters.len()).unwrap_or(u32::MAX);
+        work.chapter_count = self
+            .declared_chapter_count
+            .unwrap_or_else(|| u32::try_from(self.chapters.len()).unwrap_or(u32::MAX));
         work.chapters = self.chapter_infos();
         work.toc = self.toc.clone();
         work.cover = self.cover.clone();

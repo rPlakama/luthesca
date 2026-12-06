@@ -1,5 +1,12 @@
 //! `ComicInfo.xml` metadata extraction (quick-xml, tolerant of unknown tags).
 
+/// Maximum tag strings surfaced from one `ComicInfo.xml`.
+///
+/// The catalog writer drops tags longer than 128 chars; this cap only guards
+/// against pathological genre lists (the reference collection has at most a
+/// handful per file).
+pub const MAX_COMIC_INFO_TAGS: usize = 64;
+
 /// Metadata parsed from a root `ComicInfo.xml` part.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ComicInfo {
@@ -11,10 +18,57 @@ pub struct ComicInfo {
     pub number: Option<String>,
     /// `<Volume>`.
     pub volume: Option<String>,
-    /// `<Writer>`.
+    /// `<Writer>` (falls back to `<Penciller>` for the author display name).
     pub writer: Option<String>,
     /// `<Summary>`.
     pub summary: Option<String>,
+    /// `<Genre>` — comma/semicolon separated genre list.
+    pub genre: Option<String>,
+    /// `<Tags>` — optional extra tag list (same splitting rules as `Genre`).
+    pub tags: Option<String>,
+    /// `<Language>` — declared content language (`es`, `en`, …).
+    pub language: Option<String>,
+}
+
+impl ComicInfo {
+    /// Tags derived from `<Genre>` + `<Tags>`, split on `,`/`;`, trimmed,
+    /// de-duplicated (case-insensitively) and capped at
+    /// [`MAX_COMIC_INFO_TAGS`] entries.
+    #[must_use]
+    pub fn tag_list(&self) -> Vec<String> {
+        let mut tags: Vec<String> = Vec::new();
+        for raw in [self.genre.as_deref(), self.tags.as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            for part in raw.split([',', ';']) {
+                let tag = part.trim();
+                if tag.is_empty()
+                    || tag.len() > 256
+                    || tags
+                        .iter()
+                        .any(|existing| existing.eq_ignore_ascii_case(tag))
+                {
+                    continue;
+                }
+                tags.push(tag.to_owned());
+                if tags.len() >= MAX_COMIC_INFO_TAGS {
+                    return tags;
+                }
+            }
+        }
+        tags
+    }
+
+    /// Declared language normalized to a trimmed lowercase tag (`es`, `pt-br`).
+    #[must_use]
+    pub fn language_tag(&self) -> Option<String> {
+        self.language
+            .as_deref()
+            .map(str::trim)
+            .filter(|language| !language.is_empty())
+            .map(str::to_ascii_lowercase)
+    }
 }
 
 /// Parse the subset of `ComicInfo.xml` the catalog exposes.
@@ -100,6 +154,9 @@ fn assign_comic_field(info: &mut ComicInfo, field: &str, value: String) {
             info.writer.get_or_insert(value);
         }
         "Summary" => info.summary = Some(value),
+        "Genre" => info.genre = Some(value),
+        "Tags" => info.tags = Some(value),
+        "Language" => info.language = Some(value),
         _ => {}
     }
 }
