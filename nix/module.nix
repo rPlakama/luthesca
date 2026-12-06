@@ -1,0 +1,489 @@
+# Hardened NixOS module for Luthesca (InitialIMPL.md §A.1.1, T6.1).
+#
+# `services.luthesca` runs the single self-contained server binary (embedded web
+# shell + WASM client) as a dedicated system account, with the systemd sandbox
+# required by the blueprint:
+#
+#   * dedicated `luthesca` user/group, `UMask=0077`;
+#   * `ProtectSystem=strict` + `ProtectHome=true` + `PrivateTmp=true` +
+#     `NoNewPrivileges=true`;
+#   * `ReadWritePaths=[dataDir cacheDir]`, `ReadOnlyPaths=libraryRoots`;
+#   * `TimeoutStopSec=30`, which gives the ordered shutdown (§A.1.4) ample time
+#     for the final `PRAGMA wal_checkpoint(TRUNCATE)` on `library.db` and
+#     `media.db` after `systemctl stop` or a host poweroff.
+#
+# The typed `env.yaml` is generated from NixOS options by default and installed
+# as a *real* file (mode 0600, owned by the service account) in
+# `dataDir/env.yaml`. This matters: the S5 loader refuses symlinks and files not
+# owned by the effective uid, so NixOS `environment.etc` links would be
+# rejected. `LUTHESCA_CONFIG` points the loader at the private copy.
+#
+# Why path existence is checked in `preStart` and not in `assertions`: from Nix
+# 2.14 onwards flake evaluation is pure, and `builtins.pathExists` returns
+# `false` for host paths outside the store. Asserting "the library roots / the
+# config file exist" at eval time would therefore break every pure
+# `nixos-rebuild switch --flake` on a real host. The static properties that can
+# be checked purely (absolute paths, the /var/lib + /var/cache StateDirectory
+# contract, ProtectHome vs. /home roots, ...) are eval-time assertions below;
+# existence and the S5 permissions are enforced by `preStart` with actionable
+# startup errors. `failingAssertions` exposes the module's own assertion results
+# so `nix flake check` can gate them without forcing foreign assertion messages.
+{ self ? null, package ? null }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
+let
+  cfg = config.services.luthesca;
+  inherit (lib)
+    literalExpression
+    mkEnableOption
+    mkIf
+    mkOption
+    optional
+    types
+    ;
+
+  # ---------------------------------------------------------------------------
+  # Generated `env.yaml`
+  # ---------------------------------------------------------------------------
+  # Defaults mirror `env.yaml.example` and the built-in defaults of
+  # `crates/luthesca-server/src/config/schema.rs`. Scalar options below are
+  # conveniences that feed these defaults; the freeform `settings` option is
+  # merged last and can override any key.
+  defaultLibraries = lib.imap1 (index: root: {
+    id = "library-${toString index}";
+    name =
+      let
+        base = lib.baseNameOf root;
+      in
+      if base == "" then "Library ${toString index}" else base;
+    media_type = cfg.libraryMediaType;
+    paths = [ root ];
+  }) cfg.libraryRoots;
+
+  defaultSettings = {
+    server = {
+      # `openFirewall` only widens the listener; the public origin keeps the
+      # operator-facing address unless `baseUrl` overrides it.
+      bind = if cfg.openFirewall then "0.0.0.0" else cfg.bindAddress;
+      port = cfg.port;
+      base_url =
+        if cfg.baseUrl != null then cfg.baseUrl else "http://${cfg.bindAddress}:${toString cfg.port}";
+    };
+    storage = {
+      data_dir = cfg.dataDir;
+      cache_dir = cfg.cacheDir;
+      key_file = "${cfg.dataDir}/key";
+      covers_dir = "${cfg.cacheDir}/covers";
+    };
+    database = {
+      library_db = "${cfg.dataDir}/library.db";
+      media_db = "${cfg.dataDir}/media.db";
+    };
+    write_batch = {
+      enabled = true;
+      fsync_interval_secs = 20;
+      max_wal_mib = 16;
+      checkpoint_on_shutdown = true;
+      idle_skip_checkpoint = true;
+    };
+    scanner = {
+      # Absolute store path: the scanner never relies on the service PATH and
+      # the environment file pins the exact fd build the closure contains.
+      fd_bin = "${pkgs.fd}/bin/fd";
+      libraries = defaultLibraries;
+    };
+  };
+
+  # Explicit options seed the defaults; `settings` wins on any overlapping key.
+  generatedSettings = lib.recursiveUpdate defaultSettings cfg.settings;
+
+  yamlFormat = pkgs.formats.yaml { };
+
+  # The generated file is world-readable in the store but never parsed directly:
+  # `preStart` copies it to `configPath` with mode 0600 before the server starts,
+  # so the S5 world-accessible warning can never fire for the generated
+  # configuration. Exposed read-only so the flake checks (and operators) can
+  # inspect the exact YAML the service will use.
+  generatedConfigFile = yamlFormat.generate "luthesca-env.yaml" generatedSettings;
+
+  configPath =
+    if cfg.configFile != null then toString cfg.configFile else "${cfg.dataDir}/env.yaml";
+
+  # ---------------------------------------------------------------------------
+  # preStart: directories, config installation, library-root presence
+  # ---------------------------------------------------------------------------
+  preStartChecks = lib.concatStrings (
+    lib.map (root: ''
+      if [ ! -d ${lib.escapeShellArg root} ]; then
+        echo "services.luthesca: library root ${lib.escapeShellArg root} does not exist or is not a directory" >&2
+        exit 1
+      fi
+    '') cfg.libraryRoots
+  );
+
+  preStart = ''
+    # StateDirectory=/CacheDirectory= already created these (mode 0700, owned by
+    # the service user); re-asserting the mode keeps custom umask environments
+    # from widening the data tree.
+    install -d -m 0700 ${lib.escapeShellArg cfg.dataDir} ${lib.escapeShellArg cfg.cacheDir}
+    ${preStartChecks}
+    ${
+      if cfg.configFile == null then
+        ''
+          # Generated configuration: a real file owned by the service account, so
+          # the S5 loader accepts it (symlinks and world-writable files are refused).
+          install -m 0600 ${cfg.generatedConfigFile} ${lib.escapeShellArg configPath}
+        ''
+      else
+        ''
+          # Operator-provided configuration: refuse early what the S5 loader would
+          # refuse later, with a message naming the option.
+          if [ ! -f ${lib.escapeShellArg configPath} ] || [ -L ${lib.escapeShellArg configPath} ]; then
+            echo "services.luthesca: configFile must be a regular, non-symlink file (S5): ${lib.escapeShellArg configPath}" >&2
+            exit 1
+          fi
+          config_mode="$(stat -c '%a' ${lib.escapeShellArg configPath})"
+          if [ $(( 0$config_mode & 0o007 )) -ne 0 ]; then
+            echo "services.luthesca: warning: configFile is world-accessible (mode $config_mode); chmod 0640 (S5)" >&2
+          fi
+        ''
+    }
+  '';
+
+  # ---------------------------------------------------------------------------
+  # Pure-eval assertions (see the header note for the preStart counterparts)
+  # ---------------------------------------------------------------------------
+  underHome = lib.any (root: root == "/home" || lib.hasPrefix "/home/" root) cfg.libraryRoots;
+
+  assertionList = [
+    {
+      assertion = lib.hasPrefix "/" cfg.dataDir && lib.dirOf cfg.dataDir == "/var/lib";
+      message = "services.luthesca.dataDir must be a direct child of /var/lib (e.g. /var/lib/luthesca): systemd StateDirectory= creates it before the sandbox is set up.";
+    }
+    {
+      assertion = lib.hasPrefix "/" cfg.cacheDir && lib.dirOf cfg.cacheDir == "/var/cache";
+      message = "services.luthesca.cacheDir must be a direct child of /var/cache (e.g. /var/cache/luthesca): systemd CacheDirectory= creates it before the sandbox is set up.";
+    }
+    {
+      assertion = cfg.dataDir != cfg.cacheDir;
+      message = "services.luthesca.dataDir and services.luthesca.cacheDir must differ (data is backed up, cache is disposable).";
+    }
+    {
+      assertion = cfg.user != "" && cfg.group != "";
+      message = "services.luthesca.user and services.luthesca.group must not be empty.";
+    }
+    {
+      assertion = cfg.port != 0;
+      message = "services.luthesca.port must be a valid TCP port.";
+    }
+    {
+      assertion = lib.all (root: lib.hasPrefix "/" root) cfg.libraryRoots;
+      message = "services.luthesca.libraryRoots must contain absolute paths only.";
+    }
+    {
+      assertion = !(lib.any (root: root == "/") cfg.libraryRoots);
+      message = "services.luthesca.libraryRoots must not contain the filesystem root.";
+    }
+    {
+      # ProtectHome=true makes /home inaccessible inside the unit, so a home
+      # library root could never be scanned.
+      assertion = !underHome;
+      message = "services.luthesca.libraryRoots must not live under /home: the unit sets ProtectHome=true (use /srv or a mount point).";
+    }
+    {
+      assertion = !(lib.any (root: lib.hasPrefix "${cfg.dataDir}/" (root + "/")) cfg.libraryRoots);
+      message = "services.luthesca.libraryRoots must not live inside dataDir: the service could write to its own library.";
+    }
+    {
+      # `libraryRoots` entries are strings by design (host paths), so a Nix path
+      # literal cannot accidentally be copied into the store.
+      assertion = cfg.configFile == null || lib.hasPrefix "/" (toString cfg.configFile);
+      message = "services.luthesca.configFile must be an absolute path.";
+    }
+  ];
+
+  failingAssertions = map (item: item.message) (
+    builtins.filter (item: !item.assertion) assertionList
+  );
+
+in
+{
+  options.services.luthesca = {
+    enable = mkEnableOption "Luthesca, a lightweight self-hosted library and reader";
+
+    package = mkOption {
+      type = types.package;
+      default =
+        if package != null then
+          package
+        else if self != null then
+          self.packages.${pkgs.stdenv.hostPlatform.system}.default
+        else
+          throw "services.luthesca.package must be set explicitly when the module is imported without the Luthesca flake";
+      defaultText = literalExpression "self.packages.\${system}.default";
+      description = ''
+        The Luthesca server package. Defaults to the flake's
+        `packages.''${system}.default`, which embeds the web shell and the WASM
+        client in one self-contained binary (§A.1.1).
+      '';
+    };
+
+    user = mkOption {
+      type = types.str;
+      default = "luthesca";
+      description = "System user the service runs as.";
+    };
+
+    group = mkOption {
+      type = types.str;
+      default = "luthesca";
+      description = "System group the service runs as.";
+    };
+
+    createUser = mkOption {
+      type = types.bool;
+      default = true;
+      description = ''
+        Create `user`/`group` as dedicated system accounts. Turn this off when
+        the accounts are managed elsewhere; the service still runs as them.
+      '';
+    };
+
+    dataDir = mkOption {
+      type = types.str;
+      default = "/var/lib/luthesca";
+      example = "/var/lib/luthesca";
+      description = ''
+        Persistent state directory (`StateDirectory=`): the SQLite databases,
+        the AES key file and the generated `env.yaml`. Must be a direct child of
+        `/var/lib` so systemd can create it before the sandbox mounts the
+        writable paths (§A.1.1).
+      '';
+    };
+
+    cacheDir = mkOption {
+      type = types.str;
+      default = "/var/cache/luthesca";
+      example = "/var/cache/luthesca";
+      description = ''
+        Cache directory (`CacheDirectory=`): covers, unpacked-archive cache and
+        MuPDF tiles. Must be a direct child of `/var/cache`.
+      '';
+    };
+
+    bindAddress = mkOption {
+      type = types.str;
+      default = "127.0.0.1";
+      example = "0.0.0.0";
+      description = ''
+        Listener address written to the generated `server.bind`. The default is
+        loopback-only; see `openFirewall` before exposing the service.
+      '';
+    };
+
+    port = mkOption {
+      type = types.port;
+      default = 8088;
+      description = "TCP port the web UI and API listen on.";
+    };
+
+    baseUrl = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      example = "https://luthesca.example.com";
+      description = ''
+        Public origin used in cookies/links (`server.base_url`). Defaults to
+        `http://<bindAddress>:<port>`; set this when behind a reverse proxy.
+      '';
+    };
+
+    openFirewall = mkOption {
+      type = types.bool;
+      default = false;
+      description = ''
+        Open `port` in the NixOS firewall and bind to all interfaces. Luthesca
+        has no built-in TLS or external auth, so prefer keeping this off and
+        putting it behind a reverse proxy or a private network.
+      '';
+    };
+
+    libraryRoots = mkOption {
+      type = types.listOf types.str;
+      default = [ ];
+      example = [
+        "/srv/library/manga"
+        "/srv/library/books"
+      ];
+      description = ''
+        Absolute paths of the library roots to expose (read-only in the
+        sandbox). Each root becomes one generated `scanner.libraries` entry; set
+        `settings.scanner.libraries` for finer control (ids, names, per-root
+        media types). The paths are checked for existence at service start,
+        because pure flake evaluation cannot stat host paths.
+      '';
+    };
+
+    libraryMediaType = mkOption {
+      type = types.enum [
+        "manga"
+        "novel"
+        "book"
+      ];
+      default = "book";
+      description = ''
+        `media_type` assigned to the libraries generated from `libraryRoots`.
+        Override `settings.scanner.libraries` when the roots mix media types.
+      '';
+    };
+
+    configFile = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      example = "/etc/luthesca/env.yaml";
+      description = ''
+        Path of a hand-written `env.yaml`. The default (`null`) generates a
+        configuration from the options above and installs it privately at
+        `''${dataDir}/env.yaml` (mode 0600, owned by the service user) on every
+        start. A custom file must be a regular file owned by the service user
+        and not symlinked: the S5 loader refuses anything else.
+      '';
+    };
+
+    settings = mkOption {
+      type = types.attrs;
+      default = { };
+      example = literalExpression ''
+        {
+          write_batch.fsync_interval_secs = 30;
+          search.nucleo_budget_mib = 32;
+        }
+      '';
+      description = ''
+        Extra/override `env.yaml` keys merged over the generated defaults. The
+        value is serialized to YAML as-is, so it must match the typed schema in
+        `crates/luthesca-server/src/config/schema.rs`. Ignored when `configFile`
+        is set.
+      '';
+    };
+
+    generatedConfigFile = mkOption {
+      type = types.package;
+      readOnly = true;
+      internal = true;
+      default = generatedConfigFile;
+      defaultText = literalExpression ''pkgs.formats.yaml {}.generate "luthesca-env.yaml" { ... }'';
+      description = ''
+        Read-only store path of the generated `env.yaml`. The service copies it
+        to `''${dataDir}/env.yaml` with mode 0600 in `preStart`.
+      '';
+    };
+
+    failingAssertions = mkOption {
+      type = types.listOf types.str;
+      readOnly = true;
+      internal = true;
+      default = failingAssertions;
+      description = ''
+        Messages of this module's failed eval-time assertions (empty when the
+        configuration is valid). Internal: used by `checks`/`nix flake check`.
+      '';
+    };
+
+    assertionsSatisfied = mkOption {
+      type = types.bool;
+      readOnly = true;
+      internal = true;
+      default = builtins.length failingAssertions == 0;
+      description = "Whether every eval-time assertion of this module holds (internal).";
+    };
+  };
+
+  config = mkIf cfg.enable {
+    assertions = assertionList;
+
+    users.groups = mkIf cfg.createUser {
+      ${cfg.group} = { };
+    };
+
+    users.users = mkIf cfg.createUser {
+      ${cfg.user} = {
+        isSystemUser = true;
+        group = cfg.group;
+        home = cfg.dataDir;
+        createHome = false;
+        description = "Luthesca service account";
+      };
+    };
+
+    networking.firewall.allowedTCPPorts = optional cfg.openFirewall cfg.port;
+
+    systemd.services.luthesca = {
+      description = "Luthesca self-hosted library and reader";
+      wantedBy = [ "multi-user.target" ];
+      wants = [ "network-online.target" ];
+      after = [ "network-online.target" ];
+
+      # Subprocess tools the server expects on PATH: `fd` for the scanner and
+      # DjVuLibre's `ddjvu`/`djvused` command-line renderers (the DjVu adapter
+      # disables itself without them). The generated env.yaml pins the absolute
+      # fd store path, but PATH keeps an operator-supplied config working too.
+      path = [
+        pkgs.fd
+        pkgs.djvulibre
+        pkgs.coreutils
+      ];
+
+      environment.LUTHESCA_CONFIG = configPath;
+
+      inherit preStart;
+
+      serviceConfig = {
+        # sd_notify() is best-effort in the server (READY=1 is not sent before
+        # the HTTP listener is up yet), so a simple unit is the honest type: it
+        # works with and without the notification socket.
+        Type = "simple";
+        ExecStart = "${cfg.package}/bin/luthesca-server";
+        User = cfg.user;
+        Group = cfg.group;
+        WorkingDirectory = cfg.dataDir;
+
+        # §A.1.4: SIGTERM starts the drain + final WAL TRUNCATE checkpoint; 30s
+        # is the guaranteed ceiling for that ordered shutdown on stop/poweroff.
+        TimeoutStopSec = 30;
+        Restart = "on-failure";
+        RestartSec = 5;
+
+        # Hardening contract from §A.1.1.
+        UMask = "0077";
+        NoNewPrivileges = true;
+        PrivateTmp = true;
+        ProtectSystem = "strict";
+        ProtectHome = true;
+        ProtectKernelTunables = true;
+        ProtectKernelModules = true;
+        ProtectControlGroups = true;
+        LockPersonality = true;
+        RestrictAddressFamilies = [
+          "AF_UNIX"
+          "AF_INET"
+          "AF_INET6"
+        ];
+
+        StateDirectory = [ (lib.baseNameOf cfg.dataDir) ];
+        CacheDirectory = [ (lib.baseNameOf cfg.cacheDir) ];
+        DirectoryMode = "0700";
+
+        ReadWritePaths = [
+          cfg.dataDir
+          cfg.cacheDir
+        ];
+        # Library roots are data, never written by the server (§A.1.1).
+        ReadOnlyPaths = cfg.libraryRoots;
+      };
+    };
+  };
+}

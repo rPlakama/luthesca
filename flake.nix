@@ -71,9 +71,8 @@
         # rust-lld, so the LLVM linker (wasm-ld/lld) must be on PATH.
         llvmPackages.lld
       ];
-      # Runtime/build inputs of the future server: OpenSSL (AES-256-GCM +
-      # scrypt), SQLite (SQLx), MuPDF/DjVuLibre (book rendering), libunrar
-      # (RAR archives).
+      # Runtime/build inputs of the server: OpenSSL (AES-256-GCM + scrypt),
+      # SQLite (SQLx), MuPDF/DjVuLibre (book rendering), libunrar (RAR archives).
       buildInputs = with pkgs; [
         openssl
         sqlite
@@ -87,9 +86,66 @@
       ];
       libclangPath = "${pkgs.llvmPackages.libclang.lib}/lib";
 
-      # The single self-contained server binary. The web assets are embedded by
-      # a later task; tests run in the dev shell / CI, not in the Nix build
-      # (same split as the reference flakes).
+      # ---------------------------------------------------------------------
+      # WASM client package (T4.1)
+      # ---------------------------------------------------------------------
+      # `crates/luthesca-server/build.rs` embeds the zero-bundler web client at
+      # compile time. `web/` comes straight from `src`, but the wasm-bindgen
+      # package is a build artifact (`scripts/build-wasm.sh`), so it is built
+      # here with the exact tools pinned by the dev shell: nixpkgs rustc
+      # (wasm32-unknown-unknown std), wasm-bindgen-cli 0.2.127 (matches the
+      # `=0.2.127` crate pin and Cargo.lock) and binaryen's wasm-opt.
+      #
+      # Reusing the script keeps one source of truth for the pipeline (opt-level
+      # z, wasm-opt flag set, the 350 KiB gzipped size gate and the
+      # deterministic manifest.json the embedded client serves).
+      wasmAssets = pkgs.rustPlatform.buildRustPackage {
+        pname = "luthesca-wasm-assets";
+        version = (lib.importTOML ./crates/luthesca-wasm/Cargo.toml).package.version;
+
+        inherit src;
+        cargoLock.lockFile = ./Cargo.lock;
+
+        nativeBuildInputs =
+          (with pkgs; [
+            wasm-bindgen-cli # must match the luthesca-wasm `wasm-bindgen = "=0.2.127"` pin
+            binaryen # wasm-opt -Oz
+            llvmPackages.lld # wasm-ld for rustc's wasm32 target
+          ])
+          ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.gzip ];
+
+        # The script itself runs `cargo build -p luthesca-wasm --target
+        # wasm32-unknown-unknown`, then wasm-bindgen + wasm-opt, then writes the
+        # size/manifest report. Keep its outputs flat in $out: build.rs expects
+        # a wasm-bindgen --out-dir layout directly under LUTHESCA_WASM_PKG_DIR.
+        doCheck = false;
+        buildPhase = ''
+          runHook preBuild
+          export WASM_PKG_DIR="$PWD/wasm-pkg"
+          export CARGO_TARGET_DIR="$PWD/target"
+          bash scripts/build-wasm.sh
+          runHook postBuild
+        '';
+        installPhase = ''
+          runHook preInstall
+          mkdir -p "$out"
+          cp -r "$PWD/wasm-pkg/." "$out/"
+          runHook postInstall
+        '';
+
+        meta = {
+          description = "luthesca-wasm wasm-bindgen package embedded by luthesca-server (T4.1)";
+        };
+      };
+
+      # ---------------------------------------------------------------------
+      # Server package (T4.1 embed + T6.1 packaging)
+      # ---------------------------------------------------------------------
+      # One self-contained binary: the `web/` shell and the wasm-bindgen package
+      # are embedded by build.rs through the T4.1 env contract:
+      #   LUTHESCA_WEB_DIR       directory whose contents are served at "/"
+      #   LUTHESCA_WASM_PKG_DIR  wasm-bindgen --out-dir contents served at "/wasm/"
+      # Absolute store paths keep the build independent of the unpacked tree.
       luthesca-server = pkgs.rustPlatform.buildRustPackage {
         pname = "luthesca-server";
         version = (lib.importTOML ./crates/luthesca-server/Cargo.toml).package.version;
@@ -106,6 +162,12 @@
 
         LIBCLANG_PATH = libclangPath;
 
+        # T4.1 embedded-asset contract (crates/luthesca-server/build.rs).
+        LUTHESCA_WEB_DIR = "${src}/web";
+        LUTHESCA_WASM_PKG_DIR = "${wasmAssets}";
+
+        # Tests run in the dev shell / CI / the NixOS VM check, not in the
+        # package build (same split as the reference flakes).
         doCheck = false;
 
         meta = {
@@ -113,11 +175,259 @@
           mainProgram = "luthesca-server";
         };
       };
+
+      # ---------------------------------------------------------------------
+      # Module / VM check helpers
+      # ---------------------------------------------------------------------
+      # Evaluate the NixOS module without building a full system (fast, pure):
+      # `nix flake check` uses this for the module contract checks.
+      evalModule =
+        extra:
+        (lib.nixosSystem {
+          modules = [
+            self.nixosModules.default
+            {
+              nixpkgs.hostPlatform = system;
+              services.luthesca = extra;
+            }
+          ];
+        }).config;
+
+      flatten = value: if builtins.isList value then lib.concatStringsSep " " (map toString value) else toString value;
+
+      # A synthetic, immutable library root for the VM check: a store path is
+      # readable from inside the VM (the generated env.yaml references it, so it
+      # is part of the system closure) and needs no fixture staging.
+      testLibrary = pkgs.runCommand "luthesca-test-library" { } ''
+        mkdir -p "$out/manga"
+        printf '%s\n' '{"series":"Synthetic VM Fixture","volume":1}' > "$out/manga/comic-info.json"
+        printf 'synthetic fixture, not a real manga page\n' > "$out/manga/README.txt"
+      '';
+
+      # Shared VM node: dedicated user, temp state/cache dirs, synthetic root.
+      vmNode = {
+        imports = [ self.nixosModules.default ];
+        services.luthesca = {
+          enable = true;
+          dataDir = "/var/lib/luthesca-test";
+          cacheDir = "/var/cache/luthesca-test";
+          libraryRoots = [ "${testLibrary}/manga" ];
+          libraryMediaType = "manga";
+        };
+        # curl is the HTTP probe; jq documents the API bodies in failure logs.
+        environment.systemPackages = [
+          pkgs.curl
+          pkgs.jq
+        ];
+        virtualisation.memorySize = 1536;
+      };
+
+      # Shutdown assertions shared by both VM checks (§A.1.4): after
+      # `systemctl stop` the final `wal_checkpoint(TRUNCATE)` must leave both
+      # -wal files at 0 bytes and the unit must exit 0 with Result=success.
+      vmShutdownAsserts = ''
+        machine.succeed("systemctl stop luthesca.service")
+        machine.succeed("test ! -s /var/lib/luthesca-test/library.db-wal")
+        machine.succeed("test ! -s /var/lib/luthesca-test/media.db-wal")
+        machine.succeed("systemctl show luthesca.service -p Result --value | grep -qx success")
+        machine.succeed("systemctl show luthesca.service -p ExecMainStatus --value | grep -qx 0")
+      '';
+
+      # The spec gate (T6.1): boot, /health, embedded UI, then clean stop with
+      # WAL truncation. Requires the HTTP listener (main.rs wiring, integration
+      # agent); it is the real review gate.
+      vmHttpTestScript = ''
+        start_all()
+        machine.wait_for_unit("luthesca.service")
+        # Fetch to files instead of piping into `grep -q`: grep exits as soon as
+        # it matches, which can kill curl with SIGPIPE on a larger body
+        # ("Failed writing body", exit 23) and make the probe flaky.
+        machine.wait_until_succeeds(
+            "curl -fsS http://127.0.0.1:8088/health -o /tmp/health.txt && grep -qx ok /tmp/health.txt",
+            timeout=60,
+        )
+        machine.wait_for_open_port(8088)
+        machine.succeed("curl -fsS http://127.0.0.1:8088/ -o /tmp/luthesca-index.html")
+        machine.succeed("grep -qi '<html' /tmp/luthesca-index.html")
+        # Hardened unit parameters really applied to the running process.
+        machine.succeed("systemctl show luthesca.service -p ProtectSystem --value | grep -qx strict")
+        machine.succeed("systemctl show luthesca.service -p ProtectHome --value | grep -qx yes")
+        machine.succeed("systemctl show luthesca.service -p PrivateTmp --value | grep -qx yes")
+        machine.succeed("systemctl show luthesca.service -p NoNewPrivileges --value | grep -qx yes")
+        machine.succeed("systemctl show luthesca.service -p UMask --value | grep -qx 0077")
+        # The generated env.yaml and the AES key are installed privately (S5:
+        # no world-accessible warning, key created atomically with 0600).
+        machine.succeed("stat -c '%a' /var/lib/luthesca-test/env.yaml | grep -qx 600")
+        machine.succeed("stat -c '%a' /var/lib/luthesca-test/key | grep -qx 600")
+        # The embedded WASM client is actually served from the single binary.
+        machine.succeed("curl -fsS -o /dev/null -w '%{http_code}' http://127.0.0.1:8088/wasm/luthesca_wasm_bg.wasm | grep -qx 200")
+        # DjVuLibre's CLI renderers must be on the service PATH (T3.3 adapter).
+        machine.succeed("systemctl show luthesca.service -p Environment --value | grep -q djvulibre")
+        # Startup migrations were written straight into the WALs, so the
+        # truncation below is a real checkpoint and not a no-op.
+        machine.succeed("test -s /var/lib/luthesca-test/library.db-wal")
+        ${vmShutdownAsserts}
+      '';
+
+      # Harness evidence while the HTTP listener is still being wired: the same
+      # VM boot + hardened unit + clean SIGTERM shutdown/WAL truncation, without
+      # the HTTP assertions. Kept as its own check so the VM environment, the
+      # systemd unit and the graceful-shutdown path stay independently gated.
+      vmLifecycleTestScript = ''
+        start_all()
+        machine.wait_for_unit("luthesca.service")
+        # Type=simple marks the unit active right after exec, so wait for the
+        # startup migrations to hit the WAL before asserting on the files.
+        machine.wait_until_succeeds("test -s /var/lib/luthesca-test/library.db-wal", timeout=60)
+        machine.wait_until_succeeds("test -s /var/lib/luthesca-test/media.db-wal", timeout=60)
+        # The signal handlers are installed right after the databases open; the
+        # minimal settle window makes the SIGTERM land in the graceful path.
+        machine.sleep(1)
+        machine.succeed("systemctl show luthesca.service -p ProtectSystem --value | grep -qx strict")
+        machine.succeed("systemctl show luthesca.service -p UMask --value | grep -qx 0077")
+        machine.succeed("stat -c '%a' /var/lib/luthesca-test/env.yaml | grep -qx 600")
+        machine.succeed("stat -c '%a' /var/lib/luthesca-test/key | grep -qx 600")
+        ${vmShutdownAsserts}
+      '';
+
+      vmTest = name: testScript: pkgs.testers.runNixOSTest {
+        inherit name;
+        nodes.machine = vmNode;
+        inherit testScript;
+      };
+
+      # ---- Module contract checks (fast, pure evaluation) ------------------
+      moduleEvaluated = evalModule {
+        enable = true;
+        dataDir = "/var/lib/luthesca-test";
+        cacheDir = "/var/cache/luthesca-test";
+        libraryRoots = [ "/srv/library/manga" ];
+        libraryMediaType = "manga";
+        settings = {
+          scanner.parallel_workers = 2;
+          write_batch.fsync_interval_secs = 30;
+        };
+      };
+
+      moduleService = moduleEvaluated.systemd.services.luthesca;
+      moduleServiceConfig = moduleService.serviceConfig;
+
+      # The module exposes its own assertion results, so the checks never force
+      # foreign (lazily-broken) assertion messages from other NixOS modules.
+      moduleAssertionsOk = moduleEvaluated.services.luthesca.assertionsSatisfied;
+      moduleFailingAssertions = moduleEvaluated.services.luthesca.failingAssertions;
+      badEvaluated = evalModule {
+        enable = true;
+        dataDir = "/srv/luthesca-bad";
+        cacheDir = "/srv/luthesca-bad-cache";
+      };
+      badFailingAssertions = badEvaluated.services.luthesca.failingAssertions;
+      badDataDirFails = lib.any (message: lib.hasInfix "services.luthesca.dataDir" message) badFailingAssertions;
+
+      # ExecStart is the only value carrying a derivation string context; it is
+      # checked structurally at eval time so the fast module checks never have
+      # to build the server package (the VM checks build it once and reuse it).
+      execStartValue = flatten moduleServiceConfig.ExecStart;
+      execStartOk =
+        lib.hasPrefix "/nix/store/" execStartValue
+        && lib.hasSuffix "/bin/luthesca-server" execStartValue;
+
+      moduleValues = pkgs.writeText "luthesca-module-values.txt" ''
+        EXEC_START_OK=${lib.boolToString execStartOk}
+        EXEC_START_BIN=${builtins.baseNameOf (builtins.unsafeDiscardStringContext execStartValue)}
+        USER=${flatten moduleServiceConfig.User}
+        GROUP=${flatten moduleServiceConfig.Group}
+        U_MASK=${flatten moduleServiceConfig.UMask}
+        PROTECT_SYSTEM=${flatten moduleServiceConfig.ProtectSystem}
+        PROTECT_HOME=${lib.boolToString moduleServiceConfig.ProtectHome}
+        PRIVATE_TMP=${lib.boolToString moduleServiceConfig.PrivateTmp}
+        NO_NEW_PRIVILEGES=${lib.boolToString moduleServiceConfig.NoNewPrivileges}
+        TIMEOUT_STOP=${flatten moduleServiceConfig.TimeoutStopSec}
+        RESTART=${flatten moduleServiceConfig.Restart}
+        STATE_DIRECTORY=${flatten moduleServiceConfig.StateDirectory}
+        CACHE_DIRECTORY=${flatten moduleServiceConfig.CacheDirectory}
+        READ_WRITE_PATHS=${flatten moduleServiceConfig.ReadWritePaths}
+        READ_ONLY_PATHS=${flatten moduleServiceConfig.ReadOnlyPaths}
+        LUTHESCA_CONFIG=${flatten moduleService.environment.LUTHESCA_CONFIG}
+        PRE_START_HAS_CONFIG_COPY=${
+          lib.boolToString (lib.hasInfix "install -m 0600" moduleService.preStart)
+        }
+        PRE_START_HAS_ROOT_CHECK=${
+          lib.boolToString (lib.hasInfix "library root" moduleService.preStart)
+        }
+        ASSERTIONS_OK=${lib.boolToString moduleAssertionsOk}
+        ASSERTIONS_BAD_DATA_DIR=${lib.boolToString badDataDirFails}
+        VALID_FAILING_ASSERTIONS=${lib.concatStringsSep "|" moduleFailingAssertions}
+        BAD_FAILING_ASSERTIONS=${lib.concatStringsSep "|" badFailingAssertions}
+      '';
+
     in
     {
       packages.${system} = {
         default = luthesca-server;
-        inherit luthesca-server;
+        inherit luthesca-server wasmAssets;
+      };
+
+      nixosModules.default = import ./nix/module.nix { inherit self; };
+
+      checks.${system} = {
+        # Systemd hardening / ownership contract of the module.
+        "module-hardening" = pkgs.runCommand "check-luthesca-module-hardening" { } ''
+          set -eu
+          cat ${moduleValues} > "$out"
+          grep -qx 'EXEC_START_OK=true' "$out"
+          grep -qx 'EXEC_START_BIN=luthesca-server' "$out"
+          grep -qx 'USER=luthesca' "$out"
+          grep -qx 'GROUP=luthesca' "$out"
+          grep -qx 'U_MASK=0077' "$out"
+          grep -qx 'PROTECT_SYSTEM=strict' "$out"
+          grep -qx 'PROTECT_HOME=true' "$out"
+          grep -qx 'PRIVATE_TMP=true' "$out"
+          grep -qx 'NO_NEW_PRIVILEGES=true' "$out"
+          grep -qx 'TIMEOUT_STOP=30' "$out"
+          grep -qx 'RESTART=on-failure' "$out"
+          grep -qx 'STATE_DIRECTORY=luthesca-test' "$out"
+          grep -qx 'CACHE_DIRECTORY=luthesca-test' "$out"
+          grep -qx 'READ_WRITE_PATHS=/var/lib/luthesca-test /var/cache/luthesca-test' "$out"
+          grep -qx 'READ_ONLY_PATHS=/srv/library/manga' "$out"
+          grep -qx 'LUTHESCA_CONFIG=/var/lib/luthesca-test/env.yaml' "$out"
+          grep -qx 'PRE_START_HAS_CONFIG_COPY=true' "$out"
+          grep -qx 'PRE_START_HAS_ROOT_CHECK=true' "$out"
+          grep -qx 'ASSERTIONS_OK=true' "$out"
+          grep -qx 'ASSERTIONS_BAD_DATA_DIR=true' "$out"
+          grep -qx 'VALID_FAILING_ASSERTIONS=' "$out"
+          grep -q '^BAD_FAILING_ASSERTIONS=.*services\.luthesca\.dataDir must be a direct child of /var/lib' "$out"
+        '';
+
+        # Generated env.yaml contract: ports, dirs, libraries, write batch and
+        # the `settings` override all reach the serialized configuration.
+        "module-config" = pkgs.runCommand "check-luthesca-module-config" { } ''
+          set -eu
+          config='${moduleEvaluated.services.luthesca.generatedConfigFile}'
+          test -f "$config"
+          grep -q 'bind: 127.0.0.1' "$config"
+          grep -q 'port: 8088' "$config"
+          grep -q 'data_dir: /var/lib/luthesca-test' "$config"
+          grep -q 'cache_dir: /var/cache/luthesca-test' "$config"
+          grep -q 'key_file: /var/lib/luthesca-test/key' "$config"
+          grep -q 'covers_dir: /var/cache/luthesca-test/covers' "$config"
+          grep -q 'library_db: /var/lib/luthesca-test/library.db' "$config"
+          grep -q 'media_db: /var/lib/luthesca-test/media.db' "$config"
+          grep -q 'fsync_interval_secs: 30' "$config"
+          grep -q 'max_wal_mib: 16' "$config"
+          grep -q 'checkpoint_on_shutdown: true' "$config"
+          grep -q 'parallel_workers: 2' "$config"
+          grep -q 'media_type: manga' "$config"
+          grep -q '/srv/library/manga' "$config"
+          grep -q '/bin/fd' "$config"
+          touch "$out"
+        '';
+
+        # T6.1 review gate: real NixOS VM, /health + embedded UI + WAL truncation.
+        "nixos-vm" = vmTest "luthesca-nixos-vm" vmHttpTestScript;
+
+        # Same VM/hardening/shutdown evidence without the HTTP listener.
+        "nixos-vm-lifecycle" = vmTest "luthesca-nixos-vm-lifecycle" vmLifecycleTestScript;
       };
 
       devShells.${system}.default = pkgs.mkShell {

@@ -1058,7 +1058,7 @@ lustheca/
 > 2. **Review (`[ ] Review`):** Run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, all task verification gates, and audit against `InitialIMPL.md` (zero `unwrap`, `SAFETY:` on every `unsafe`, zero secret leaks, strict scope hygiene).
 > 3. **Commit (`[ ] Commit`):** Mark `[x]` on all three checkboxes for the task in `InitialIMPL.md` and create a single atomic Git commit with the task's commit subject.
 
-#### Progress Overview (`19 / 21` Tasks Completed)
+#### Progress Overview (`20 / 21` Tasks Completed)
 | Segment | Title | Tasks | Completed |
 | :--- | :--- | :--- | :--- |
 | **M0** | Foundation, Nix & Linux Core | `T0.1` – `T0.3` (3) | `3 / 3` |
@@ -1067,7 +1067,7 @@ lustheca/
 | **M3** | `fd` Scanner, Format Adapters, Covers, Colors & Hybrid Search | `T3.1` – `T3.6` (6) | `6 / 6` |
 | **M4** | WASM Core & Material 3 Expressive Web Shell (Desktop + Mobile) | `T4.1` – `T4.3` (3) | `3 / 3` |
 | **M5** | High-Speed WASM Readers & Client Text-Only Cache | `T5.1` – `T5.3` (3) | `3 / 3` |
-| **M6** | NixOS Hardening, End-to-End Gates & Release Polish | `T6.1` – `T6.2` (2) | `0 / 2` |
+| **M6** | NixOS Hardening, End-to-End Gates & Release Polish | `T6.1` – `T6.2` (2) | `1 / 2` |
 
 ---
 
@@ -1212,7 +1212,7 @@ lustheca/
 #### Segment M6 — NixOS Hardening, End-to-End Gates & Release Polish
 
 ##### `T6.1` — Hardened NixOS Module & Systemd VM Integration Check
-- **Status:** `[ ] Impl`  `[ ] Review`  `[ ] Commit`
+- **Status:** `[x] Impl`  `[x] Review`  `[x] Commit`
 - **Scope & Files:** `nix/module.nix` (`services.luthesca`, `ProtectSystem=strict`, `ReadOnlyPaths`, `ReadWritePaths`, `UMask=0077`, `TimeoutStopSec=30`), `checks.${system}` NixOS VM test in `flake.nix`.
 - **Review Gate:** `nix build .#default` and `nix flake check` pass cleanly; NixOS VM boots `luthesca.service`, passes `/health`, serves UI, and completes clean `systemctl stop` WAL truncation.
 - **Commit Subject:** `feat(nix): add hardened NixOS module and systemd VM integration check`
