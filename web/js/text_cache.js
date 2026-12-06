@@ -266,7 +266,8 @@ async function parseChapterResponse(response) {
   } catch {
     return raw; // HTML that merely starts with a brace stays text
   }
-  const body = parsed?.html ?? parsed?.body ?? parsed?.content ?? parsed?.text;
+  const chapter = parsed && typeof parsed === 'object' && typeof parsed.chapter === 'object' ? parsed.chapter : parsed; // D2 envelope
+  const body = chapter?.html ?? chapter?.body ?? chapter?.content ?? chapter?.text;
   if (typeof body !== 'string') throw new TextCacheProtocolError('JSON chapter response has no html/body/content');
   return body;
 }

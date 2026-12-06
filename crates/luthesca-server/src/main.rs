@@ -55,6 +55,7 @@
 #[cfg(not(target_os = "linux"))]
 compile_error!("luthesca-server only supports target_os = \"linux\"");
 
+use std::future::IntoFuture;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -236,8 +237,32 @@ async fn bind_listener(config: &Config) -> Result<TcpListener> {
 /// Merges the state-bearing API router with the stateless T4.1 assets + SPA.
 fn application_router(state: AppState, services: Arc<Services>) -> Router {
     build_router_with_services(state, services)
+        .merge(api_not_found_router())
         .merge(assets::router())
         .fallback(assets::serve_spa)
+}
+
+/// Typed JSON `404` for unknown `/api/...` paths.
+///
+/// The SPA fallback serves `index.html` for extension-less client routes, but
+/// an API path must never fall through to it: the documented "endpoint absent
+/// → 404/410" client branches (e.g. `/api/v1/history`) would otherwise receive
+/// `200 text/html` and silently render empty state instead of their fallback.
+fn api_not_found_router() -> Router {
+    Router::new().route("/api/{*rest}", axum::routing::any(api_not_found))
+}
+
+/// Handler for unknown API routes (see [`api_not_found_router`]).
+async fn api_not_found() -> (axum::http::StatusCode, axum::Json<serde_json::Value>) {
+    (
+        axum::http::StatusCode::NOT_FOUND,
+        axum::Json(serde_json::json!({
+            "error": {
+                "code": "not_found",
+                "message": "unknown API route",
+            }
+        })),
+    )
 }
 
 /// Serves the assembled application until a termination signal arrives, then
@@ -247,6 +272,11 @@ fn application_router(state: AppState, services: Arc<Services>) -> Router {
 /// already-connected browser tabs show the "server stopping" state while the
 /// drain runs. Connections that outlive the drain bound (for example a
 /// long-lived SSE stream) are closed by dropping the server future.
+///
+/// The drain bound starts when the termination signal is observed, **not** at
+/// boot: wrapping the whole serve future in `tokio::time::timeout` would turn
+/// `server.shutdown_drain_secs` into a process lifetime cap and silently stop
+/// a healthy deployment after a few seconds (caught by the real-browser E2E).
 async fn serve_until_shutdown(
     listener: TcpListener,
     app: Router,
@@ -255,8 +285,11 @@ async fn serve_until_shutdown(
     drain_secs: u64,
 ) -> Result<&'static str> {
     // `watch` carries the signal name out of the shutdown future: the server
-    // future owns the receiver, this task keeps the sender for the final read.
-    let (signal_tx, mut signal_rx) = tokio::sync::watch::channel::<Option<&'static str>>(None);
+    // future owns one receiver, the serving task observes a second one purely
+    // to start the drain clock at the right moment.
+    let (signal_tx, signal_rx) = tokio::sync::watch::channel::<Option<&'static str>>(None);
+    let mut drain_rx = signal_rx;
+    let mut observer = signal_tx.subscribe();
     let publisher = signal_tx.clone();
     let events = services.events.clone();
     drop(tokio::spawn(async move {
@@ -269,7 +302,7 @@ async fn serve_until_shutdown(
     }));
 
     let shutdown = async move {
-        if let Err(error) = signal_rx.wait_for(Option::is_some).await {
+        if let Err(error) = drain_rx.wait_for(Option::is_some).await {
             tracing::debug!(%error, "shutdown watcher sender dropped before the signal");
         }
     };
@@ -277,10 +310,27 @@ async fn serve_until_shutdown(
         listener,
         app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown);
+    .with_graceful_shutdown(shutdown)
+    .into_future();
+    tokio::pin!(server);
     let drain_timeout = Duration::from_secs(drain_secs.max(1));
 
-    match tokio::time::timeout(drain_timeout, server).await {
+    // Serve normally until the termination signal is observed.
+    tokio::select! {
+        result = &mut server => {
+            return match result {
+                Ok(()) => {
+                    tracing::info!("HTTP server stopped before a termination signal");
+                    Ok("server stopped")
+                }
+                Err(error) => Err(error).context("the HTTP server failed"),
+            };
+        }
+        _ = observer.wait_for(Option::is_some) => {}
+    }
+
+    // Signal observed: bound only the connection drain.
+    match tokio::time::timeout(drain_timeout, &mut server).await {
         Ok(Ok(())) => tracing::info!(drain_secs, "HTTP connections drained"),
         Ok(Err(error)) => return Err(error).context("the HTTP server failed"),
         Err(_) => tracing::warn!(

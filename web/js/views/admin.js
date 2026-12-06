@@ -23,6 +23,7 @@ import {
   emptyState,
   errorState,
   formatBytes,
+  formatCount,
   formatDuration,
   formatTime,
   h,
