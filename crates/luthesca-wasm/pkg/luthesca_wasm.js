@@ -1,4 +1,91 @@
 /**
+ * Resolved fit rectangle + canvas sizing returned to JS.
+ */
+export class FitResult {
+    static __wrap(ptr) {
+        const obj = Object.create(FitResult.prototype);
+        obj.__wbg_ptr = ptr;
+        FitResultFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        FitResultFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_fitresult_free(ptr, 0);
+    }
+    /**
+     * Canvas backing-store height in device pixels.
+     * @returns {number}
+     */
+    get canvas_height() {
+        const ret = wasm.fitresult_canvas_height(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * Canvas backing-store width in device pixels.
+     * @returns {number}
+     */
+    get canvas_width() {
+        const ret = wasm.fitresult_canvas_width(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * Bitmap pixels → device pixels scale.
+     * @returns {number}
+     */
+    get device_scale() {
+        const ret = wasm.fitresult_device_scale(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * Rendered height in CSS pixels.
+     * @returns {number}
+     */
+    get height() {
+        const ret = wasm.fitresult_height(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * Bitmap pixels → CSS pixels scale.
+     * @returns {number}
+     */
+    get scale() {
+        const ret = wasm.fitresult_scale(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * Rendered width in CSS pixels.
+     * @returns {number}
+     */
+    get width() {
+        const ret = wasm.fitresult_width(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * Left offset in CSS pixels.
+     * @returns {number}
+     */
+    get x() {
+        const ret = wasm.fitresult_x(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * Top offset in CSS pixels.
+     * @returns {number}
+     */
+    get y() {
+        const ret = wasm.fitresult_y(this.__wbg_ptr);
+        return ret;
+    }
+}
+if (Symbol.dispose) FitResult.prototype[Symbol.dispose] = FitResult.prototype.free;
+
+/**
  * Virtualized library grid calculator: one instance per shell view, reused for
  * every scroll event.
  */
@@ -156,6 +243,827 @@ export class GridSlice {
     }
 }
 if (Symbol.dispose) GridSlice.prototype[Symbol.dispose] = GridSlice.prototype.free;
+
+/**
+ * Stateful ring prefetcher + `< 150 MiB` LRU bitmap budget.
+ *
+ * The Worker creates one instance per work, calls [`MangaRing::set_page`] on
+ * every seek, reads [`MangaRing::window`] / [`MangaRing::priority`] to drive
+ * fetches, and passes every decoded bitmap through [`MangaRing::insert`]:
+ * the returned page indices are the ones whose `bitmap.close()` must be called.
+ */
+export class MangaRing {
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        MangaRingFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_mangaring_free(ptr, 0);
+    }
+    /**
+     * Active decoded-bitmap ceiling in bytes.
+     * @returns {number}
+     */
+    bytes_ceiling() {
+        const ret = wasm.mangaring_bytes_ceiling(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * Decoded bytes currently accounted to resident bitmaps.
+     * @returns {number}
+     */
+    bytes_used() {
+        const ret = wasm.mangaring_bytes_used(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * `true` when the page's bitmap is resident.
+     * @param {number} page
+     * @returns {boolean}
+     */
+    contains(page) {
+        const ret = wasm.mangaring_contains(this.__wbg_ptr, page);
+        return ret !== 0;
+    }
+    /**
+     * Current page (0-based), clamped to the work.
+     * @returns {number}
+     */
+    get current() {
+        const ret = wasm.mangaring_current(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * Trims the budget to the ceiling, returning pages to close.
+     * @returns {Uint32Array}
+     */
+    evict() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.mangaring_evict(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var v1 = getArrayU32FromWasm0(r0, r1).slice();
+            wasm.__wbindgen_export2(r0, r1 * 4, 4);
+            return v1;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * Closes bitmaps outside the active ring window.
+     * @returns {Uint32Array}
+     */
+    evict_outside() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.mangaring_evict_outside(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var v1 = getArrayU32FromWasm0(r0, r1).slice();
+            wasm.__wbindgen_export2(r0, r1 * 4, 4);
+            return v1;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * Registers one decoded bitmap. The returned page indices must be closed.
+     *
+     * The page is only resident afterwards when the bitmap fits the ceiling;
+     * the Worker checks [`MangaRing::contains`] to detect rejection.
+     * @param {number} page
+     * @param {number} bytes
+     * @returns {Uint32Array}
+     */
+    insert(page, bytes) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.mangaring_insert(retptr, this.__wbg_ptr, page, bytes);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var v1 = getArrayU32FromWasm0(r0, r1).slice();
+            wasm.__wbindgen_export2(r0, r1 * 4, 4);
+            return v1;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * `true` when the page is a double-page scan (`width > height * 1.15`).
+     * @param {number} width
+     * @param {number} height
+     * @returns {boolean}
+     */
+    is_wide_page(width, height) {
+        const ret = wasm.mangaring_is_wide_page(this.__wbg_ptr, width, height);
+        return ret !== 0;
+    }
+    /**
+     * `ceiling_bytes <= 0` falls back to the §A.1.7 150 MiB ceiling.
+     * @param {number} page_count
+     * @param {number} ceiling_bytes
+     */
+    constructor(page_count, ceiling_bytes) {
+        const ret = wasm.mangaring_new(page_count, ceiling_bytes);
+        this.__wbg_ptr = ret;
+        MangaRingFinalization.register(this, this.__wbg_ptr, this);
+        return this;
+    }
+    /**
+     * Number of pages in the work.
+     * @returns {number}
+     */
+    get page_count() {
+        const ret = wasm.mangaring_page_count(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * Decode/fetch order (current page excluded).
+     * @returns {Uint32Array}
+     */
+    priority() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.mangaring_priority(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var v1 = getArrayU32FromWasm0(r0, r1).slice();
+            wasm.__wbindgen_export2(r0, r1 * 4, 4);
+            return v1;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * Removes one page from accounting (bitmap already closed).
+     * @param {number} page
+     * @returns {boolean}
+     */
+    remove(page) {
+        const ret = wasm.mangaring_remove(this.__wbg_ptr, page);
+        return ret !== 0;
+    }
+    /**
+     * Resident pages (insertion order).
+     * @returns {Uint32Array}
+     */
+    resident() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.mangaring_resident(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var v1 = getArrayU32FromWasm0(r0, r1).slice();
+            wasm.__wbindgen_export2(r0, r1 * 4, 4);
+            return v1;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * Changes the ceiling at runtime (e.g. a memory-pressure profile).
+     * @param {number} bytes
+     */
+    set_ceiling(bytes) {
+        wasm.mangaring_set_ceiling(this.__wbg_ptr, bytes);
+    }
+    /**
+     * Toggles the cover-page offset for double spreads.
+     * @param {boolean} cover_alone
+     */
+    set_cover_alone(cover_alone) {
+        wasm.mangaring_set_cover_alone(this.__wbg_ptr, cover_alone);
+    }
+    /**
+     * Updates the reading direction (`0 = ltr`, `1 = rtl`, `2 = webtoon`).
+     * @param {number} direction
+     */
+    set_direction(direction) {
+        wasm.mangaring_set_direction(this.__wbg_ptr, direction);
+    }
+    /**
+     * Updates the layout mode (`0 = single`, `1 = double`, `2 = webtoon`).
+     * @param {number} mode
+     */
+    set_mode(mode) {
+        wasm.mangaring_set_mode(this.__wbg_ptr, mode);
+    }
+    /**
+     * Moves the prefetch ring to `page` and returns the pages whose
+     * `bitmap.close()` should run because they left the ring window.
+     * @param {number} page
+     * @returns {Uint32Array}
+     */
+    set_page(page) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.mangaring_set_page(retptr, this.__wbg_ptr, page);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var v1 = getArrayU32FromWasm0(r0, r1).slice();
+            wasm.__wbindgen_export2(r0, r1 * 4, 4);
+            return v1;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * Updates the work length (metadata may arrive after `init`).
+     * @param {number} page_count
+     */
+    set_page_count(page_count) {
+        wasm.mangaring_set_page_count(this.__wbg_ptr, page_count);
+    }
+    /**
+     * Read-order page indices of the spread containing `page`; `wide` is a
+     * per-page flag array (`1` = double-page scan) that may be shorter than the
+     * work (unknown pages are treated as normal).
+     * @param {number} page
+     * @param {Uint8Array} wide
+     * @returns {Uint32Array}
+     */
+    spread(page, wide) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            const ptr0 = passArray8ToWasm0(wide, wasm.__wbindgen_export3);
+            const len0 = WASM_VECTOR_LEN;
+            wasm.mangaring_spread(retptr, this.__wbg_ptr, page, ptr0, len0);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var v2 = getArrayU32FromWasm0(r0, r1).slice();
+            wasm.__wbindgen_export2(r0, r1 * 4, 4);
+            return v2;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * Marks a page as most-recently-used (it was painted).
+     * @param {number} page
+     */
+    touch(page) {
+        wasm.mangaring_touch(this.__wbg_ptr, page);
+    }
+    /**
+     * Ring window `[p-1 ..= p+4]` clipped to the work.
+     * @returns {Uint32Array}
+     */
+    window() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.mangaring_window(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var v1 = getArrayU32FromWasm0(r0, r1).slice();
+            wasm.__wbindgen_export2(r0, r1 * 4, 4);
+            return v1;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+}
+if (Symbol.dispose) MangaRing.prototype[Symbol.dispose] = MangaRing.prototype.free;
+
+/**
+ * Warm-night color-grading LUT (identity when `strength == 0`).
+ */
+export class NightLut {
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        NightLutFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_nightlut_free(ptr, 0);
+    }
+    /**
+     * Returns a graded copy of an RGBA byte buffer (alpha preserved).
+     *
+     * Returning a new `Uint8Array` avoids wasm-bindgen's slice-borrow copy
+     * semantics; the Worker writes it back into the `ImageData` buffer.
+     * @param {Uint8Array} rgba
+     * @returns {Uint8Array}
+     */
+    apply(rgba) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            const ptr0 = passArray8ToWasm0(rgba, wasm.__wbindgen_export3);
+            const len0 = WASM_VECTOR_LEN;
+            wasm.nightlut_apply(retptr, this.__wbg_ptr, ptr0, len0);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var v2 = getArrayU8FromWasm0(r0, r1).slice();
+            wasm.__wbindgen_export2(r0, r1 * 1, 1);
+            return v2;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * `true` when the LUT is the identity (nothing to grade).
+     * @returns {boolean}
+     */
+    is_identity() {
+        const ret = wasm.nightlut_is_identity(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
+     * Builds a LUT from `strength` (`0..=1`) and `warmth` (`-1..=1`).
+     * @param {number} strength
+     * @param {number} warmth
+     */
+    constructor(strength, warmth) {
+        const ret = wasm.nightlut_new(strength, warmth);
+        this.__wbg_ptr = ret;
+        NightLutFinalization.register(this, this.__wbg_ptr, this);
+        return this;
+    }
+}
+if (Symbol.dispose) NightLut.prototype[Symbol.dispose] = NightLut.prototype.free;
+
+/**
+ * Deterministic block token stream of one sanitized chapter.
+ */
+export class NovelChapter {
+    static __wrap(ptr) {
+        const obj = Object.create(NovelChapter.prototype);
+        obj.__wbg_ptr = ptr;
+        NovelChapterFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        NovelChapterFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_novelchapter_free(ptr, 0);
+    }
+    /**
+     * Unicode scalar count of block `index`'s plain text.
+     * @param {number} index
+     * @returns {number}
+     */
+    blockChars(index) {
+        const ret = wasm.novelchapter_blockChars(this.__wbg_ptr, index);
+        return ret >>> 0;
+    }
+    /**
+     * Number of top-level blocks (server `BlockRef` count parity).
+     * @returns {number}
+     */
+    get blockCount() {
+        const ret = wasm.novelchapter_blockCount(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * Exclusive UTF-8 byte end of block `index`'s outer HTML span.
+     * @param {number} index
+     * @returns {number}
+     */
+    blockHtmlEnd(index) {
+        const ret = wasm.novelchapter_blockHtmlEnd(this.__wbg_ptr, index);
+        return ret >>> 0;
+    }
+    /**
+     * UTF-8 byte offset of block `index`'s opening tag (server `BlockRef` parity).
+     * @param {number} index
+     * @returns {number}
+     */
+    blockHtmlStart(index) {
+        const ret = wasm.novelchapter_blockHtmlStart(this.__wbg_ptr, index);
+        return ret >>> 0;
+    }
+    /**
+     * Chapter character fraction where block `index` starts (`0.0..=1.0`).
+     * @param {number} index
+     * @returns {number}
+     */
+    blockPct(index) {
+        const ret = wasm.novelchapter_blockPct(this.__wbg_ptr, index);
+        return ret;
+    }
+    /**
+     * Lower-case tag name block `index` was derived from (`p`, `h2`, …).
+     * @param {number} index
+     * @returns {string}
+     */
+    blockTag(index) {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.novelchapter_blockTag(retptr, this.__wbg_ptr, index);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            deferred1_0 = r0;
+            deferred1_1 = r1;
+            return getStringFromWasm0(r0, r1);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            wasm.__wbindgen_export2(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * Plain text of block `index` (equal to the rendered DOM `textContent`).
+     * @param {number} index
+     * @returns {string}
+     */
+    blockText(index) {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.novelchapter_blockText(retptr, this.__wbg_ptr, index);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            deferred1_0 = r0;
+            deferred1_1 = r1;
+            return getStringFromWasm0(r0, r1);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            wasm.__wbindgen_export2(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * UTF-8 byte length of block `index`'s plain text.
+     * @param {number} index
+     * @returns {number}
+     */
+    blockTextBytes(index) {
+        const ret = wasm.novelchapter_blockTextBytes(this.__wbg_ptr, index);
+        return ret >>> 0;
+    }
+    /**
+     * Chapter index passed to [`tokenize_novel_chapter`].
+     * @returns {number}
+     */
+    get chapterIdx() {
+        const ret = wasm.novelchapter_chapterIdx(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * UTF-8 byte length of the tokenized HTML.
+     * @returns {number}
+     */
+    get htmlLength() {
+        const ret = wasm.novelchapter_htmlLength(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * Total Unicode scalar count of the chapter plain text.
+     * @returns {number}
+     */
+    get totalChars() {
+        const ret = wasm.novelchapter_totalChars(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+}
+if (Symbol.dispose) NovelChapter.prototype[Symbol.dispose] = NovelChapter.prototype.free;
+
+/**
+ * Stateful engine: one chapter token stream at the current geometry.
+ */
+export class NovelEngine {
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        NovelEngineFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_novelengine_free(ptr, 0);
+    }
+    /**
+     * Builds the progress anchor for `(blockIdx, intra-block byte offset)`.
+     * @param {number} block_idx
+     * @param {number} char_offset
+     * @returns {any}
+     */
+    anchorAt(block_idx, char_offset) {
+        const ret = wasm.novelengine_anchorAt(this.__wbg_ptr, block_idx, char_offset);
+        return takeObject(ret);
+    }
+    /**
+     * Builds the progress anchor for a visual fraction into a block.
+     * @param {number} block_idx
+     * @param {number} fraction
+     * @returns {any}
+     */
+    anchorAtFraction(block_idx, fraction) {
+        const ret = wasm.novelengine_anchorAtFraction(this.__wbg_ptr, block_idx, fraction);
+        return takeObject(ret);
+    }
+    /**
+     * Number of blocks in the loaded chapter.
+     * @returns {number}
+     */
+    get blockCount() {
+        const ret = wasm.novelengine_blockCount(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * Content-space height of block `index`.
+     * @param {number} index
+     * @returns {number}
+     */
+    blockHeight(index) {
+        const ret = wasm.novelengine_blockHeight(this.__wbg_ptr, index);
+        return ret;
+    }
+    /**
+     * Content-space top of block `index` (`offsetTop` equivalent).
+     * @param {number} index
+     * @returns {number}
+     */
+    blockTop(index) {
+        const ret = wasm.novelengine_blockTop(this.__wbg_ptr, index);
+        return ret;
+    }
+    /**
+     * Content height in CSS pixels for the current geometry.
+     * @returns {number}
+     */
+    get contentHeight() {
+        const ret = wasm.novelengine_contentHeight(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * Loads a sanitized chapter; resets measured geometry to the estimate.
+     * @param {number} chapter_idx
+     * @param {string} html
+     */
+    loadChapter(chapter_idx, html) {
+        const ptr0 = passStringToWasm0(html, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.novelengine_loadChapter(this.__wbg_ptr, chapter_idx, ptr0, len0);
+    }
+    /**
+     * `true` once real DOM measurements replaced the typography estimate.
+     * @returns {boolean}
+     */
+    get measured() {
+        const ret = wasm.novelengine_measured(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
+     * Creates an empty engine (no chapter loaded, 1 empty page).
+     */
+    constructor() {
+        const ret = wasm.novelengine_new();
+        this.__wbg_ptr = ret;
+        NovelEngineFinalization.register(this, this.__wbg_ptr, this);
+        return this;
+    }
+    /**
+     * Anchor at the first line of flipped page `page`.
+     * @param {number} page
+     * @returns {any}
+     */
+    pageAnchor(page) {
+        const ret = wasm.novelengine_pageAnchor(this.__wbg_ptr, page);
+        return takeObject(ret);
+    }
+    /**
+     * Page containing a content-space offset.
+     * @param {number} content_y
+     * @returns {number}
+     */
+    pageAt(content_y) {
+        const ret = wasm.novelengine_pageAt(this.__wbg_ptr, content_y);
+        return ret >>> 0;
+    }
+    /**
+     * Total flipped pages for the current geometry (always `>= 1`).
+     * @returns {number}
+     */
+    get pageCount() {
+        const ret = wasm.novelengine_pageCount(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * Top of flipped page `page` (clamped into range).
+     * @param {number} page
+     * @returns {number}
+     */
+    pageTop(page) {
+        const ret = wasm.novelengine_pageTop(this.__wbg_ptr, page);
+        return ret;
+    }
+    /**
+     * Anchor + page for an arbitrary content-space offset (progress capture).
+     * @param {number} content_y
+     * @returns {any}
+     */
+    positionAt(content_y) {
+        const ret = wasm.novelengine_positionAt(this.__wbg_ptr, content_y);
+        return takeObject(ret);
+    }
+    /**
+     * Resolves a saved anchor into both reader modes (exact scroll + page).
+     * @param {number} block_idx
+     * @param {number} char_offset
+     * @param {number} pct
+     * @returns {any}
+     */
+    resolve(block_idx, char_offset, pct) {
+        const ret = wasm.novelengine_resolve(this.__wbg_ptr, block_idx, char_offset, pct);
+        return takeObject(ret);
+    }
+    /**
+     * In-chapter search ordered by document position.
+     *
+     * Each hit carries the DOM mapping (`charStart`/`charEnd`), the anchor
+     * fields (`byteStart`/`byteEnd`/`pct`) and the restore geometry
+     * (`contentY`/`pageIdx`) so the UI can highlight and jump without a
+     * second lookup.
+     * @param {string} query
+     * @param {number} limit
+     * @returns {any}
+     */
+    search(query, limit) {
+        const ptr0 = passStringToWasm0(query, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.novelengine_search(this.__wbg_ptr, ptr0, len0, limit);
+        return takeObject(ret);
+    }
+    /**
+     * Installs browser-measured block boxes (`[top0, height0, top1, …]`).
+     *
+     * Returns `false` when the array length does not match the block count
+     * (stale measurement); the previous layout is kept untouched.
+     * @param {Float64Array} flat
+     * @returns {boolean}
+     */
+    setMeasuredGeometry(flat) {
+        const ptr0 = passArrayF64ToWasm0(flat, wasm.__wbindgen_export3);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.novelengine_setMeasuredGeometry(this.__wbg_ptr, ptr0, len0);
+        return ret !== 0;
+    }
+    /**
+     * Applies reader typography and recomputes the **estimated** layout.
+     * @param {number} viewport_height
+     * @param {number} viewport_width
+     * @param {number} font_size
+     * @param {number} line_height
+     * @param {number} measure_ch
+     * @param {number} columns
+     */
+    setMetrics(viewport_height, viewport_width, font_size, line_height, measure_ch, columns) {
+        wasm.novelengine_setMetrics(this.__wbg_ptr, viewport_height, viewport_width, font_size, line_height, measure_ch, columns);
+    }
+    /**
+     * Current page height in CSS pixels.
+     * @returns {number}
+     */
+    get viewportHeight() {
+        const ret = wasm.novelengine_viewportHeight(this.__wbg_ptr);
+        return ret;
+    }
+}
+if (Symbol.dispose) NovelEngine.prototype[Symbol.dispose] = NovelEngine.prototype.free;
+
+/**
+ * Spring pan/pinch-zoom camera used by the 60/120 fps render loop.
+ */
+export class PageCamera {
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        PageCameraFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_pagecamera_free(ptr, 0);
+    }
+    /**
+     * Clamps pan so the artwork cannot leave the stage.
+     * @param {number} content_width
+     * @param {number} content_height
+     * @param {number} viewport_width
+     * @param {number} viewport_height
+     */
+    clamp(content_width, content_height, viewport_width, viewport_height) {
+        wasm.pagecamera_clamp(this.__wbg_ptr, content_width, content_height, viewport_width, viewport_height);
+    }
+    /**
+     * Starts an inertia fling (CSS px/s).
+     * @param {number} velocity_x
+     * @param {number} velocity_y
+     */
+    fling(velocity_x, velocity_y) {
+        wasm.pagecamera_fling(this.__wbg_ptr, velocity_x, velocity_y);
+    }
+    /**
+     * CSS `matrix(a, b, c, d, e, f)` values.
+     * @returns {Float64Array}
+     */
+    matrix() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.pagecamera_matrix(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var v1 = getArrayF64FromWasm0(r0, r1).slice();
+            wasm.__wbindgen_export2(r0, r1 * 8, 8);
+            return v1;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * Identity camera (1× zoom, centered).
+     */
+    constructor() {
+        const ret = wasm.pagecamera_new();
+        this.__wbg_ptr = ret;
+        PageCameraFinalization.register(this, this.__wbg_ptr, this);
+        return this;
+    }
+    /**
+     * Adds a drag delta in CSS pixels.
+     * @param {number} dx
+     * @param {number} dy
+     */
+    pan_by(dx, dy) {
+        wasm.pagecamera_pan_by(this.__wbg_ptr, dx, dy);
+    }
+    /**
+     * Current horizontal pan in CSS pixels.
+     * @returns {number}
+     */
+    get pan_x() {
+        const ret = wasm.pagecamera_pan_x(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * Current vertical pan in CSS pixels.
+     * @returns {number}
+     */
+    get pan_y() {
+        const ret = wasm.pagecamera_pan_y(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * Returns to identity (1×, centered).
+     */
+    reset() {
+        wasm.pagecamera_reset(this.__wbg_ptr);
+    }
+    /**
+     * Sets pan immediately (call `clamp` afterwards).
+     * @param {number} x
+     * @param {number} y
+     */
+    set_pan(x, y) {
+        wasm.pagecamera_set_pan(this.__wbg_ptr, x, y);
+    }
+    /**
+     * Sets zoom immediately (clamped to `[1, 8]`).
+     * @param {number} zoom
+     */
+    set_zoom(zoom) {
+        wasm.pagecamera_set_zoom(this.__wbg_ptr, zoom);
+    }
+    /**
+     * Advances the spring by `dt_ms` milliseconds; returns `true` while moving.
+     * @param {number} dt_ms
+     * @returns {boolean}
+     */
+    step(dt_ms) {
+        const ret = wasm.pagecamera_step(this.__wbg_ptr, dt_ms);
+        return ret !== 0;
+    }
+    /**
+     * Current zoom factor.
+     * @returns {number}
+     */
+    get zoom() {
+        const ret = wasm.pagecamera_zoom(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * Pinch/ctrl-wheel zoom keeping `(anchor_x, anchor_y)` fixed.
+     * @param {number} factor
+     * @param {number} anchor_x
+     * @param {number} anchor_y
+     */
+    zoom_at(factor, anchor_x, anchor_y) {
+        wasm.pagecamera_zoom_at(this.__wbg_ptr, factor, anchor_x, anchor_y);
+    }
+}
+if (Symbol.dispose) PageCamera.prototype[Symbol.dispose] = PageCamera.prototype.free;
 
 /**
  * Stateful Material 3 engine: settings knobs, dark/light palettes and the
@@ -637,12 +1545,213 @@ export function layoutGrid(total_items, viewport_width, viewport_height, scroll_
 }
 
 /**
+ * Margin auto-crop detector: returns `[top, right, bottom, left]` source-pixel
+ * insets for a row-major 8-bit luma buffer.
+ * @param {Uint8Array} luma
+ * @param {number} width
+ * @param {number} height
+ * @param {number} threshold
+ * @returns {Uint32Array}
+ */
+export function manga_crop_insets(luma, width, height, threshold) {
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+        const ptr0 = passArray8ToWasm0(luma, wasm.__wbindgen_export3);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.manga_crop_insets(retptr, ptr0, len0, width, height, threshold);
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        var v2 = getArrayU32FromWasm0(r0, r1).slice();
+        wasm.__wbindgen_export2(r0, r1 * 4, 4);
+        return v2;
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+    }
+}
+
+/**
+ * Margin auto-crop detector: returns the retained `[x, y, width, height]`
+ * source rect, or an empty array when the page is blank.
+ * @param {Uint8Array} luma
+ * @param {number} width
+ * @param {number} height
+ * @param {number} threshold
+ * @returns {Uint32Array}
+ */
+export function manga_crop_rect(luma, width, height, threshold) {
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+        const ptr0 = passArray8ToWasm0(luma, wasm.__wbindgen_export3);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.manga_crop_rect(retptr, ptr0, len0, width, height, threshold);
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        var v2 = getArrayU32FromWasm0(r0, r1).slice();
+        wasm.__wbindgen_export2(r0, r1 * 4, 4);
+        return v2;
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+    }
+}
+
+/**
+ * Decoded RGBA footprint `width * height * 4` in bytes.
+ * @param {number} width
+ * @param {number} height
+ * @returns {number}
+ */
+export function manga_decoded_bytes(width, height) {
+    const ret = wasm.manga_decoded_bytes(width, height);
+    return ret;
+}
+
+/**
+ * DPR-aware page-fit rectangle (single page).
+ * @param {number} bitmap_width
+ * @param {number} bitmap_height
+ * @param {number} viewport_width
+ * @param {number} viewport_height
+ * @param {number} dpr
+ * @param {number} mode
+ * @returns {FitResult}
+ */
+export function manga_page_fit(bitmap_width, bitmap_height, viewport_width, viewport_height, dpr, mode) {
+    const ret = wasm.manga_page_fit(bitmap_width, bitmap_height, viewport_width, viewport_height, dpr, mode);
+    return FitResult.__wrap(ret);
+}
+
+/**
+ * Decode/fetch priority for the current page.
+ * @param {number} page
+ * @param {number} page_count
+ * @param {number} mode
+ * @param {number} direction
+ * @param {boolean} cover_alone
+ * @returns {Uint32Array}
+ */
+export function manga_prefetch_priority(page, page_count, mode, direction, cover_alone) {
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+        wasm.manga_prefetch_priority(retptr, page, page_count, mode, direction, cover_alone);
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        var v1 = getArrayU32FromWasm0(r0, r1).slice();
+        wasm.__wbindgen_export2(r0, r1 * 4, 4);
+        return v1;
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+    }
+}
+
+/**
+ * Ring window `[p-1 ..= p+4]` clipped to the work.
+ * @param {number} page
+ * @param {number} page_count
+ * @returns {Uint32Array}
+ */
+export function manga_ring_window(page, page_count) {
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+        wasm.manga_ring_window(retptr, page, page_count);
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        var v1 = getArrayU32FromWasm0(r0, r1).slice();
+        wasm.__wbindgen_export2(r0, r1 * 4, 4);
+        return v1;
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+    }
+}
+
+/**
+ * Read-order page indices of the spread containing `page`.
+ * @param {number} page
+ * @param {number} page_count
+ * @param {number} mode
+ * @param {number} direction
+ * @param {boolean} cover_alone
+ * @param {Uint8Array} wide
+ * @returns {Uint32Array}
+ */
+export function manga_spread(page, page_count, mode, direction, cover_alone, wide) {
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+        const ptr0 = passArray8ToWasm0(wide, wasm.__wbindgen_export3);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.manga_spread(retptr, page, page_count, mode, direction, cover_alone, ptr0, len0);
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        var v2 = getArrayU32FromWasm0(r0, r1).slice();
+        wasm.__wbindgen_export2(r0, r1 * 4, 4);
+        return v2;
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+    }
+}
+
+/**
+ * DPR-aware page-fit rectangle for one half of a double spread.
+ * @param {number} bitmap_width
+ * @param {number} bitmap_height
+ * @param {number} viewport_width
+ * @param {number} viewport_height
+ * @param {number} dpr
+ * @param {number} mode
+ * @returns {FitResult}
+ */
+export function manga_spread_fit(bitmap_width, bitmap_height, viewport_width, viewport_height, dpr, mode) {
+    const ret = wasm.manga_spread_fit(bitmap_width, bitmap_height, viewport_width, viewport_height, dpr, mode);
+    return FitResult.__wrap(ret);
+}
+
+/**
+ * `true` when `width > height * 1.15` (double-page scan).
+ * @param {number} width
+ * @param {number} height
+ * @returns {boolean}
+ */
+export function manga_wide_page(width, height) {
+    const ret = wasm.manga_wide_page(width, height);
+    return ret !== 0;
+}
+
+/**
  * The `PaletteMotion` crossfade duration in milliseconds (160, §B.1.2).
  * @returns {number}
  */
 export function motionDurationMs() {
     const ret = wasm.motionDurationMs();
     return ret;
+}
+
+/**
+ * Version of this engine, surfaced in reader diagnostics.
+ * @returns {string}
+ */
+export function novelEngineVersion() {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+        wasm.novelEngineVersion(retptr);
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        deferred1_0 = r0;
+        deferred1_1 = r1;
+        return getStringFromWasm0(r0, r1);
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+        wasm.__wbindgen_export2(deferred1_0, deferred1_1, 1);
+    }
+}
+
+/**
+ * Default in-chapter search cap (`[i/N]` can display at most this many hits).
+ * @returns {number}
+ */
+export function novelSearchLimit() {
+    const ret = wasm.novelSearchLimit();
+    return ret >>> 0;
 }
 
 /**
@@ -720,6 +1829,18 @@ export function themeCssFromCover(rgba, mode) {
         wasm.__wbindgen_export2(deferred4_0, deferred4_1, 1);
     }
 }
+
+/**
+ * @param {number} chapter_idx
+ * @param {string} html
+ * @returns {NovelChapter}
+ */
+export function tokenizeNovelChapter(chapter_idx, html) {
+    const ptr0 = passStringToWasm0(html, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.tokenizeNovelChapter(chapter_idx, ptr0, len0);
+    return NovelChapter.__wrap(ret);
+}
 function __wbg_get_imports() {
     const import0 = {
         __proto__: null,
@@ -751,6 +1872,14 @@ function __wbg_get_imports() {
             const ret = getObject(arg0).matches;
             return ret;
         },
+        __wbg_new_116be93542d39019: function() {
+            const ret = new Array();
+            return addHeapObject(ret);
+        },
+        __wbg_new_ebe3e0f6837f0879: function() {
+            const ret = new Object();
+            return addHeapObject(ret);
+        },
         __wbg_now_2283802bfbda617e: function(arg0) {
             const ret = getObject(arg0).now();
             return ret;
@@ -763,6 +1892,14 @@ function __wbg_get_imports() {
             const ret = getObject(arg0).performance;
             return isLikeNone(ret) ? 0 : addHeapObject(ret);
         },
+        __wbg_push_adb0107829f02d75: function(arg0, arg1) {
+            const ret = getObject(arg0).push(getObject(arg1));
+            return ret;
+        },
+        __wbg_set_8155bb79a948541b: function() { return handleError(function (arg0, arg1, arg2) {
+            const ret = Reflect.set(getObject(arg0), getObject(arg1), getObject(arg2));
+            return ret;
+        }, arguments); },
         __wbg_static_accessor_GLOBAL_THIS_466428f93b4eaa76: function() {
             const ret = typeof globalThis === 'undefined' ? null : globalThis;
             return isLikeNone(ret) ? 0 : addHeapObject(ret);
@@ -779,7 +1916,12 @@ function __wbg_get_imports() {
             const ret = typeof window === 'undefined' ? null : window;
             return isLikeNone(ret) ? 0 : addHeapObject(ret);
         },
-        __wbindgen_cast_0000000000000001: function(arg0, arg1) {
+        __wbindgen_cast_0000000000000001: function(arg0) {
+            // Cast intrinsic for `F64 -> Externref`.
+            const ret = arg0;
+            return addHeapObject(ret);
+        },
+        __wbindgen_cast_0000000000000002: function(arg0, arg1) {
             // Cast intrinsic for `Ref(String) -> Externref`.
             const ret = getStringFromWasm0(arg0, arg1);
             return addHeapObject(ret);
@@ -798,12 +1940,30 @@ function __wbg_get_imports() {
     };
 }
 
+const FitResultFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_fitresult_free(ptr, 1));
 const GridCalculatorFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_gridcalculator_free(ptr, 1));
 const GridSliceFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_gridslice_free(ptr, 1));
+const MangaRingFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_mangaring_free(ptr, 1));
+const NightLutFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_nightlut_free(ptr, 1));
+const NovelChapterFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_novelchapter_free(ptr, 1));
+const NovelEngineFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_novelengine_free(ptr, 1));
+const PageCameraFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_pagecamera_free(ptr, 1));
 const WasmThemeFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_wasmtheme_free(ptr, 1));
@@ -836,6 +1996,11 @@ function getArrayJsValueFromWasm0(ptr, len) {
         result.push(takeObject(mem.getUint32(i, true)));
     }
     return result;
+}
+
+function getArrayU32FromWasm0(ptr, len) {
+    ptr = ptr >>> 0;
+    return getUint32ArrayMemory0().subarray(ptr / 4, ptr / 4 + len);
 }
 
 function getArrayU8FromWasm0(ptr, len) {
@@ -908,6 +2073,13 @@ function passArray32ToWasm0(arg, malloc) {
 function passArray8ToWasm0(arg, malloc) {
     const ptr = malloc(arg.length * 1, 1) >>> 0;
     getUint8ArrayMemory0().set(arg, ptr / 1);
+    WASM_VECTOR_LEN = arg.length;
+    return ptr;
+}
+
+function passArrayF64ToWasm0(arg, malloc) {
+    const ptr = malloc(arg.length * 8, 8) >>> 0;
+    getFloat64ArrayMemory0().set(arg, ptr / 8);
     WASM_VECTOR_LEN = arg.length;
     return ptr;
 }

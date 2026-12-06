@@ -1,0 +1,346 @@
+/**
+ * Luthesca T5.2 — fixed-page reader surface (`reader_manga.css`).
+ *
+ * Layout/HUD/tap-zone styling for `web/js/reader_manga.js`, built from the T4.2
+ * Material 3 Expressive tokens/components (floating vibrant pill toolbar on
+ * Expanded+, docked toolbar on Compact < 600px, rounded menus, split button).
+ * The page bitmap is painted by the Web Worker into a transferred
+ * OffscreenCanvas; this file only positions/transforms that canvas (60/120 fps
+ * compositor pan/zoom), the selectable PDF text layer, tap zones and the HUD.
+ *
+ * Every colour falls back to a static M3 Resting Dark value so the reader still
+ * renders on the gallery harness (which does not ship the full token engine).
+ */
+
+.manga-reader {
+  --_surface: var(--md-sys-color-surface, #141218);
+  --_surface-container: var(--md-sys-color-surface-container, #211f26);
+  --_surface-container-high: var(--md-sys-color-surface-container-high, #2b2930);
+  --_surface-highest: var(--md-sys-color-surface-container-highest, #36343b);
+  --_on-surface: var(--md-sys-color-on-surface, #e6e0e9);
+  --_on-surface-variant: var(--md-sys-color-on-surface-variant, #cac4d0);
+  --_primary: var(--md-sys-color-primary, #d0bcff);
+  --_on-primary: var(--md-sys-color-on-primary, #381e72);
+  --_outline-variant: var(--md-sys-color-outline-variant, #49454f);
+  --_radius: var(--md-sys-shape-corner-extra-large, 28px);
+  --manga-stage-bg: var(--_surface);
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--manga-stage-bg);
+  color: var(--_on-surface);
+  color-scheme: dark light;
+  isolation: isolate;
+}
+
+.manga-reader[data-night="true"] {
+  --manga-stage-bg: #08070a;
+}
+
+.manga-reader__stage {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  touch-action: none;
+  overscroll-behavior: contain;
+  background: var(--manga-stage-bg);
+  cursor: grab;
+  outline: none;
+}
+
+.manga-reader__stage:focus-visible {
+  outline: 2px solid var(--_primary);
+  outline-offset: -2px;
+}
+
+.manga-reader__layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  /* Matrix scale/pan is applied about the stage center by reader_manga.js. */
+  transform-origin: 50% 50%;
+  will-change: transform;
+  backface-visibility: hidden;
+}
+
+.manga-reader__layer--zoomed {
+  cursor: grab;
+}
+
+.manga-reader__canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: var(--manga-stage-bg);
+  /* High-DPI backing store is sized by the worker (CSS × devicePixelRatio). */
+  image-rendering: auto;
+}
+
+.manga-reader__canvas--night {
+  filter: brightness(0.82) contrast(1.04) sepia(0.22) saturate(0.92);
+}
+
+/* Tap zones — left / center / right (§B.1.4 Compact reader chrome). */
+.manga-reader__tap-zone {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 2;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.manga-reader__tap-zone--left {
+  left: 0;
+  width: 28%;
+}
+
+.manga-reader__tap-zone--center {
+  left: 28%;
+  width: 44%;
+}
+
+.manga-reader__tap-zone--right {
+  right: 0;
+  width: 28%;
+}
+
+.manga-reader__layer--zoomed ~ .manga-reader__tap-zone {
+  /* While magnified the stage is a pan surface; taps still work as page turns. */
+  cursor: grab;
+}
+
+/* Selectable PDF text overlay (invisible text over the raster page). */
+.manga-reader__text-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.manga-reader__text-box {
+  position: absolute;
+  display: block;
+  overflow: hidden;
+  white-space: pre;
+  color: transparent;
+  line-height: 1;
+  cursor: text;
+  /* Keep glyph metrics close to the rasterized PDF words. */
+  font-family: var(--md-sys-typescale-body-font, "Roboto", system-ui, sans-serif);
+  font-weight: 400;
+  letter-spacing: 0;
+  pointer-events: auto;
+}
+
+.manga-reader__text-box::selection {
+  background: var(--_primary);
+  color: var(--_on-primary);
+}
+
+.manga-reader--text-overlay .manga-reader__text-layer {
+  pointer-events: auto;
+}
+
+.manga-reader--text-overlay .manga-reader__tap-zone {
+  pointer-events: none;
+}
+
+/* Prefetch / status indicator. */
+.manga-reader__status {
+  position: absolute;
+  top: max(12px, env(safe-area-inset-top));
+  left: 50%;
+  z-index: 4;
+  translate: -50% 0;
+  pointer-events: none;
+}
+
+.manga-reader__prefetch {
+  display: inline-block;
+  padding: 4px 12px;
+  border-radius: 9999px;
+  background: var(--_surface-container-high);
+  color: var(--_on-surface-variant);
+  font: var(--md-sys-typescale-label-small, 500 11px/16px "Roboto", system-ui, sans-serif);
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.32);
+  opacity: 0.92;
+}
+
+.manga-reader__prefetch[hidden] {
+  display: none;
+}
+
+/* HUD — chrome auto-hides on tap / idle. */
+.manga-reader__hud {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  pointer-events: none;
+  transition: opacity 180ms ease;
+}
+
+.manga-reader__hud > * {
+  pointer-events: auto;
+}
+
+.manga-reader__topbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: max(10px, env(safe-area-inset-top)) 14px 14px;
+  background: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--_surface) 88%, transparent),
+    transparent
+  );
+}
+
+.manga-reader__title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: var(--md-sys-typescale-title-medium, 500 16px/24px "Roboto", system-ui, sans-serif);
+  color: var(--_on-surface);
+}
+
+.manga-reader__spacer {
+  flex: 1;
+}
+
+.manga-reader__back {
+  text-decoration: none;
+  color: inherit;
+  font-size: 22px;
+  line-height: 1;
+}
+
+.manga-reader__bottombar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 auto max(14px, env(safe-area-inset-bottom));
+  padding: 8px 12px;
+  width: min(720px, calc(100% - 24px));
+  border-radius: 9999px;
+  background: var(--_surface-container-high);
+  box-shadow: 0 4px 12px rgb(0 0 0 / 0.36);
+}
+
+.manga-reader__progress {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+}
+
+.manga-reader__scrubber {
+  flex: 1;
+  min-width: 60px;
+  height: 20px;
+  margin: 0;
+  accent-color: var(--_primary);
+  cursor: pointer;
+}
+
+.manga-reader__counter {
+  font: var(--md-sys-typescale-label-medium, 500 12px/16px "Roboto", system-ui, sans-serif);
+  color: var(--_on-surface-variant);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.manga-reader__mode {
+  display: flex;
+  align-items: center;
+}
+
+.manga-reader__menu {
+  min-width: 240px;
+}
+
+.manga-reader--hud-hidden .manga-reader__hud {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 260ms ease;
+}
+
+.manga-reader--hud-hidden .manga-reader__stage {
+  cursor: none;
+}
+
+.manga-reader--hud-hidden .manga-reader__prefetch {
+  opacity: 0.55;
+}
+
+/* Compact mobile: docked full-width toolbar above the safe area. */
+@media (max-width: 599px) {
+  /* Prefetch pill drops below the compact top bar so it never overlaps the
+     title; pinch-zoom replaces the +/- buttons on touch. */
+  .manga-reader__status {
+    top: max(58px, calc(env(safe-area-inset-top) + 52px));
+  }
+
+  .manga-reader [data-action="zoom-in"],
+  .manga-reader [data-action="zoom-out"] {
+    display: none;
+  }
+
+  .manga-reader__bottombar {
+    width: calc(100% - 16px);
+    border-radius: 18px;
+    margin-bottom: max(8px, env(safe-area-inset-bottom));
+    padding: 6px 8px;
+  }
+
+  .manga-reader__tap-zone--left,
+  .manga-reader__tap-zone--right {
+    width: 30%;
+  }
+
+  .manga-reader__tap-zone--center {
+    left: 30%;
+    width: 40%;
+  }
+
+  .manga-reader__title {
+    max-width: 52vw;
+  }
+
+  .manga-reader__scrubber {
+    min-width: 48px;
+  }
+}
+
+/* Expanded+/Large: floating pill is already centered; constrain art measure. */
+@media (min-width: 840px) {
+  .manga-reader__bottombar {
+    margin-bottom: max(20px, env(safe-area-inset-bottom));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .manga-reader__hud,
+  .manga-reader__layer {
+    transition: none !important;
+  }
+}
+
+/* The reader is a full-viewport route surface: the shell hands us the slot. */
+.manga-reader-view {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+}

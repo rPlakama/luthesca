@@ -8,7 +8,7 @@
   "wasm_opt": "132",
   "size_gate_bytes": 358400,
   "files": [
-    {"path": "luthesca_wasm.js", "bytes": 37534, "sha256": "cdce8e86d548a22c0b45b9ecaacbcbc92e580f9bfcbedc71d7856bed5ae70438"},
-    {"path": "luthesca_wasm_bg.wasm", "bytes": 204864, "gzip_bytes": 86642, "sha256": "12f141e570dd42c72a0aa7842dd270273a8fc11785404deb7bb26c4635c09d02"}
+    {"path": "luthesca_wasm.js", "bytes": 76054, "sha256": "a60a4a725aff2416ebbf052c8edfb302fbce3ba9bbc96ffb0dddd3b7ad7f0fc4"},
+    {"path": "luthesca_wasm_bg.wasm", "bytes": 263795, "gzip_bytes": 110697, "sha256": "483ce05a25e6a01e83cb8e5667eee09a25eddd3518f1b8ac3ec252735cc2585b"}
   ]
 }
