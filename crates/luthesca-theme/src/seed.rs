@@ -141,7 +141,9 @@ pub fn extract(pixels: &[Rgb], mode: SourceMode) -> Result<Seed, SeedError> {
 /// pixels exactly like MUSIKA's decoder (`alpha == 255`).
 pub fn extract_rgba8(rgba: &[u8], mode: SourceMode) -> Result<Seed, SeedError> {
     let pixels: Vec<Rgb> = rgba
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .filter(|pixel| pixel[3] == u8::MAX)
         .map(|pixel| Rgb::new(pixel[0], pixel[1], pixel[2]))
         .collect();
