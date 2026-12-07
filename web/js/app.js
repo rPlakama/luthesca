@@ -251,6 +251,7 @@ async function switchAccount(username) {
   state.setupRequired = false;
   state.registrationEnabled = false;
   setThemePreferences(null);
+  document.documentElement.dataset.auth = "anonymous";
   shell.setAccount(null, []);
   shell.setPendingUsername(target);
   try {
@@ -574,6 +575,7 @@ function makeViewContext(context, abort, cleanups) {
     openSearch,
     signOut,
     rerender: () => rerender(),
+    refreshLibraries,
     flushProgressQueue,
     debug: { patch: debugPatch },
     auth: {
@@ -610,6 +612,15 @@ function makeViewContext(context, abort, cleanups) {
 function rerender() {
   if (!router) return Promise.resolve();
   return router.dispatch({ path: location.pathname, search: location.search, replace: true });
+}
+
+async function refreshLibraries() {
+  if (!state.account) return [];
+  try {
+    state.libraries = await api.libraries.list();
+    shell.setAccount(state.account, state.libraries);
+  } catch { /* keep existing list on transient error */ }
+  return state.libraries;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -700,7 +711,7 @@ function registerGlobalEvents() {
       /* fall back to the cached anonymous config */
     }
     shell.notify("Your session expired — sign in again.", { error: true });
-    router.navigate(`/login?next=${encodeURIComponent(location.pathname)}`, { replace: true });
+    router.navigate(`/login?next=${encodeURIComponent(location.pathname + location.search)}`, { replace: true });
   });
   window.addEventListener("luthesca:forbidden", () => {
     shell.notify("You do not have access to that resource.", { error: true });

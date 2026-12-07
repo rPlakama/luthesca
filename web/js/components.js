@@ -307,11 +307,15 @@ function bindMenuTrigger(trigger) {
   });
 }
 
+let menuGlobalsBound = false;
+
 export function initMenus(root = document) {
   const menus = qsa(MENU_SELECTOR, root);
   for (const menu of menus) bindMenu(menu);
   for (const trigger of qsa(MENU_TRIGGER_SELECTOR, root)) bindMenuTrigger(trigger);
 
+  if (menuGlobalsBound) return;
+  menuGlobalsBound = true;
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && openMenuState) { event.preventDefault(); closeOpenMenu(); }
   });

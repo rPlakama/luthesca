@@ -194,7 +194,7 @@ export async function renderAdminLibraries({ panel, ctx, addDisposer }) {
     const menu = h("div", { class: "rounded-menu", id: "menu-scan-actions", popover: "", attrs: { role: "menu", "aria-label": "Scan options" } });
     const choices = [
       ["all", "Scan all libraries", {}],
-      ...libraries.map((library) => [library.id, `Scan ${library.name}`, { library_id: library.id }]),
+      ...libraries.filter((library) => library.enabled).map((library) => [library.id, `Scan ${library.name}`, { library_id: library.id }]),
       ["flush", "Flush write batch (fsync)", "flush"],
     ];
     for (const [value, text, payload] of choices) {
@@ -432,12 +432,19 @@ export async function renderAdminLibraries({ panel, ctx, addDisposer }) {
       }
       dialog.close();
       const libraryId = saved?.id ?? existing?.id ?? draft.id;
-      ctx.shell.notify(editing ? `Library “${payload.name}” updated — scanning…` : "Library added — scanning…");
-      await reload();
-      try {
-        await admin.scan({ library_id: libraryId });
-      } catch (error) {
-        ctx.shell.reportError(error, "The library was saved but the scan could not be started");
+      const shouldScan = !editing || payload.enabled !== false;
+      ctx.shell.notify(
+        editing
+          ? (shouldScan ? `Library “${payload.name}” updated — scanning…` : `Library “${payload.name}” updated.`)
+          : "Library added — scanning…",
+      );
+      await Promise.all([reload(), ctx.refreshLibraries?.()]);
+      if (shouldScan) {
+        try {
+          await admin.scan({ library_id: libraryId });
+        } catch (error) {
+          ctx.shell.reportError(error, "The library was saved but the scan could not be started");
+        }
       }
     }
     save.addEventListener("click", submit);
@@ -492,7 +499,7 @@ export async function renderAdminLibraries({ panel, ctx, addDisposer }) {
       dialog.close();
       const removed = result?.worksRemoved ?? 0;
       ctx.shell.notify(`Library “${library.name}” deleted — ${removed} ${removed === 1 ? "work" : "works"} removed from the catalogue.`);
-      await reload();
+      await Promise.all([reload(), ctx.refreshLibraries?.()]);
     });
     document.body.append(dialog);
     dialog.addEventListener("close", () => {

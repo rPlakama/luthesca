@@ -75,7 +75,14 @@ export async function renderAdmin(ctx) {
 
   const state = { tab: "accounts", scanUnsubscribe: null, diagnosticsTimer: 0 };
   const disposers = [];
+  let tabDisposers = [];
   const addDisposer = (fn) => { if (typeof fn === "function") disposers.push(fn); };
+  const addTabDisposer = (fn) => { if (typeof fn === "function") tabDisposers.push(fn); };
+  const clearTabDisposers = () => {
+    for (const dispose of tabDisposers.splice(0)) {
+      try { dispose(); } catch { /* keep disposing */ }
+    }
+  };
 
   function tabButtons() {
     return [...tabs.querySelectorAll("[data-admin-tab]")];
@@ -83,6 +90,7 @@ export async function renderAdmin(ctx) {
 
   async function selectTab(id, { focus = false } = {}) {
     if (!panelById.has(id)) return;
+    clearTabDisposers();
     state.tab = id;
     for (const [panelId, panel] of panelById) panel.hidden = panelId !== id;
     for (const tabButton of tabButtons()) {
@@ -93,7 +101,7 @@ export async function renderAdmin(ctx) {
     }
     if (id === "accounts") loadAccounts(panelById.get("accounts"));
     else if (id === "libraries") {
-      await renderAdminLibraries({ panel: panelById.get("libraries"), ctx, addDisposer });
+      await renderAdminLibraries({ panel: panelById.get("libraries"), ctx, addDisposer: addTabDisposer });
     } else loadSystem(panelById.get("system"));
   }
 
@@ -146,7 +154,7 @@ export async function renderAdmin(ctx) {
     try {
       const [accounts, libraries] = await Promise.all([
         admin.accounts({ signal: ctx.signal }),
-        librariesApi.list({ signal: ctx.signal }).catch(() => []),
+        admin.libraries.list({ signal: ctx.signal }).catch(() => librariesApi.list({ signal: ctx.signal }).catch(() => [])),
       ]);
       clear(panel);
       const headerRow = h("div", { class: "page-actions" });
@@ -486,6 +494,7 @@ export async function renderAdmin(ctx) {
 
   return () => {
     clearInterval(state.diagnosticsTimer);
+    clearTabDisposers();
     for (const dispose of disposers.splice(0)) {
       try { dispose(); } catch { /* keep disposing */ }
     }
@@ -497,8 +506,12 @@ export async function renderAdmin(ctx) {
 /* ------------------------------------------------------------------------- */
 function normalizeAdminAccount(raw) {
   const libraryIds = raw.library_ids
-    ?? raw.libraries?.map?.((library) => (typeof library === "string" ? library : library.id ?? library.library_id))
-    ?? (raw.account_library_access ?? []).map((grant) => grant.library_id ?? grant.libraryId);
+    ?? raw.libraries
+      ?.filter?.((library) => typeof library === "string" || library?.can_read !== false)
+      ?.map?.((library) => (typeof library === "string" ? library : library.id ?? library.library_id))
+    ?? (raw.account_library_access ?? [])
+      .filter((grant) => grant?.can_read !== false)
+      .map((grant) => grant.library_id ?? grant.libraryId);
   return {
     id: String(raw.id ?? raw.account_id ?? ""),
     username: String(raw.username ?? ""),

@@ -402,8 +402,20 @@ export async function renderLibrary(ctx) {
       : `Showing ${state.works.length.toLocaleString()} works${inLibrarySuffix}`;
   }
 
+  let activeController = null;
+  let requestSeq = 0;
+
   async function loadMore({ reset = false } = {}) {
-    if (state.loading || (state.exhausted && !reset)) return;
+    if (!reset && (state.loading || state.exhausted)) return;
+    if (reset && activeController) {
+      activeController.abort();
+      activeController = null;
+    }
+    const seq = ++requestSeq;
+    const controller = new AbortController();
+    activeController = controller;
+    const onRouteAbort = () => controller.abort();
+    ctx.signal?.addEventListener("abort", onRouteAbort, { once: true });
     state.loading = true;
     if (reset) {
       state.works = [];
@@ -414,6 +426,9 @@ export async function renderLibrary(ctx) {
       state.mediaType = reset.mediaType ?? state.mediaType;
       state.libraryId = reset.libraryId ?? state.libraryId;
     }
+    if (!statusText.isConnected || gridStatus.firstElementChild !== statusText) {
+      gridStatus.replaceChildren(statusText);
+    }
     statusText.textContent = "Loading catalog…";
     try {
       const result = await api.works.list({
@@ -423,7 +438,8 @@ export async function renderLibrary(ctx) {
         mediaType: state.mediaType || undefined,
         libraryId: state.libraryId || undefined,
         sort: state.sort,
-      }, { signal: ctx.signal });
+      }, { signal: controller.signal });
+      if (seq !== requestSeq) return;
       const fresh = result.works;
       state.works = state.nextCursor ? [...state.works, ...fresh] : fresh;
       state.nextCursor = result.nextCursor;
@@ -461,6 +477,7 @@ export async function renderLibrary(ctx) {
       } else {
         await grid.setItems(state.works);
       }
+      if (seq !== requestSeq) return;
       updateStatus();
       if (state.works.length === 0) {
         gridContainer.hidden = true;
@@ -486,6 +503,7 @@ export async function renderLibrary(ctx) {
         gridStatus.replaceChildren(empty);
       }
     } catch (error) {
+      if (seq !== requestSeq || error?.name === "AbortError" || controller.signal.aborted) return;
       gridStatus.replaceChildren(
         errorState({
           title: libraryName ? `Could not load ${libraryName}` : "Could not load the library",
@@ -494,7 +512,11 @@ export async function renderLibrary(ctx) {
         }),
       );
     } finally {
-      state.loading = false;
+      ctx.signal?.removeEventListener("abort", onRouteAbort);
+      if (seq === requestSeq) {
+        state.loading = false;
+        if (activeController === controller) activeController = null;
+      }
     }
   }
 

@@ -220,22 +220,12 @@ export function installSearch(options) {
   const onKeyDown = (event) => {
     switch (event.key) {
       case "ArrowDown":
-      case "j":
         event.preventDefault();
         updateSelection(state.index + 1);
         break;
       case "ArrowUp":
-      case "k":
         event.preventDefault();
         updateSelection(state.index - 1);
-        break;
-      case "Home":
-        event.preventDefault();
-        updateSelection(0);
-        break;
-      case "End":
-        event.preventDefault();
-        updateSelection(state.results.length - 1);
         break;
       case "Enter":
         event.preventDefault();

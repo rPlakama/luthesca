@@ -53,7 +53,7 @@ export async function renderSeries(ctx) {
       try {
         const theme = paletteHandle.theme;
         if (theme && typeof theme.setMode === "function") {
-          theme.setMode(mode, performance.now() / 1000, true);
+          theme.setMode(mode, performance.now(), true);
           if (typeof paletteCancel === "function") {
             paletteCancel();
           }
@@ -303,10 +303,12 @@ function buildSeriesActionsMenu(work, ctx, startChapter) {
     popover: "",
     attrs: { role: "menu", "aria-label": "Reading actions" },
   });
+  const isPages = work.renderPipeline === "pages";
   const items = [
-    { value: "start", label: "Start from Chapter 1" },
-    { value: "jump", label: "Jump to chapter…" },
-    { value: "complete", label: "Mark complete" },
+    { value: "start", label: isPages ? "Start from Page 1" : "Start from Chapter 1", icon: "play" },
+    { value: "jump", label: "Jump to chapter…", icon: "toc" },
+    { value: "collect", label: "Add to collection…", icon: "collections" },
+    { value: "complete", label: "Mark complete", icon: "check" },
   ];
   for (const item of items) {
     const buttonEl = h("button", {
@@ -314,21 +316,35 @@ function buildSeriesActionsMenu(work, ctx, startChapter) {
       type: "button",
       attrs: { role: "menuitem", "data-value": item.value, tabindex: "-1" },
     });
-    buttonEl.append(svg(item.value === "complete" ? "check" : "toc", "menu-item__icon"),
+    buttonEl.append(svg(item.icon, "menu-item__icon"),
       h("span", { class: "menu-item__text", text: item.label }));
     menu.append(buttonEl);
   }
   menu.addEventListener("menuitemselect", async (event) => {
     const action = event.detail?.value;
     if (action === "start") {
-      ctx.navigate(`/reader/${encodeURIComponent(work.id)}?chapter=1`);
+      ctx.navigate(isPages
+        ? `/reader/${encodeURIComponent(work.id)}?page=0`
+        : `/reader/${encodeURIComponent(work.id)}?chapter=1`);
     } else if (action === "jump") {
-      const target = work.chapters.find((chapter) => chapter.idx === startChapter) ?? work.chapters[0];
-      ctx.navigate(`/reader/${encodeURIComponent(work.id)}?chapter=${target?.idx ?? 1}`);
+      const chapterRow = document.querySelector(".chapter-row");
+      if (chapterRow) {
+        chapterRow.scrollIntoView({ behavior: "smooth", block: "center" });
+        chapterRow.focus({ preventScroll: true });
+      } else {
+        const target = work.chapters.find((chapter) => chapter.idx === startChapter) ?? work.chapters[0];
+        ctx.navigate(`/reader/${encodeURIComponent(work.id)}?chapter=${target?.idx ?? 1}`);
+      }
+    } else if (action === "collect") {
+      await openAddToCollectionDialog(work, ctx);
     } else if (action === "complete") {
       try {
-        await api.progress.put(work.id, { chapter_idx: work.chapterCount || 1, pct: 1, completed: true });
+        const payload = isPages
+          ? { chapter_idx: work.chapterCount || 1, page_idx: Math.max(0, (work.pageCount || 1) - 1), pct: 1, completed: true }
+          : { chapter_idx: work.chapterCount || 1, pct: 1, completed: true };
+        await api.progress.put(work.id, payload);
         ctx.shell.notify(`Marked “${work.title}” complete`);
+        ctx.rerender?.();
       } catch (error) {
         ctx.shell.reportError(error, "Could not mark this title complete");
       }
@@ -342,6 +358,58 @@ function buildSeriesActionsMenu(work, ctx, startChapter) {
     });
   }
   return menu;
+}
+
+async function openAddToCollectionDialog(work, ctx) {
+  let rawCollections = [];
+  try {
+    rawCollections = await api.collections.list({ signal: ctx.signal });
+  } catch (error) {
+    ctx.shell.reportError(error, "Could not load your collections");
+    return;
+  }
+  const dialog = h("dialog", { class: "dialog", attrs: { "aria-labelledby": "add-collection-title" } });
+  const body = h("div", { class: "dialog__body stack" });
+  if (rawCollections.length === 0) {
+    body.append(h("p", { class: "muted", text: "You have no collections yet. Create one on the Collections page first." }));
+  } else {
+    for (const col of rawCollections) {
+      const row = h("button", {
+        class: "button button--tonal",
+        type: "button",
+        text: String(col.name ?? col.title ?? "Untitled collection"),
+        on: {
+          click: async () => {
+            try {
+              const detail = await api.collections.get(col.id, { signal: ctx.signal });
+              const existing = (Array.isArray(detail?.items) ? detail.items : [])
+                .map((entry) => String(entry.work_id ?? entry.workId ?? entry.id ?? ""))
+                .filter(Boolean);
+              if (existing.includes(work.id)) {
+                dialog.close();
+                ctx.shell.notify(`“${work.title}” is already in “${col.name}”`);
+                return;
+              }
+              await api.collections.patch(col.id, { items: [...existing, work.id] });
+              dialog.close();
+              ctx.shell.notify(`Added “${work.title}” to “${col.name}”`);
+            } catch (error) {
+              ctx.shell.reportError(error, "Could not update collection");
+            }
+          },
+        },
+      });
+      body.append(row);
+    }
+  }
+  dialog.append(
+    h("div", { class: "dialog__header" }, h("h2", { class: "dialog__heading", id: "add-collection-title", text: "Add to collection" })),
+    body,
+    h("div", { class: "dialog__actions" }, h("button", { class: "button button--text", type: "button", text: "Close", on: { click: () => dialog.close() } })),
+  );
+  document.body.append(dialog);
+  dialog.addEventListener("close", () => dialog.remove(), { once: true });
+  dialog.showModal();
 }
 
 function buildChapterPane(work, ctx) {

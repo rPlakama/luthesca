@@ -82,7 +82,7 @@ export async function renderCollections(ctx) {
 
   function openCreateDialog() {
     const dialog = h("dialog", { class: "dialog", attrs: { "aria-labelledby": "create-collection-title" } });
-    const name = h("input", { class: "text-field", id: "collection-name", attrs: { placeholder: "Collection name", maxlength: "120" } });
+    const name = h("input", { class: "text-field", id: "collection-name", attrs: { placeholder: "Collection name", maxlength: "100" } });
     const description = h("textarea", { class: "textarea-field", id: "collection-description", attrs: { placeholder: "Optional description" } });
     const errorBox = h("p", { class: "form-error", attrs: { role: "alert" }, hidden: true });
     const bodyEl = h("div", { class: "dialog__body stack" });
@@ -101,7 +101,10 @@ export async function renderCollections(ctx) {
         h("button", {
           class: "button button--filled", type: "button", text: "Create",
           on: { click: async () => {
-            const payload = { name: String(name.value ?? "").trim(), description: String(description.value ?? "").trim() };
+            const payload = {
+              name: String(name.value ?? "").trim(),
+              description: String(description.value ?? "").replace(/[\r\n\t]+/g, " ").trim(),
+            };
             if (!payload.name) {
               errorBox.textContent = "Give the collection a name.";
               errorBox.hidden = false;

@@ -94,7 +94,6 @@ export async function renderSettings(ctx) {
     themeButton.addEventListener("click", () => {
       ctx.shell.applyTheme(value);
       syncThemeChips(value);
-      persistPrefs(ctx, { theme: value });
     });
     themeRow.append(themeButton);
   }
@@ -529,13 +528,29 @@ function prettyVariant(value) {
 }
 
 let prefsTimer = 0;
+let pendingPrefsPatch = null;
+function mergePatch(base, incoming) {
+  const merged = { ...(base ?? {}) };
+  for (const [key, value] of Object.entries(incoming ?? {})) {
+    if (value && typeof value === "object" && !Array.isArray(value) && merged[key] && typeof merged[key] === "object" && !Array.isArray(merged[key])) {
+      merged[key] = { ...merged[key], ...value };
+    } else {
+      merged[key] = value;
+    }
+  }
+  return merged;
+}
 function persistPrefs(ctx, patch) {
   if (ctx.account) {
-    ctx.account.prefs = { ...(ctx.account.prefs ?? {}), ...patch };
+    ctx.account.prefs = mergePatch(ctx.account.prefs, patch);
   }
+  pendingPrefsPatch = mergePatch(pendingPrefsPatch, patch);
   clearTimeout(prefsTimer);
   prefsTimer = setTimeout(() => {
-    api.prefs.patch(patch).catch(() => {
+    const toSend = pendingPrefsPatch;
+    pendingPrefsPatch = null;
+    if (!toSend) return;
+    api.prefs.patch(toSend).catch(() => {
       /* preference persistence is best-effort */
     });
   }, 250);

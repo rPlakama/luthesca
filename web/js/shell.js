@@ -590,12 +590,12 @@ export function createShell(handlers = {}) {
       if (!action) return;
       event.preventDefault();
       if (action === "search") handlers.onOpenSearch?.();
-      else if (action === "account" && refs.accountButton) {
+      else if (action === "account" && state.account && refs.accountButton && !refs.accountButton.hidden) {
         openMenu(refs.accountButton, refs.accountMenu, { focus: "first" });
       }
     });
     doc.addEventListener("keydown", handleGlobalKeydown);
-    doc.addEventListener("luthesca:thememodechange", renderThemeState);
+    window.addEventListener("luthesca:thememodechange", renderThemeState);
     window.addEventListener("resize", updateBreakpoint);
     const observer = typeof matchMedia === "function"
       ? matchMedia("(prefers-color-scheme: light)")
