@@ -553,7 +553,7 @@ export async function mountMangaReader(options = {}) {
       else openMenu(trigger, menu);
       return;
     } const action = target.closest("[data-action]");
-    if (!action) return;
+    if (!action || action.dataset.action === "back") return;
     event.preventDefault();
     switch (action.dataset.action) {
       case "prev": previousPage(); break; case "next": nextPage(); break;
@@ -632,7 +632,7 @@ export async function mountMangaReader(options = {}) {
     if (pointers.size < 2) pinchStart = null; if (!wasPan) return;
     panStart = null; const dx = event.clientX - wasPan.x;
     const dy = event.clientY - wasPan.y; if (ensureCamera().zoom <= 1.001 && Math.abs(dx) > SWIPE_THRESHOLD_PX && Math.abs(dx) > Math.abs(dy)) {
-      suppressTapClickUntil = performance.now() + 350; const forward = dx < 0;
+      suppressTapClickUntil = performance.now() + 350; const forward = (dx < 0) !== isRtl();
       if (forward) nextPage(); else previousPage();
       return; }
     if (Math.abs(dx) + Math.abs(dy) > 3) {

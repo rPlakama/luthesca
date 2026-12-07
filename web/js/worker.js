@@ -243,7 +243,8 @@ function layoutFor(page, entry) {
   const split = spread.length > 1;
   const paneWidth = split ? Math.max(1, (state.width - 8) / 2) : state.width;
   const slot = spread.indexOf(page);
-  const paneX = split ? (slot === 0 ? 0 : paneWidth + 8) : 0;
+  const visualSlot = state.direction === 1 ? (spread.length - 1 - slot) : slot;
+  const paneX = split ? (visualSlot === 0 ? 0 : paneWidth + 8) : 0;
   const source = entrySource(entry);
   const fit = fitFor(source.sw, source.sh, split);
   const dest = { x: paneX + fit.x, y: fit.y, width: fit.width, height: fit.height };

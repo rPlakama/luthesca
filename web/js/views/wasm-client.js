@@ -468,15 +468,16 @@ export async function applyWorkPalette(work, options = {}) {
       source = "cache";
     } else {
       const cover = work.coverUrl ?? (typeof options.coverUrl === "string" ? options.coverUrl : null);
-      if (!cover) return null;
+      if (!cover) { theme.free?.(); return null; }
       const rgba = await sampleCoverRgba(cover);
-      if (!rgba) return null;
+      if (!rgba) { theme.free?.(); return null; }
       theme.applySeedRgba(rgba, nowMs(), animate);
       source = "rgba";
     }
     const roleMaps = readEngineRoleMaps(theme, mode);
     const cancel = runCrossfade(theme, { animate });
     document.documentElement.classList.add("palette-motion");
+    let freed = false;
     const handle = {
       mode,
       theme,
@@ -487,6 +488,7 @@ export async function applyWorkPalette(work, options = {}) {
         clearThemeOverrides();
         activePalettes.delete(handle);
         document.documentElement.classList.remove("palette-motion");
+        if (!freed) { freed = true; try { theme.free?.(); } catch { /* already freed */ } }
       },
     };
     activePalettes.add(handle);
@@ -494,6 +496,7 @@ export async function applyWorkPalette(work, options = {}) {
     paintDerivedPaletteRoles(handle, mode);
     return handle;
   } catch (error) {
+    try { theme.free?.(); } catch { /* already freed */ }
     console.info("[wasm] palette application failed:", error?.message ?? error);
     return null;
   }
@@ -609,22 +612,26 @@ export async function gridLayout(totalItems, viewportWidth, viewportHeight, scro
         config.overscanRows,
         config.maxColumns,
       );
-      const slice = calculator.layout(totalItems, viewportWidth, viewportHeight, scrollTop);
-      const positions = Array.from(slice.positions());
-      const result = {
-        start: slice.start,
-        end: slice.end,
-        length: slice.length,
-        columns: slice.columns,
-        rows: slice.rows,
-        cardWidth: slice.cardWidth,
-        cardHeight: slice.cardHeight,
-        totalHeight: slice.totalHeight,
-        positions,
-        source: "wasm",
-      };
-      if (typeof slice.free === "function") slice.free();
-      return result;
+      let slice = null;
+      try {
+        slice = calculator.layout(totalItems, viewportWidth, viewportHeight, scrollTop);
+        const positions = Array.from(slice.positions());
+        return {
+          start: slice.start,
+          end: slice.end,
+          length: slice.length,
+          columns: slice.columns,
+          rows: slice.rows,
+          cardWidth: slice.cardWidth,
+          cardHeight: slice.cardHeight,
+          totalHeight: slice.totalHeight,
+          positions,
+          source: "wasm",
+        };
+      } finally {
+        if (typeof slice?.free === "function") slice.free();
+        if (typeof calculator.free === "function") calculator.free();
+      }
     } catch (error) {
       console.info("[wasm] grid layout failed, using JS fallback:", error?.message ?? error);
     }

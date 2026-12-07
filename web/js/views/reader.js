@@ -112,12 +112,15 @@ async function mountPagesReader(ctx, view, work) {
   const { mountMangaReader } = await import("../reader_manga.js");
   const root = h("div", { class: "reader-mount reader-mount--pages", attrs: { "data-reader": "pages" } });
   view.append(root);
+  const requestedPage = ctx.query.page !== undefined && ctx.query.page !== ""
+    ? Math.max(0, Number(ctx.query.page) || 0)
+    : (work.progress?.pageIdx ?? 0);
   const handle = await mountMangaReader({
     root,
     apiBase: API_BASE,
     workId: work.id,
     work,
-    initialPage: work.progress?.pageIdx ?? 0,
+    initialPage: requestedPage,
     mode: "single",
     direction: work.format === "pdf" ? "ltr" : "rtl",
     coverAlone: true,
@@ -147,6 +150,15 @@ async function mountTextReader(ctx, view, work) {
     progress: work.progress,
     signal: ctx.signal,
     fetch: chapterFetch,
+    onPrefs: (patch) => {
+      if (ctx.account && patch && typeof patch === "object") {
+        ctx.account.prefs = {
+          ...(ctx.account.prefs ?? {}),
+          ...patch,
+          reader: { ...(ctx.account.prefs?.reader ?? {}), ...(patch.reader ?? {}) },
+        };
+      }
+    },
     onChapter: (chapterIdx) => {
       try {
         history.replaceState({}, "", `/reader/${encodeURIComponent(work.id)}?chapter=${chapterIdx}`);

@@ -51,22 +51,26 @@ export function tokenizeChapter(engine, chapterIdx, html) {
 
 /** Copies the wasm class getters into a plain, uniform chapter model. */
 function normalizeWasmChapter(tokenized) {
-  const blocks = [];
-  for (let index = 0; index < tokenized.blockCount; index += 1) {
-    const htmlStart = tokenized.blockHtmlStart(index);
-    blocks.push({
-      block_idx: index,
-      html_start: htmlStart,
-      html_end: tokenized.blockHtmlEnd(index),
-      char_offset: htmlStart, // server BlockRef parity (byte offset of opening tag)
-      text: tokenized.blockText(index),
-      text_bytes: tokenized.blockTextBytes(index),
-      chars: tokenized.blockChars(index),
-      pct: tokenized.blockPct(index),
-      tag: tokenized.blockTag(index),
-    });
+  try {
+    const blocks = [];
+    for (let index = 0; index < tokenized.blockCount; index += 1) {
+      const htmlStart = tokenized.blockHtmlStart(index);
+      blocks.push({
+        block_idx: index,
+        html_start: htmlStart,
+        html_end: tokenized.blockHtmlEnd(index),
+        char_offset: htmlStart, // server BlockRef parity (byte offset of opening tag)
+        text: tokenized.blockText(index),
+        text_bytes: tokenized.blockTextBytes(index),
+        chars: tokenized.blockChars(index),
+        pct: tokenized.blockPct(index),
+        tag: tokenized.blockTag(index),
+      });
+    }
+    return { chapter_idx: tokenized.chapterIdx, html_len: tokenized.htmlLength, total_chars: tokenized.totalChars, blocks };
+  } finally {
+    if (typeof tokenized?.free === "function") tokenized.free();
   }
-  return { chapter_idx: tokenized.chapterIdx, html_len: tokenized.htmlLength, total_chars: tokenized.totalChars, blocks };
 }
 
 /* Server-parity span scanner (same algorithm as the Rust tokenizer) used only
@@ -127,6 +131,12 @@ class FallbackSession {
 
   loadChapter(chapterIdx, html) {
     this.blocks = jsTokenize(chapterIdx, html).blocks;
+    this.measured = false;
+    this.estimate();
+  }
+
+  setBlocks(blocks) {
+    this.blocks = Array.isArray(blocks) ? blocks : [];
     this.measured = false;
     this.estimate();
   }

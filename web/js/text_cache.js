@@ -617,7 +617,7 @@ export class TextCache {
     const requested = [];
     for (let step = 1; step <= fanOut; step += 1) {
       const next = index + step;
-      if (chapterCount !== undefined && chapterCount !== null && next >= chapterCount) break;
+      if (chapterCount !== undefined && chapterCount !== null && next > chapterCount) break;
       requested.push(next);
     }
     const results = [];

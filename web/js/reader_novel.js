@@ -76,6 +76,7 @@ class NovelReader {
     this.timers = { progress: 0, prefs: 0, search: 0, resize: 0 };
     this.wrappers = [];
     this.blockNodes = [];
+    this.onChapter = this.opts.onChapter; this.onProgress = this.opts.onProgress; this.onPrefs = this.opts.onPrefs; this.onStatus = this.opts.onStatus;
     this.listeners = [];
   }
 
@@ -120,7 +121,7 @@ class NovelReader {
   destroy() {
     if (this.disposed) return; this.disposed = true;
     for (const timer of Object.values(this.timers)) if (timer) clearTimeout(timer);
-    if (this.lastPayload) this.sendBeacon(this.lastPayload);
+    this.flushBeacon();
     for (const [target, type, handler, options] of this.listeners.splice(0)) {
       try { target.removeEventListener(type, handler, options); } catch { /* already gone */ }
     }
@@ -131,7 +132,7 @@ class NovelReader {
     if (this.ownsCache && this.cache) {
       try { this.cache.stopProgressReplay?.(); void this.cache.close?.(); } catch { /* best effort */ }
     }
-    clearNode(this.root);
+    try { this.session?.free?.(); } catch { /* already freed */ } this.session = null; clearNode(this.root);
   }
 
   listen(target, type, handler, options) {
@@ -163,7 +164,7 @@ class NovelReader {
     this.chromeRefs.nextChapterButton = this.navRefs.nextButton;
     this.searchRefs = createSearchBar({
       onQuery: () => this.scheduleSearch(),
-      onNext: (delta = 1) => this.jumpMatch(delta),
+      onNext: (delta = 1) => this.jumpMatch(delta), onPrevious: () => this.jumpMatch(-1),
       onClose: () => this.closeSearch(),
     });
     this.settingsRefs = createSettingsDialog({
@@ -249,16 +250,12 @@ class NovelReader {
     }
   }
 
-  /** Routes a shared T4.3/TextCache replay through this reader's CSRF-aware PUT. */
   wireHostCacheProgress() {
     const cache = this.cache;
     if (!cache || typeof cache.flushProgressQueue !== "function") return;
-    // A host callback that already sends CSRF via its own api wrapper is kept when
-    // this reader has no token; otherwise replay goes through putProgress(payload, workId).
-    if (!this.opts.csrfToken && typeof cache._sendProgressFn === "function") return;
+    if (typeof cache._sendProgressFn === "function" || typeof cache._sendProgress === "function") return;
     const send = (workId, payload) => this.putProgress(payload, workId ?? this.opts.workId);
-    if (cache._sendProgressFn !== undefined) cache._sendProgressFn = send;
-    else cache._sendProgress = send;
+    cache._sendProgressFn = send;
   }
 
   async requestJson(path) {
@@ -341,7 +338,7 @@ class NovelReader {
     this.pageIdx = 0;
     this.renderProse();
     this.applySessionMetrics();
-    this.session.loadChapter(this.chapterIdx, this.html);
+    if (this.backend === "wasm") this.session.loadChapter(this.chapterIdx, this.html);
     this.pendingRestore = restore ? progressAnchorOf(this.opts.progress) : null;
     this.updateChrome();
     this.closeSearch();
@@ -395,7 +392,8 @@ class NovelReader {
     }
     this.chapter.total_chars = total;
     this.session.setMetrics(...this.metricsArgs());
-    this.session.loadChapter(this.chapterIdx, this.html);
+    if (typeof this.session.setBlocks === "function") this.session.setBlocks(this.chapter.blocks);
+    else this.session.loadChapter(this.chapterIdx, this.html);
   }
 
   metricsArgs() {
@@ -634,7 +632,7 @@ class NovelReader {
     this.search.hits = Array.isArray(hits) ? [...hits] : [];
     this.search.index = this.search.hits.length > 0 ? 0 : -1;
     this.updateSearchCount();
-    this.applyHighlights();
+    this.applyHighlights(); if (this.search.index >= 0) this.jumpToHit(this.search.hits[this.search.index]);
     return this.search.hits.length;
   }
 
@@ -706,6 +704,7 @@ class NovelReader {
       if (patch[key] !== undefined) this.typography[key] = clamp(Number(patch[key]), ...TYPOGRAPHY_LIMITS[key]);
     }
     this.applyTypography();
+    if (this.ready && !this.disposed) { clearTimeout(this.timers.resize); this.timers.resize = setTimeout(() => { this.timers.resize = 0; void this.refreshLayout(); }, TIMINGS.resize); }
     if (persist) this.persistPrefs();
     return { ...this.typography };
   }
