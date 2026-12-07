@@ -5,6 +5,16 @@ semantic versioning once it leaves 0.x.
 
 ## Unreleased
 
+### Scanner: re-home works when their library/media type changes
+
+- Incremental scans now re-inspect already-catalogued files whose owning
+  library changed (or whose library media type changed) instead of
+  stat-gate-skipping them, while keeping the same `works.id` so progress,
+  bookmarks, tags and collections survive. This fixes the case where an
+  earlier `book`-typed library kept every work after declaring typed
+  Mangas/Novels roots, leaving all badges "Book". The most specific configured
+  root wins for nested roots; only roots in the current scan are touched.
+
 ### Web UI: per-library separation
 
 - The navigation drawer now has a **Libraries** group (heading, "All works" and

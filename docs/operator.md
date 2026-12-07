@@ -443,6 +443,25 @@ The old workaround — ask the operator to edit `env.yaml` and restart — is
 therefore only needed for declarative roots; adding a path to an existing
 library is available directly under **Admin → Libraries & Scanner**.
 
+### Re-homing after library changes
+
+When a file that is already catalogued now belongs to a **different library**
+(or the library's media type changed), the next scan does not skip it as
+"unchanged": it re-inspects the work, keeps the same `works.id` (so reading
+progress, bookmarks, tags and collections survive) and updates its
+`library_id`/`media_type`/series to the newly configured owner. Only roots
+that are part of the scan are re-homed; unrelated libraries are untouched.
+For nested roots the most specific configured root wins.
+
+Typical migration: you previously indexed `/media/literature` as one `book`
+library and now declare `Mangas` (manga) and `Novels` (novel) sub-roots.
+Run a scan for the typed libraries (or Scan All), then **disable** the old
+`book` library in the admin UI — do not delete it before the scan, and avoid
+running a scan scoped to the old library afterwards, because that scan is
+authoritative for its roots and would move the works back. Two libraries
+configured with the *exact same* canonical root are order-dependent (the
+first id wins for full scans); use one root per library.
+
 ### Triggering and reading a scan
 
 - Scans are operator-triggered: **Admin → Libraries & Scanner → Scan All**

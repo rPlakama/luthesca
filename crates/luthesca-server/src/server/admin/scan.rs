@@ -31,7 +31,7 @@
 //! [`Databases::scan_write`]: crate::db::Databases
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -52,6 +52,22 @@ use crate::server::services::{ScanReport, Services, now_ms};
 
 /// A root owner: `(library_id, media_type)`.
 type RootOwner = (String, String);
+
+/// Owner of the most specific configured root containing `path`, mirroring the
+/// scanner's deepest-root attribution (nested roots: longest canonical prefix
+/// wins; two different roots cannot tie because both would be prefixes of the
+/// same path). `None` when the path is outside every root of this scan, which
+/// leaves its gate entry untouched.
+fn root_owner_for<'a>(
+    owners: &'a HashMap<PathBuf, RootOwner>,
+    path: &Path,
+) -> Option<&'a RootOwner> {
+    owners
+        .iter()
+        .filter(|(root, _)| path.starts_with(root))
+        .max_by_key(|(root, _)| root.as_os_str().len())
+        .map(|(_, owner)| owner)
+}
 
 /// What `POST /admin/scan` returns after claiming the slot.
 #[derive(Debug, Serialize)]
@@ -194,10 +210,28 @@ async fn execute(
         options = options.with_root_baseline(root, existing);
     }
 
-    let (gate, existing_ids) = write::load_stat_gate(&state.databases.library_read)
+    // Re-home (bug fix): a gate entry whose stored owner differs from the owner
+    // configured for the most specific scanned root containing it must be
+    // re-inspected, so drop it from the fast-stat gate. Stage 3 then re-extracts
+    // the file and stage 4 upserts the same work id with the new
+    // `library_id`/`media_type`/series. Paths outside this scan's roots (or under
+    // a same-owner root) keep the unchanged fast path.
+    let inputs = write::load_stat_gate(&state.databases.library_read)
         .await
-        .context("failed to build the stat gate")?;
-    let existing_ids = Arc::new(existing_ids);
+        .context("failed to build the stat gate")?
+        .into_scan_inputs(|path, work| {
+            root_owner_for(&owners, path).is_none_or(|(library_id, media_type)| {
+                *library_id == work.library_id && *media_type == work.media_type
+            })
+        });
+    if inputs.rehomed > 0 {
+        tracing::info!(
+            rehomed = inputs.rehomed,
+            "dropped re-homed paths from the stat gate; they will be re-inspected"
+        );
+    }
+    let gate = inputs.gate;
+    let existing_ids = Arc::new(inputs.work_ids);
     let owners = Arc::new(owners);
 
     // Bridge scanner progress into the SSE bus; swallow the stage-2 completion

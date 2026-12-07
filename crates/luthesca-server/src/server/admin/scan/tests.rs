@@ -474,3 +474,324 @@ async fn scan_report_exposes_skipped_raster_images_without_changing_non_media() 
     assert_eq!(json["raster_images"], 1);
     assert_eq!(json["non_media"], 0);
 }
+
+// ---------------------------------------------------------------------------
+// Re-homing of stat-gated works (bug fix: reconfigured library ownership/type)
+// ---------------------------------------------------------------------------
+
+/// Runs one scan (optionally restricted to one library) and returns its report.
+async fn run_scan(deployment: &TestDeployment, library_id: Option<&str>) -> ScanReport {
+    execute(
+        &deployment.state,
+        &deployment.services,
+        library_id,
+        "test-rehome-scan",
+        now_ms(),
+    )
+    .await
+    .expect("scan the synthetic tree")
+}
+
+/// Identity and owner of one persisted work, for the re-home assertions.
+#[derive(Debug, Clone)]
+struct WorkRecord {
+    id: String,
+    library_id: String,
+    media_type: String,
+    series_title: Option<String>,
+    series_library_id: Option<String>,
+}
+
+async fn work_record(state: &AppState, path: &Path) -> Option<WorkRecord> {
+    let row = sqlx::query(
+        "SELECT w.id, w.library_id, w.media_type, s.title AS series_title, \
+         s.library_id AS series_library_id FROM works w \
+         LEFT JOIN series s ON s.id = w.series_id WHERE w.fs_path = ?1",
+    )
+    .bind(canonical_path(path))
+    .fetch_optional(&state.databases.library_read)
+    .await
+    .expect("load persisted work");
+    row.map(|row| WorkRecord {
+        id: row.try_get("id").expect("work id"),
+        library_id: row.try_get("library_id").expect("library id"),
+        media_type: row.try_get("media_type").expect("media type"),
+        series_title: row.try_get("series_title").expect("series title"),
+        series_library_id: row.try_get("series_library_id").expect("series library id"),
+    })
+}
+
+async fn work_count(state: &AppState) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM works")
+        .fetch_one(&state.databases.library_read)
+        .await
+        .expect("count works")
+}
+
+#[tokio::test]
+async fn stat_gate_snapshot_exposes_the_stored_owner_for_rehome_filtering() {
+    let deployment = TestDeployment::new().await;
+    let root = deployment.root("snapshot-root");
+    std::fs::create_dir_all(&root).expect("snapshot root");
+    deployment.add_library("legacy", "book", &root).await;
+    let fs_path = root.join("Vol. 01.cbz");
+    sqlx::query(
+        "INSERT INTO works (id, library_id, media_type, format, render_pipeline, title, \
+         sort_title, fs_path, fs_inode, fs_size, fs_mtime_ns, added_at, updated_at) \
+         VALUES ('work-1', 'legacy', 'book', 'cbz', 'pages', 'Vol. 01', 'vol 01', ?1, \
+         1, 2, 3, 0, 0)",
+    )
+    .bind(fs_path.to_string_lossy().into_owned())
+    .execute(&deployment.state.databases.library_write)
+    .await
+    .expect("seed a catalogued work");
+
+    // The snapshot exposes fingerprint, id **and** stored owner per `fs_path`;
+    // rejecting the entry drops it from the gate but keeps its id for reuse.
+    let inputs = write::load_stat_gate(&deployment.state.databases.library_read)
+        .await
+        .expect("load the catalog snapshot")
+        .into_scan_inputs(|path, work| {
+            assert_eq!(path, fs_path);
+            assert_eq!(work.work_id, "work-1");
+            assert_eq!(work.library_id, "legacy");
+            assert_eq!(work.media_type, "book");
+            assert_eq!(work.fingerprint.size, 2);
+            false
+        });
+    assert_eq!(inputs.rehomed, 1, "the rejected gate entry is dropped");
+    assert!(
+        inputs.gate.is_empty(),
+        "the gate excludes the re-homed path"
+    );
+    assert_eq!(
+        inputs.work_ids.get(&fs_path).map(String::as_str),
+        Some("work-1"),
+        "the id reuse map keeps the dropped path"
+    );
+}
+
+#[test]
+fn root_owner_selection_prefers_the_most_specific_configured_root() {
+    let parent = Path::new("/media/literature");
+    let typed = Path::new("/media/literature/mangas");
+    let owners = HashMap::from([
+        (
+            parent.to_path_buf(),
+            ("literature".to_owned(), "book".to_owned()),
+        ),
+        (
+            typed.to_path_buf(),
+            ("Mangas".to_owned(), "manga".to_owned()),
+        ),
+    ]);
+    assert_eq!(
+        root_owner_for(&owners, &typed.join("Saga/Vol. 01.cbz")).map(|owner| owner.1.as_str()),
+        Some("manga"),
+        "the nested root is more specific than its parent"
+    );
+    assert_eq!(
+        root_owner_for(&owners, &parent.join("novels/Book.epub")).map(|owner| owner.0.as_str()),
+        Some("literature"),
+        "a path only under the parent belongs to the parent"
+    );
+    assert!(
+        root_owner_for(&owners, Path::new("/elsewhere/File.cbz")).is_none(),
+        "paths outside every scanned root are not attributed"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn scan_rehomes_stat_gated_work_when_the_owning_library_changes() {
+    if !fd_available() {
+        eprintln!("fd is not available; skipping the re-home scan test");
+        return;
+    }
+    let deployment = TestDeployment::new().await;
+    let root = deployment.root("shared-root");
+    std::fs::create_dir_all(root.join("Rehomed Saga")).expect("series folder");
+    let file = root.join("Rehomed Saga/Vol. 01.cbz");
+    write_cbz(
+        &file,
+        Some("<ComicInfo><Series>Declared Saga</Series><Number>1</Number></ComicInfo>"),
+    );
+    // An old `book` root and the new typed `manga` root the user reconfigured to
+    // claim the same path.
+    deployment.add_library("legacy", "book", &root).await;
+    deployment.add_library("typed", "manga", &root).await;
+
+    // The old owner catalogues the file as a stat-gated book work.
+    let first = run_scan(&deployment, Some("legacy")).await;
+    assert_eq!(first.updated, 1, "{first:?}");
+    let before = work_record(&deployment.state, &file)
+        .await
+        .expect("legacy work row");
+    assert_eq!(before.library_id, "legacy");
+    assert_eq!(before.media_type, "book");
+
+    // Scanning the new typed owner must re-inspect the unchanged file instead of
+    // reporting it stat-gate-unchanged, and re-home it without a duplicate row.
+    let second = run_scan(&deployment, Some("typed")).await;
+    assert_eq!(second.errors, 0, "{second:?}");
+    assert_eq!(
+        second.unchanged, 0,
+        "the re-homed work is not stat-gate skipped: {second:?}"
+    );
+    assert_eq!(
+        second.changed, 1,
+        "the stat-gated work is re-inspected: {second:?}"
+    );
+    assert_eq!(second.updated, 1, "{second:?}");
+    let after = work_record(&deployment.state, &file)
+        .await
+        .expect("re-homed work row");
+    assert_eq!(after.id, before.id, "the existing work id is reused");
+    assert_eq!(after.library_id, "typed");
+    assert_eq!(after.media_type, "manga");
+    assert_eq!(after.series_title.as_deref(), Some("Declared Saga"));
+    assert_eq!(after.series_library_id.as_deref(), Some("typed"));
+    assert_eq!(
+        work_count(&deployment.state).await,
+        1,
+        "no duplicate work row"
+    );
+
+    // Same-owner fast path is restored for the next scan.
+    let third = run_scan(&deployment, Some("typed")).await;
+    assert_eq!(
+        third.changed, 0,
+        "same-owner scans keep the fast path: {third:?}"
+    );
+    assert_eq!(third.unchanged, 1, "{third:?}");
+    assert_eq!(third.updated, 0, "{third:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn scan_rehomes_work_when_only_the_library_media_type_changes() {
+    if !fd_available() {
+        eprintln!("fd is not available; skipping the media-type re-home test");
+        return;
+    }
+    let deployment = TestDeployment::new().await;
+    let root = deployment.root("media-type-root");
+    std::fs::create_dir_all(root.join("Saga")).expect("series folder");
+    let file = root.join("Saga/Vol. 01.cbz");
+    write_cbz(&file, None);
+    deployment.add_library("lib", "book", &root).await;
+
+    let first = run_scan(&deployment, Some("lib")).await;
+    assert_eq!(first.updated, 1, "{first:?}");
+    let before = work_record(&deployment.state, &file)
+        .await
+        .expect("book work row");
+    assert_eq!(before.media_type, "book");
+
+    // Same library id and root, only the configured media family changes.
+    sqlx::query("UPDATE library_roots SET media_type = 'manga' WHERE id = 'lib'")
+        .execute(&deployment.state.databases.library_write)
+        .await
+        .expect("change the configured media type");
+
+    let second = run_scan(&deployment, Some("lib")).await;
+    assert_eq!(
+        second.unchanged, 0,
+        "a media-type-only change is re-inspected: {second:?}"
+    );
+    assert_eq!(second.updated, 1, "{second:?}");
+    let after = work_record(&deployment.state, &file)
+        .await
+        .expect("manga work row");
+    assert_eq!(after.id, before.id, "the existing work id is reused");
+    assert_eq!(after.library_id, "lib");
+    assert_eq!(after.media_type, "manga");
+    assert_eq!(
+        after.series_title.as_deref(),
+        Some("Saga"),
+        "the manga folder-series fallback now applies"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn scan_leaves_works_outside_the_scanned_roots_untouched() {
+    if !fd_available() {
+        eprintln!("fd is not available; skipping the unrelated-library re-home test");
+        return;
+    }
+    let deployment = TestDeployment::new().await;
+    let scanned = deployment.root("scanned-root");
+    let other = deployment.root("other-root");
+    std::fs::create_dir_all(&scanned).expect("scanned root");
+    std::fs::create_dir_all(&other).expect("other root");
+    let scanned_file = scanned.join("Vol. 01.cbz");
+    let other_file = other.join("Other.epub");
+    write_cbz(&scanned_file, None);
+    write_epub(&other_file, "Other Book", "Jane Doe");
+    deployment.add_library("legacy", "book", &scanned).await;
+    deployment.add_library("unrelated", "book", &other).await;
+
+    let first = run_scan(&deployment, None).await;
+    assert_eq!(first.updated, 2, "{first:?}");
+    let untouched_before = work_record(&deployment.state, &other_file)
+        .await
+        .expect("unrelated work row");
+
+    // A new typed owner for the scanned root must not touch the other library.
+    deployment.add_library("typed", "manga", &scanned).await;
+    let second = run_scan(&deployment, Some("typed")).await;
+    assert_eq!(
+        second.updated, 1,
+        "only the scanned root is re-homed: {second:?}"
+    );
+    let rehomed = work_record(&deployment.state, &scanned_file)
+        .await
+        .expect("re-homed work row");
+    assert_eq!(rehomed.library_id, "typed");
+    assert_eq!(rehomed.media_type, "manga");
+    let untouched_after = work_record(&deployment.state, &other_file)
+        .await
+        .expect("unrelated work row after the scan");
+    assert_eq!(untouched_after.id, untouched_before.id);
+    assert_eq!(untouched_after.library_id, "unrelated");
+    assert_eq!(untouched_after.media_type, "book");
+    assert_eq!(work_count(&deployment.state).await, 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn scan_attributes_nested_roots_to_the_most_specific_owner() {
+    if !fd_available() {
+        eprintln!("fd is not available; skipping the nested-root re-home test");
+        return;
+    }
+    let deployment = TestDeployment::new().await;
+    let parent = deployment.root("literature");
+    let child = parent.join("mangas");
+    std::fs::create_dir_all(child.join("Nested Saga")).expect("nested series folder");
+    let file = child.join("Nested Saga/Vol. 01.cbz");
+    write_cbz(&file, None);
+    deployment.add_library("literature", "book", &parent).await;
+
+    // The old parent library catalogues the file as a book work first.
+    let first = run_scan(&deployment, Some("literature")).await;
+    assert_eq!(first.updated, 1, "{first:?}");
+    let before = work_record(&deployment.state, &file)
+        .await
+        .expect("old work row");
+
+    // The declared typed root is nested below the old root; a full scan must
+    // attribute the file to the deepest root and re-home it to the typed owner.
+    deployment.add_library("Mangas", "manga", &child).await;
+    let second = run_scan(&deployment, None).await;
+    assert_eq!(second.errors, 0, "{second:?}");
+    assert_eq!(
+        second.updated, 1,
+        "the nested typed root wins over the parent: {second:?}"
+    );
+    let after = work_record(&deployment.state, &file)
+        .await
+        .expect("re-homed work row");
+    assert_eq!(after.id, before.id, "the existing work id is reused");
+    assert_eq!(after.library_id, "Mangas");
+    assert_eq!(after.media_type, "manga");
+    assert_eq!(after.series_title.as_deref(), Some("Nested Saga"));
+    assert_eq!(work_count(&deployment.state).await, 1);
+}

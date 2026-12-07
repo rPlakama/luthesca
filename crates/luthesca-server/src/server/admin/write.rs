@@ -75,17 +75,82 @@ pub(crate) async fn load_libraries(
     Ok(libraries)
 }
 
-/// Loads the fast-stat gate plus a `fs_path -> works.id` map for id reuse.
-pub(crate) async fn load_stat_gate(
-    pool: &SqlitePool,
-) -> Result<(StatGate, HashMap<PathBuf, String>)> {
-    let mut gate = StatGate::new();
-    let mut ids: HashMap<PathBuf, String> = HashMap::new();
+/// One catalogued work as a scan-start snapshot exposes it: the stored stat
+/// fingerprint, the id to reuse and the currently recorded owner.
+#[derive(Debug, Clone)]
+pub(crate) struct CataloguedWork {
+    /// Stored `(fs_inode, fs_size, fs_mtime_ns)` for the stage-2 fast-stat gate.
+    pub fingerprint: FileFingerprint,
+    /// Stored `works.id`, reused when the path is re-inspected.
+    pub work_id: String,
+    /// Stored owning `library_roots.id`.
+    pub library_id: String,
+    /// Stored `works.media_type`.
+    pub media_type: String,
+}
+
+/// Everything the catalog records about the files of a scan, keyed by canonical
+/// `fs_path`.
+///
+/// The owner columns let the scan drop fast-stat gate entries whose recorded
+/// owner (library id / media type) no longer matches the configured owner of the
+/// most specific scanned root, so reconfiguring library ownership re-inspects
+/// (and re-homes) already-indexed files on the next scan.
+#[derive(Debug, Default)]
+pub(crate) struct CatalogSnapshot {
+    entries: HashMap<PathBuf, CataloguedWork>,
+}
+
+/// Stage-2 inputs built from a [`CatalogSnapshot`].
+#[derive(Debug)]
+pub(crate) struct ScanInputs {
+    /// Fast-stat gate for the paths that keep the unchanged fast path.
+    pub gate: StatGate,
+    /// `fs_path -> works.id` for **every** catalogued work (id reuse).
+    pub work_ids: HashMap<PathBuf, String>,
+    /// Gate entries dropped because their stored owner no longer matches.
+    pub rehomed: usize,
+}
+
+impl CatalogSnapshot {
+    /// Builds the fast-stat gate and the `fs_path -> works.id` reuse map.
+    ///
+    /// `keep_in_gate` decides which catalogued paths may keep the fast-stat fast
+    /// path. Every path still maps to its existing `works.id`, so a rejected
+    /// entry is re-inspected as changed but reuses the same work row (no
+    /// duplicate `works.id` and no FK-breaking chapter/tag inserts).
+    pub(crate) fn into_scan_inputs(
+        self,
+        mut keep_in_gate: impl FnMut(&Path, &CataloguedWork) -> bool,
+    ) -> ScanInputs {
+        let mut gate = StatGate::new();
+        let mut work_ids = HashMap::with_capacity(self.entries.len());
+        let mut rehomed = 0_usize;
+        for (path, work) in self.entries {
+            if keep_in_gate(&path, &work) {
+                gate.insert(path.clone(), work.fingerprint);
+            } else {
+                rehomed += 1;
+            }
+            work_ids.insert(path, work.work_id);
+        }
+        ScanInputs {
+            gate,
+            work_ids,
+            rehomed,
+        }
+    }
+}
+
+/// Loads the catalogued-work snapshot: stat fingerprints, id reuse and the
+/// stored owner of every `fs_path`.
+pub(crate) async fn load_stat_gate(pool: &SqlitePool) -> Result<CatalogSnapshot> {
+    let mut snapshot = CatalogSnapshot::default();
     let mut after = String::new();
     loop {
         let rows = sqlx::query(
-            "SELECT id, fs_path, fs_inode, fs_size, fs_mtime_ns FROM works \
-             WHERE id > ?1 ORDER BY id LIMIT ?2",
+            "SELECT id, library_id, media_type, fs_path, fs_inode, fs_size, fs_mtime_ns \
+             FROM works WHERE id > ?1 ORDER BY id LIMIT ?2",
         )
         .bind(&after)
         .bind(SCAN_PAGE)
@@ -97,18 +162,23 @@ pub(crate) async fn load_stat_gate(
         };
         after = last.try_get("id")?;
         for row in &rows {
-            let fs_path: String = row.try_get("fs_path")?;
-            let path = PathBuf::from(&fs_path);
-            let fingerprint = FileFingerprint {
-                inode: u64_of(row.try_get::<i64, _>("fs_inode")?),
-                size: u64_of(row.try_get::<i64, _>("fs_size")?),
-                mtime_ns: row.try_get("fs_mtime_ns")?,
-            };
-            gate.insert(path.clone(), fingerprint);
-            ids.insert(path, row.try_get("id")?);
+            let path = PathBuf::from(row.try_get::<String, _>("fs_path")?);
+            snapshot.entries.insert(
+                path,
+                CataloguedWork {
+                    fingerprint: FileFingerprint {
+                        inode: u64_of(row.try_get::<i64, _>("fs_inode")?),
+                        size: u64_of(row.try_get::<i64, _>("fs_size")?),
+                        mtime_ns: row.try_get("fs_mtime_ns")?,
+                    },
+                    work_id: row.try_get("id")?,
+                    library_id: row.try_get("library_id")?,
+                    media_type: row.try_get("media_type")?,
+                },
+            );
         }
     }
-    Ok((gate, ids))
+    Ok(snapshot)
 }
 
 fn u64_of(value: i64) -> u64 {
