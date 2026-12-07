@@ -67,6 +67,13 @@ let
     in
     lib.isAttrs scanner && scanner ? libraries;
 
+  # Evaluation-time syntax check for the free-form `settings` override: catches
+  # unknown env.yaml sections/fields (e.g. a typo like `settings.librar`) before
+  # the generated config is deployed and the service crash-loops on serde's
+  # `deny_unknown_fields`.
+  settingsSchema = import ./settings-schema.nix { inherit lib; };
+  settingsSyntaxErrors = settingsSchema.check userSettings;
+
   # ---------------------------------------------------------------------------
   # Declarative libraries: `services.luthesca.settings.library` attribute set
   # ---------------------------------------------------------------------------
@@ -413,6 +420,12 @@ let
       message = lib.concatStringsSep " | " libraryErrors;
     }
     {
+      assertion = settingsSyntaxErrors == [ ];
+      message = "services.luthesca.settings is not a valid env.yaml override: "
+        + lib.concatStringsSep " | " settingsSyntaxErrors
+        + ". Unknown keys are rejected at evaluation time; the typed schema lives in crates/luthesca-server/src/config/schema.rs (see env.yaml.example), and the reserved module keys are `imperative` and `library`.";
+    }
+    {
       assertion = builtins.length allLibraryIds == builtins.length (lib.unique allLibraryIds);
       message = "services.luthesca library ids must be unique after slugging: rename the colliding settings.library keys or set an explicit id. Ids: ${lib.concatStringsSep ", " allLibraryIds}";
     }
@@ -593,7 +606,13 @@ in
         Two reserved keys are module conveniences, **not** env.yaml keys and not
         serialized: `settings.imperative = true` (alias for the imperative
         mode) and `settings.library` (declarative named libraries, see
-        `settings.library` in the documentation). Example:
+        `settings.library` in the documentation).
+
+        The keys are validated at evaluation time against the typed env.yaml
+        schema (sections, fields and `scanner.libraries[]` entry fields), so a
+        typo like `settings.librar` or `settings.scanner.libaries` fails the
+        build with an actionable message instead of crash-looping the service
+        on a server-side unknown-field error. Example:
 
         ```nix
         settings.library = {

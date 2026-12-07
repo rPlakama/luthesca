@@ -636,6 +636,21 @@ drop-ins or a hand-edited `env.yaml` can still inject declarative roots into
 the server. Keep those out of imperative deployments and use the web UI for
 library management.
 
+### Settings syntax checking
+
+`services.luthesca.settings` is validated at **evaluation time** against the
+typed `env.yaml` schema: top-level sections, their fields, and
+`scanner.libraries[]` entry fields are checked, so a typo such as
+`settings.librar` or `settings.scanner.libaries` fails `nixos-rebuild` with an
+actionable message instead of deploying a service that crash-loops on the
+server's `unknown field` error. The reserved module keys `settings.imperative`
+and `settings.library` are handled separately and are not serialized.
+Value/type validation (ports, paths, enums, …) still happens in the server when
+it loads the configuration; `nix flake check` covers the syntax contract with
+the `module-settings-syntax` check. The syntax check also runs when
+`configFile` is set (that option makes the generated `settings` ignorable, but
+a stale typo still fails the build instead of silently rotting).
+
 ### Declarative libraries by content type (attribute set)
 
 As an alternative to the flat `libraryRoots` list (or in addition to it), the

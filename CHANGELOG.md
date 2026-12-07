@@ -5,6 +5,19 @@ semantic versioning once it leaves 0.x.
 
 ## Unreleased
 
+### NixOS module: settings syntax validation
+
+- The module now checks `services.luthesca.settings` keys at evaluation time
+  against the typed `env.yaml` schema (sections, fields and
+  `scanner.libraries[]` entry fields). Unknown keys such as
+  `settings.librar`/`settings.scanner.libaries`, non-attrset sections and
+  misspelled library entry fields fail the build with a message listing the
+  allowed keys, instead of deploying a service that exits at startup with the
+  server's `unknown field` serde error. Reserved module keys
+  (`settings.imperative`, `settings.library`) are handled separately and are
+  not serialized. New `module-settings-syntax` flake contract check covers the
+  positive and rejection cases.
+
 ### NixOS module: declarative libraries by content type
 
 - `services.luthesca.settings.library` accepts a named attribute set of

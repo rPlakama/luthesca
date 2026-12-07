@@ -747,7 +747,7 @@
 
         # Same VM/hardening/shutdown evidence without the HTTP listener.
         "nixos-vm-lifecycle" = vmTest "luthesca-nixos-vm-lifecycle" vmLifecycleTestScript;
-      };
+      } // (import ./nix/checks-settings-syntax.nix { inherit pkgs lib evalModule; });
 
       devShells.${system}.default = pkgs.mkShell {
         nativeBuildInputs =
