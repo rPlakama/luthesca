@@ -56,6 +56,7 @@ export async function startFixtureServer(options = {}) {
       { id: "col-favourites", account_id: null, name: "Cosy favourites", description: "Rainy-day re-reads.", created_at: 1, updated_at: 2, items: [] },
     ],
     bookmarks: [],
+    history: [],
     preferences: {},
     progress: new Map(),
     scan: { active: false, discovered: 0, updated: 0, thumbnails: 0, errors: 0, elapsed_ms: 0, total: 0 },
@@ -298,6 +299,11 @@ async function handleApi({ request, response, pathname, requestUrl, state, finis
         if (!collection.account_id) collection.account_id = created.id;
       }
       state.collections[0].items = [{ work_id: "w0001" }, { work_id: "w0002" }, { work_id: "w0005" }];
+      const now = Date.now();
+      state.history.push(
+        { id: 1, account_id: created.id, work_id: "w0002", chapter_idx: 1, opened_at: now - 1000 },
+        { id: 2, account_id: created.id, work_id: "w0005", chapter_idx: 1, opened_at: now - 2000 },
+      );
       json(response, 201, { account: publicAccount(created) });
       finish(201);
       return true;
@@ -533,6 +539,14 @@ async function handleApi({ request, response, pathname, requestUrl, state, finis
         completed: Boolean(body.completed),
         updated_at: Date.now(),
       };
+      state.history = state.history.filter((entry) => !(entry.account_id === account.id && entry.work_id === workId));
+      state.history.unshift({
+        id: state.history.length + 1,
+        account_id: account.id,
+        work_id: workId,
+        chapter_idx: work.progress.chapter_idx,
+        opened_at: work.progress.updated_at,
+      });
     }
     json(response, 200, {
       progress: work
@@ -545,6 +559,39 @@ async function handleApi({ request, response, pathname, requestUrl, state, finis
     });
     finish(200);
     return true;
+  }
+
+  // --- History -----------------------------------------------------------
+  if (pathOnly === "/api/v1/history" && method === "GET") {
+    const limit = Math.min(200, Math.max(1, Number(requestUrl.searchParams.get("limit") ?? 50) || 50));
+    const entries = state.history
+      .filter((entry) => entry.account_id === account.id)
+      .sort((left, right) => (right.opened_at ?? 0) - (left.opened_at ?? 0))
+      .map((entry) => {
+        const work = state.works.find((candidate) => candidate.id === entry.work_id);
+        if (!work || !isPermitted(account, work, state)) return null;
+        const summary = workListItem(work, account);
+        return {
+          id: entry.id, work_id: work.id, chapter_idx: entry.chapter_idx,
+          page_idx: summary.progress?.page_idx ?? 0, pct: summary.progress?.pct ?? 0,
+          completed: Boolean(summary.progress?.completed), opened_at: entry.opened_at, work: summary,
+        };
+      })
+      .filter(Boolean)
+      .slice(0, limit);
+    json(response, 200, { history: entries }); finish(200); return true;
+  }
+  if (pathOnly === "/api/v1/history" && method === "DELETE") {
+    state.history = state.history.filter((entry) => entry.account_id !== account.id);
+    json(response, 200, { ok: true }); finish(200); return true;
+  }
+  const historyWorkMatch = pathOnly.match(/^\/api\/v1\/history\/([^/]+)$/);
+  if (historyWorkMatch && method === "DELETE") {
+    const workId = decodeURIComponent(historyWorkMatch[1]);
+    const before = state.history.length;
+    state.history = state.history.filter((entry) => !(entry.account_id === account.id && entry.work_id === workId));
+    if (state.history.length === before) { errorJson(response, 404, "not_found", "History entry not found"); finish(404); return true; }
+    json(response, 200, { ok: true }); finish(200); return true;
   }
 
   // --- Search ------------------------------------------------------------

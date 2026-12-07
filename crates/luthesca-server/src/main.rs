@@ -245,9 +245,8 @@ fn application_router(state: AppState, services: Arc<Services>) -> Router {
 /// Typed JSON `404` for unknown `/api/...` paths.
 ///
 /// The SPA fallback serves `index.html` for extension-less client routes, but
-/// an API path must never fall through to it: the documented "endpoint absent
-/// → 404/410" client branches (e.g. `/api/v1/history`) would otherwise receive
-/// `200 text/html` and silently render empty state instead of their fallback.
+/// an API path must never fall through to it: clients expect a structured
+/// JSON `404` for unknown `/api/...` paths rather than `200 text/html`.
 fn api_not_found_router() -> Router {
     Router::new().route("/api/{*rest}", axum::routing::any(api_not_found))
 }

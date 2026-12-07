@@ -49,6 +49,7 @@ const MAX_LABEL_CHARS: usize = 200;
 const BOOKMARK_PAGE: i64 = 500;
 
 mod collections;
+mod history;
 
 /// The user-state routes.
 pub fn router() -> Router<AppState> {
@@ -66,6 +67,7 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/v1/bookmarks/{id}", delete(delete_bookmark))
         .merge(collections::router())
+        .merge(history::router())
 }
 
 // ---------------------------------------------------------------------------
@@ -134,6 +136,12 @@ async fn update_progress(
         None => existing.as_ref().is_some_and(|row| row.completed),
     };
     let updated_at = now_ms();
+    let mut tx = state
+        .databases
+        .library_write
+        .begin()
+        .await
+        .map_err(|error| ApiError::database("begin progress transaction", error))?;
     sqlx::query(
         "INSERT INTO reading_progress \
          (account_id, work_id, chapter_idx, page_idx, block_idx, char_offset, pct, completed, \
@@ -152,9 +160,13 @@ async fn update_progress(
     .bind(pct)
     .bind(i64::from(completed))
     .bind(updated_at)
-    .execute(&state.databases.library_write)
+    .execute(&mut *tx)
     .await
     .map_err(|error| ApiError::database("upsert reading progress", error))?;
+    history::record_open(&mut tx, &account.id, &work_id, chapter_idx, updated_at).await?;
+    tx.commit()
+        .await
+        .map_err(|error| ApiError::database("commit reading progress", error))?;
     state.databases.bump_write_epoch();
     Ok(Json(ProgressResponse {
         progress: ProgressView {

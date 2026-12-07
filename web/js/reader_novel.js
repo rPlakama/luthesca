@@ -103,10 +103,11 @@ class NovelReader {
     if (anchor && this.progressBelongsToChapter()) {
       this.restoring = true;
       this.restoreAnchor(anchor);
-      requestAnimationFrame(() => { this.restoring = false; });
+      requestAnimationFrame(() => { this.restoring = false; this.queueProgress(); });
     }
     this.ready = true;
     this.updateHud();
+    if (!this.restoring) this.queueProgress();
     const requestedChapter = Math.min(Math.max(1, this.opts.chapterIdx), this.chapterCount());
     // Blank/image-only front/back matter is skipped by the resolver; announce it.
     if (this.chapterIdx !== requestedChapter) this.setStatus(`No readable text in the requested chapter — opened chapter ${this.chapterIdx}.`);
@@ -749,7 +750,7 @@ class NovelReader {
     this.pageIdx = 0;
     await this.loadChapter(index, { restore: false });
     await this.measure();
-    this.updateHud();
+    this.updateHud(); this.queueProgress();
     return this.chapterIdx;
   }
 

@@ -70,6 +70,14 @@ fn main() {
     println!("cargo:rerun-if-env-changed=LUTHESCA_WASM_PKG_DIR");
     println!("cargo:rerun-if-changed={}", web.display());
     println!("cargo:rerun-if-changed={}", wasm_pkg.display());
+    println!(
+        "cargo:rerun-if-changed={}",
+        workspace.join("migrations_library").display()
+    );
+    println!(
+        "cargo:rerun-if-changed={}",
+        workspace.join("migrations_media").display()
+    );
     if web != workspace.join("web") {
         println!(
             "cargo:warning=assets: using LUTHESCA_WEB_DIR={}",

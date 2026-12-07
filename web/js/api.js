@@ -536,6 +536,19 @@ export const collections = {
   // the Axum router exposes no /collections/{id}/items sub-routes.
 };
 
+export const history = {
+  /** GET /api/v1/history — per-account reading history, newest first. */
+  async list(params = {}, options = {}) {
+    return requestData("/history", { ...options, query: { limit: params.limit } });
+  },
+  async clear(options = {}) {
+    return requestData("/history", { ...options, method: "DELETE" });
+  },
+  async remove(workId, options = {}) {
+    return requestData(`/history/${encodeURIComponent(String(workId))}`, { ...options, method: "DELETE" });
+  },
+};
+
 export const prefs = {
   /** PATCH /api/v1/prefs — theme, M3 color knobs, reader typography. */
   async patch(patch, options = {}) {
@@ -760,6 +773,7 @@ export const api = {
   progress,
   bookmarks,
   collections,
+  history,
   prefs,
   search,
   admin,

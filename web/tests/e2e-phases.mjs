@@ -48,7 +48,7 @@ const EXPECTED_HTTP = [
   { status: 401, includes: "/api/v1/auth/me" },
   { status: 401, includes: "/api/v1/auth/login" },
   { status: 410, includes: "/api/v1/setup" },
-  { status: 404, includes: "/api/v1/history" }, { status: 404, includes: "/api/v1/series/series-hollow" },
+  { status: 404, includes: "/api/v1/series/series-hollow" },
 ];
 
 export function isExpectedHttp(status, url) {
@@ -492,7 +492,7 @@ async function checkCollectionsAndHistory(page) {
     debug: window.__luthesca.state.debug.history,
     rows: document.querySelectorAll("#view-root .settings-card").length,
   }))()`);
-  check("history view renders (documented /history fallback when absent)", history.rows > 0, JSON.stringify(history.debug));
+  check("history view renders from GET /api/v1/history", history.rows > 0 && history.debug?.source === "history", JSON.stringify(history.debug));
   await checkOverflow(page, "/history desktop");
 }
 

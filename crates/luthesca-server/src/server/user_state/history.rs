@@ -1,0 +1,288 @@
+//! Per-account reading history (`GET/DELETE /api/v1/history`,
+//! `DELETE /api/v1/history/{work_id}`).
+//!
+//! Split out of [`super`] to keep the user-state handlers well inside the
+//! 800-LOC ceiling. Every query is scoped to `auth.account_id` and filters
+//! works through `readable_library_ids` so revoking a library grant
+//! immediately hides those titles from history (threat T5).
+
+use axum::Router;
+use axum::extract::{Path, Query, State};
+use axum::response::Json;
+use axum::routing::{delete, get};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sqlx::AssertSqlSafe;
+use sqlx::sqlite::{SqliteConnection, SqliteRow};
+
+use crate::server::auth::Authenticated;
+use crate::server::catalog::{ProgressView, cover_url, push_placeholders, readable_library_ids};
+use crate::server::services::{decode, decode_opt};
+use crate::server::{ApiError, AppState};
+
+/// Default history entries returned when `?limit=` is omitted.
+const DEFAULT_HISTORY_LIMIT: i64 = 50;
+/// Hard ceiling on `?limit=` for one history request.
+const MAX_HISTORY_LIMIT: i64 = 200;
+
+/// The reading-history routes.
+pub(super) fn router() -> Router<AppState> {
+    Router::new()
+        .route("/api/v1/history", get(list_history).delete(clear_history))
+        .route("/api/v1/history/{work_id}", delete(delete_history_work))
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct HistoryQuery {
+    limit: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+struct HistoryResponse {
+    history: Vec<HistoryEntryView>,
+}
+
+#[derive(Debug, Serialize)]
+struct HistoryEntryView {
+    id: i64,
+    work_id: String,
+    chapter_idx: i64,
+    page_idx: i64,
+    pct: f64,
+    completed: bool,
+    opened_at: i64,
+    work: HistoryWorkView,
+}
+
+#[derive(Debug, Serialize)]
+struct HistoryWorkView {
+    id: String,
+    library_id: String,
+    series_id: Option<String>,
+    series_title: Option<String>,
+    series_order: Option<f64>,
+    media_type: String,
+    format: String,
+    render_pipeline: String,
+    title: String,
+    author: Option<String>,
+    page_count: i64,
+    chapter_count: i64,
+    cover_id: Option<String>,
+    cover_url: Option<String>,
+    added_at: i64,
+    updated_at: i64,
+    progress: Option<ProgressView>,
+}
+
+/// Records a reading event in `read_history`, coalescing consecutive updates
+/// for the same work into the latest row so rapid page/scroll saves do not
+/// bloat the table.
+pub(super) async fn record_open(
+    conn: &mut SqliteConnection,
+    account_id: &str,
+    work_id: &str,
+    chapter_idx: i64,
+    opened_at: i64,
+) -> Result<(), ApiError> {
+    let latest = sqlx::query(
+        "SELECT id, work_id FROM read_history \
+         WHERE account_id = ?1 \
+         ORDER BY opened_at DESC, id DESC LIMIT 1",
+    )
+    .bind(account_id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(|error| ApiError::database("load latest read history", error))?;
+
+    if let Some(row) = latest {
+        let latest_id: i64 = decode(&row, "id")?;
+        let latest_work: String = decode(&row, "work_id")?;
+        if latest_work == work_id {
+            sqlx::query("UPDATE read_history SET chapter_idx = ?1, opened_at = ?2 WHERE id = ?3")
+                .bind(chapter_idx)
+                .bind(opened_at)
+                .bind(latest_id)
+                .execute(&mut *conn)
+                .await
+                .map_err(|error| ApiError::database("update read history", error))?;
+            return Ok(());
+        }
+    }
+
+    sqlx::query(
+        "INSERT INTO read_history (account_id, work_id, chapter_idx, opened_at) \
+         VALUES (?1, ?2, ?3, ?4)",
+    )
+    .bind(account_id)
+    .bind(work_id)
+    .bind(chapter_idx)
+    .bind(opened_at)
+    .execute(&mut *conn)
+    .await
+    .map_err(|error| ApiError::database("insert read history", error))?;
+    Ok(())
+}
+
+/// `GET /api/v1/history`: deduplicated per-work reading history, newest first.
+async fn list_history(
+    State(state): State<AppState>,
+    Authenticated(session): Authenticated,
+    Query(query): Query<HistoryQuery>,
+) -> Result<Json<HistoryResponse>, ApiError> {
+    let limit = history_limit(query.limit);
+    let allowed = readable_library_ids(&state, &session.account).await?;
+    if allowed.is_empty() {
+        return Ok(Json(HistoryResponse {
+            history: Vec::new(),
+        }));
+    }
+
+    let mut sql = String::from(
+        "WITH latest AS ( \
+             SELECT rh.id, rh.work_id, rh.chapter_idx, rh.opened_at, \
+                    ROW_NUMBER() OVER ( \
+                        PARTITION BY rh.work_id \
+                        ORDER BY rh.opened_at DESC, rh.id DESC \
+                    ) AS rn \
+             FROM read_history rh \
+             JOIN works w ON w.id = rh.work_id \
+             WHERE rh.account_id = ? AND w.library_id IN (",
+    );
+    push_placeholders(&mut sql, allowed.len());
+    sql.push_str(
+        ") \
+         ) \
+         SELECT l.id, l.work_id, l.chapter_idx, l.opened_at, \
+                w.library_id, w.series_id, w.series_order, w.media_type, w.format, \
+                w.render_pipeline, w.title, w.author, w.page_count, w.chapter_count, \
+                w.cover_id, w.added_at, w.updated_at, s.title AS series_title, \
+                p.chapter_idx AS p_chapter_idx, p.page_idx AS p_page_idx, \
+                p.block_idx AS p_block_idx, p.char_offset AS p_char_offset, \
+                p.pct AS p_pct, p.completed AS p_completed, p.updated_at AS p_updated_at \
+         FROM latest l \
+         JOIN works w ON w.id = l.work_id \
+         LEFT JOIN series s ON s.id = w.series_id \
+         LEFT JOIN reading_progress p ON p.work_id = w.id AND p.account_id = ? \
+         WHERE l.rn = 1 \
+         ORDER BY l.opened_at DESC, l.id DESC \
+         LIMIT ?",
+    );
+
+    let mut statement = sqlx::query(AssertSqlSafe(sql)).bind(&session.account.id);
+    for library_id in &allowed {
+        statement = statement.bind(library_id);
+    }
+    let rows = statement
+        .bind(&session.account.id)
+        .bind(limit)
+        .fetch_all(&state.databases.library_read)
+        .await
+        .map_err(|error| ApiError::database("list read history", error))?;
+
+    let mut history = Vec::with_capacity(rows.len());
+    for row in &rows {
+        history.push(entry_from_row(row)?);
+    }
+    Ok(Json(HistoryResponse { history }))
+}
+
+/// `DELETE /api/v1/history`: clears all reading history for the calling account.
+async fn clear_history(
+    State(state): State<AppState>,
+    Authenticated(session): Authenticated,
+) -> Result<Json<Value>, ApiError> {
+    let deleted = sqlx::query("DELETE FROM read_history WHERE account_id = ?1")
+        .bind(&session.account.id)
+        .execute(&state.databases.library_write)
+        .await
+        .map_err(|error| ApiError::database("clear read history", error))?;
+    if deleted.rows_affected() > 0 {
+        state.databases.bump_write_epoch();
+    }
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "deleted": deleted.rows_affected(),
+    })))
+}
+
+/// `DELETE /api/v1/history/{work_id}`: removes one work from the calling account's history.
+async fn delete_history_work(
+    State(state): State<AppState>,
+    Authenticated(session): Authenticated,
+    Path(work_id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let deleted = sqlx::query("DELETE FROM read_history WHERE account_id = ?1 AND work_id = ?2")
+        .bind(&session.account.id)
+        .bind(&work_id)
+        .execute(&state.databases.library_write)
+        .await
+        .map_err(|error| ApiError::database("delete read history work", error))?;
+    if deleted.rows_affected() == 0 {
+        return Err(ApiError::NotFound);
+    }
+    state.databases.bump_write_epoch();
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "deleted": deleted.rows_affected(),
+    })))
+}
+
+fn history_limit(raw: Option<i64>) -> i64 {
+    raw.unwrap_or(DEFAULT_HISTORY_LIMIT)
+        .clamp(1, MAX_HISTORY_LIMIT)
+}
+
+fn entry_from_row(row: &SqliteRow) -> Result<HistoryEntryView, ApiError> {
+    let work_id: String = decode(row, "work_id")?;
+    let cover_id: Option<String> = decode_opt(row, "cover_id")?;
+    let progress = progress_from_row(row)?;
+    let chapter_idx: i64 = decode(row, "chapter_idx")?;
+    let page_idx = progress.as_ref().map_or(0, |p| p.page_idx);
+    let pct = progress.as_ref().map_or(0.0, |p| p.pct);
+    let completed = progress.as_ref().is_some_and(|p| p.completed);
+    let work = HistoryWorkView {
+        cover_url: cover_url(&work_id, cover_id.as_deref()),
+        id: work_id.clone(),
+        library_id: decode(row, "library_id")?,
+        series_id: decode_opt(row, "series_id")?,
+        series_title: decode_opt(row, "series_title")?,
+        series_order: decode_opt(row, "series_order")?,
+        media_type: decode(row, "media_type")?,
+        format: decode(row, "format")?,
+        render_pipeline: decode(row, "render_pipeline")?,
+        title: decode(row, "title")?,
+        author: decode_opt(row, "author")?,
+        page_count: decode(row, "page_count")?,
+        chapter_count: decode(row, "chapter_count")?,
+        cover_id,
+        added_at: decode(row, "added_at")?,
+        updated_at: decode(row, "updated_at")?,
+        progress,
+    };
+    Ok(HistoryEntryView {
+        id: decode(row, "id")?,
+        work_id,
+        chapter_idx,
+        page_idx,
+        pct,
+        completed,
+        opened_at: decode(row, "opened_at")?,
+        work,
+    })
+}
+
+fn progress_from_row(row: &SqliteRow) -> Result<Option<ProgressView>, ApiError> {
+    let Some(pct) = decode_opt::<f64>(row, "p_pct")? else {
+        return Ok(None);
+    };
+    Ok(Some(ProgressView {
+        chapter_idx: decode_opt(row, "p_chapter_idx")?.unwrap_or(1),
+        page_idx: decode_opt(row, "p_page_idx")?.unwrap_or(0),
+        block_idx: decode_opt(row, "p_block_idx")?.unwrap_or(0),
+        char_offset: decode_opt(row, "p_char_offset")?.unwrap_or(0),
+        pct,
+        completed: decode_opt::<i64>(row, "p_completed")?.unwrap_or(0) != 0,
+        updated_at: decode_opt(row, "p_updated_at")?.unwrap_or(0),
+    }))
+}

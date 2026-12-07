@@ -701,7 +701,7 @@ async function main() {
     const entry = params.entry ?? {};
     if (entry.level !== "error") return;
     if (entry.url && isExpectedHttp(entry.source === "network" ? 401 : 0, entry.url)) return;
-    if (entry.url && (entry.url.includes("/api/v1/history") || entry.url.includes("/api/v1/series/series-hollow"))) return;
+    if (entry.url && entry.url.includes("/api/v1/series/series-hollow")) return;
     consoleErrors.push(`${entry.source ?? "log"}: ${entry.text ?? ""}`.slice(0, 300));
   });
   client.on("Network.responseReceived", (params) => {

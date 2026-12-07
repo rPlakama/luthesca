@@ -11,6 +11,7 @@
 
 import { api } from "../api.js";
 import { initMenus, initSplitButtons } from "../components.js";
+import { normalizeHistory } from "./normalize.js";
 import {
   clear,
   button,
@@ -192,12 +193,14 @@ export async function renderHome(ctx) {
 
   try {
     const [continueResult, recentResult] = await Promise.allSettled([
-      api.works.list({ sort: "updated", limit: 12 }, { signal: ctx.signal }),
+      api.history.list({ limit: 24 }, { signal: ctx.signal }),
       api.works.list({ sort: "added", limit: 12 }, { signal: ctx.signal }),
     ]);
     const recent = recentResult.status === "fulfilled" ? recentResult.value.works : [];
     const inProgress = continueResult.status === "fulfilled"
-      ? continueResult.value.works.filter((work) => work.progress && pct(work.progress) > 0 && !work.progress.completed)
+      ? normalizeHistory(continueResult.value)
+        .map((entry) => entry.work)
+        .filter((work) => work && !work.progress?.completed)
       : [];
     clear(skeletons);
     if (inProgress.length > 0) {

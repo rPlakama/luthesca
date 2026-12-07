@@ -1,11 +1,10 @@
 /**
  * Luthesca — Reading history (T4.3 §B.1.5).
  *
- * §3.2 does not (yet) bless a dedicated history endpoint, so the view tries
- * `GET /api/v1/history` first and falls back to the contract-guaranteed
- * `/api/v1/works?sort=recent` + per-work `progress` when the endpoint is
- * absent (404/410). This keeps the History route functional today and makes
- * the real handler a drop-in upgrade (integration hook for T3.6).
+ * Reads `GET /api/v1/history` (deduplicated per-work reading history, newest
+ * first), lets the user remove one title (`DELETE /api/v1/history/{work_id}`)
+ * or clear their history (`DELETE /api/v1/history`), and retains a sorted
+ * `/works` fallback for compatibility if an older server returns 404/410.
  *
  * No bundler, no framework, no inline handlers.
  */
@@ -34,7 +33,8 @@ export async function renderHistory(ctx) {
     h("h1", { class: "page-title", text: "History" }),
     h("p", { class: "page-subtitle", text: "Everything you opened recently, newest first." }),
   );
-  header.append(headerText);
+  const headerActions = h("div", { class: "page-actions" });
+  header.append(headerText, headerActions);
   page.append(header);
   const listHost = h("div", { class: "stack" });
   page.append(listHost);
@@ -44,12 +44,13 @@ export async function renderHistory(ctx) {
 
   async function load() {
     clear(listHost);
+    clear(headerActions);
     listHost.append(h("p", { class: "muted", text: "Loading reading history…" }));
     try {
       let entries = [];
       let source = "history";
       try {
-        const payload = await api.requestData("/history", { signal: ctx.signal });
+        const payload = await api.history.list({ limit: 100 }, { signal: ctx.signal });
         entries = normalizeHistory(payload);
       } catch (error) {
         if (error?.status !== 404 && error?.status !== 410) throw error;
@@ -57,6 +58,21 @@ export async function renderHistory(ctx) {
         entries = await loadFromWorks(ctx);
       }
       clear(listHost);
+      if (source === "history" && entries.length > 0) {
+        headerActions.append(button("Clear history", {
+          variant: "outlined",
+          icon: "trash",
+          onClick: async () => {
+            try {
+              await api.history.clear({ signal: ctx.signal });
+              ctx.shell?.notify("Reading history cleared.");
+              await load();
+            } catch (error) {
+              ctx.shell?.reportError(error, "Could not clear history.");
+            }
+          },
+        }));
+      }
       if (entries.length === 0) {
         listHost.append(emptyState({
           title: "No reading history yet",
@@ -66,7 +82,12 @@ export async function renderHistory(ctx) {
         }));
       } else {
         const timeline = h("div", { class: "stack" });
-        for (const entry of entries) timeline.append(historyRow(entry, ctx));
+        for (const entry of entries) {
+          timeline.append(historyRow(entry, ctx, {
+            canRemove: source === "history",
+            onRemoved: () => load(),
+          }));
+        }
         listHost.append(timeline);
       }
       if (ctx.debug) ctx.debug.patch("history", { count: entries.length, source });
@@ -95,10 +116,11 @@ async function loadFromWorks(ctx) {
       pageIdx: work.progress?.pageIdx ?? 0,
       pct: pct(work.progress) / 100,
       openedAt: work.progress?.updatedAt ?? work.updatedAt,
-    }));
+    }))
+    .sort((left, right) => Number(right.openedAt ?? 0) - Number(left.openedAt ?? 0));
 }
 
-function historyRow(entry, ctx) {
+function historyRow(entry, ctx, { canRemove = false, onRemoved = null } = {}) {
   const work = entry.work ?? { id: entry.workId, title: entry.workId };
   const row = h("div", { class: "settings-card" });
   const head = h("div", { class: "cluster" });
@@ -116,11 +138,32 @@ function historyRow(entry, ctx) {
   const value = entry.pct > 0 && entry.pct <= 1 ? entry.pct * 100 : entry.pct;
   row.append(progressLinear(Math.max(0, Math.min(100, value || 0)), `${work.title} progress`));
   const actions = h("div", { class: "page-actions" });
-  actions.append(button(`Continue Ch. ${entry.chapterIdx}`, {
+  const isPages = work.renderPipeline === "pages";
+  const continueLabel = isPages
+    ? `Continue Page ${Math.max(1, (entry.pageIdx || 0) + 1)}`
+    : `Continue Ch. ${entry.chapterIdx}`;
+  const continueHref = isPages
+    ? `/reader/${encodeURIComponent(work.id)}`
+    : `/reader/${encodeURIComponent(work.id)}?chapter=${entry.chapterIdx}`;
+  actions.append(button(continueLabel, {
     variant: "tonal",
     icon: "play",
-    onClick: () => ctx.navigate(`/reader/${encodeURIComponent(work.id)}?chapter=${entry.chapterIdx}`),
+    onClick: () => ctx.navigate(continueHref),
   }));
+  if (canRemove) {
+    actions.append(button("Remove", {
+      variant: "text",
+      icon: "close",
+      onClick: async () => {
+        try {
+          await api.history.remove(work.id, { signal: ctx.signal });
+          await onRemoved?.();
+        } catch (error) {
+          ctx.shell?.reportError(error, "Could not remove history entry.");
+        }
+      },
+    }));
+  }
   row.append(actions);
   return row;
 }
