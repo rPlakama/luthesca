@@ -349,26 +349,30 @@ fn inspect_archive(path: &Path, probes: &ProbeCache) -> FormatResult<InspectedWo
     // cannot see inside the entries, so ComicInfo metadata + the first-page
     // cover are extracted here in one bounded, best-effort streaming pass.
     // A failure only costs the cover/metadata, never the work itself.
-    let mut rar_extras = probes::RarExtras::default();
-    if probe.kind == ArchiveKind::Rar {
-        let cover_target = probe
-            .pages
-            .iter()
-            .min_by_key(|page| page.raw_index)
-            .map(|page| page.name.as_str());
+    let mut solid_extras = probes::RarExtras::default();
+    if matches!(probe.kind, ArchiveKind::Rar | ArchiveKind::SevenZ) {
+        let cover_target = probe.pages.first().map(|page| page.name.as_str());
         let info_target = probe
             .entry_names
             .iter()
             .find(|name| is_comic_info_name(name))
             .map(String::as_str);
-        match probes::extract_rar_extras(path, cover_target, info_target) {
-            Ok(extras) => rar_extras = extras,
+        let extracted = match probe.kind {
+            ArchiveKind::Rar => probes::extract_rar_extras(path, cover_target, info_target),
+            ArchiveKind::SevenZ => probes::extract_sevenz_extras(path, cover_target, info_target),
+            ArchiveKind::Zip | ArchiveKind::Tar => Ok(probes::RarExtras::default()),
+        };
+        match extracted {
+            Ok(extras) => solid_extras = extras,
             Err(error) => {
-                tracing::debug!(path = %path.display(), %error, "cbr extras pass skipped");
+                tracing::debug!(path = %path.display(), %error, "solid archive extras pass skipped");
             }
         }
     }
-    let comic_info = probe.comic_info.as_ref().or(rar_extras.comic_info.as_ref());
+    let comic_info = probe
+        .comic_info
+        .as_ref()
+        .or(solid_extras.comic_info.as_ref());
     let title = comic_info
         .and_then(|info| info.title.clone())
         .filter(|title| !title.is_empty())
@@ -387,7 +391,7 @@ fn inspect_archive(path: &Path, probes: &ProbeCache) -> FormatResult<InspectedWo
         work.tags = info.tag_list();
         work.language = info.language_tag();
     }
-    if let Some(cover) = rar_extras.cover {
+    if let Some(cover) = solid_extras.cover {
         let mime = sniff_image_mime(&cover, "");
         work.cover = Some(CoverImage::new(cover, mime));
     } else if matches!(probe.kind, ArchiveKind::Zip | ArchiveKind::Tar)

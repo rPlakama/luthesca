@@ -57,7 +57,7 @@ const MEDIA_EXTENSIONS: &[&str] = &[
 const FOLDER_MAJORITY_PERCENT: u64 = 60;
 
 /// Keywords of the §5.2 chapter rule, in regex-alternation priority order.
-const CHAPTER_KEYWORDS: &[&str] = &["chapter", "capítulo", "ch", "cap"];
+const CHAPTER_KEYWORDS: &[&str] = &["chapter", "capítulo", "capitulo", "ch", "cap"];
 
 // ---------------------------------------------------------------------------
 // §5.1 — folder-derived series

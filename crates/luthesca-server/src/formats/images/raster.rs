@@ -201,7 +201,15 @@ pub(crate) fn probe_dimensions(bytes: &[u8], mime: &str) -> Option<(u32, u32)> {
     }
 }
 
-fn jxl_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+/// Returns `true` if `bytes` start with a JPEG XL codestream or container header.
+#[must_use]
+pub(crate) fn is_jxl_bytes(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0xff, 0x0a])
+        || bytes.starts_with(&[0xff, 0x10])
+        || bytes.get(4..8) == Some(b"JXL ")
+}
+
+pub(crate) fn jxl_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     let image = jxl_oxide::JxlImage::builder()
         .read(Cursor::new(bytes))
         .ok()?;
@@ -260,7 +268,7 @@ fn decode_raster(bytes: &[u8], mime: &str) -> FormatResult<DynamicImage> {
     Ok(image)
 }
 
-fn decode_jxl(bytes: &[u8]) -> FormatResult<DynamicImage> {
+pub(crate) fn decode_jxl(bytes: &[u8]) -> FormatResult<DynamicImage> {
     let image = jxl_oxide::JxlImage::builder()
         .read(Cursor::new(bytes))
         .map_err(|error| FormatError::invalid(format!("JPEG XL header is invalid: {error}")))?;

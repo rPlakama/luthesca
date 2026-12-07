@@ -25,8 +25,8 @@ mod tests;
 
 pub use cache::{Tile, TileCache};
 pub(crate) use raster::{
-    encode_dynamic, is_page_image_name, read_file_capped, read_stream_capped, render_page_bytes,
-    sniff_image_mime,
+    decode_jxl, encode_dynamic, is_jxl_bytes, is_page_image_name, jxl_dimensions, read_file_capped,
+    read_stream_capped, render_page_bytes, sniff_image_mime,
 };
 
 use raster::MAX_SOURCE_BYTES;

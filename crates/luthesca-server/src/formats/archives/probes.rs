@@ -105,6 +105,83 @@ pub(crate) fn extract_rar_extras(
     Ok(extras)
 }
 
+/// Opens a 7z archive and streams only the selected `ComicInfo.xml` and
+/// first-page entries, stopping as soon as both are collected or the scan-time
+/// entry/time guard triggers (`B9`).
+pub(crate) fn extract_sevenz_extras(
+    path: &Path,
+    cover_name: Option<&str>,
+    comic_info_name: Option<&str>,
+) -> FormatResult<RarExtras> {
+    let mut extras = RarExtras::default();
+    if cover_name.is_none() && comic_info_name.is_none() {
+        return Ok(extras);
+    }
+    let mut reader = sevenz_rust2::ArchiveReader::open(path, sevenz_rust2::Password::empty())
+        .map_err(|error| FormatError::invalid(format!("{}: {error}", path.display())))?;
+    let started = Instant::now();
+    let mut seen = 0usize;
+    let mut failure: Option<FormatError> = None;
+    let _ = reader.for_each_entries(|entry, data| {
+        seen += 1;
+        let name = entry.name();
+        let want_cover = extras.cover.is_none()
+            && !entry.is_directory()
+            && cover_name.is_some_and(|target| target == name);
+        let want_info = extras.comic_info.is_none()
+            && !entry.is_directory()
+            && comic_info_name.is_some_and(|target| target == name);
+        if want_cover || want_info {
+            let cap = if want_cover {
+                MAX_PAGE_ENTRY_BYTES
+            } else {
+                MAX_META_ENTRY_BYTES
+            };
+            match read_stream_capped(data, cap, path) {
+                Ok(bytes) => {
+                    if want_info {
+                        extras.comic_info = Some(parse_comic_info(&bytes));
+                    } else {
+                        extras.cover = Some(bytes);
+                    }
+                }
+                Err(error) => {
+                    failure = Some(error);
+                    return Ok(false);
+                }
+            }
+        }
+        let satisfied = (cover_name.is_none() || extras.cover.is_some())
+            && (comic_info_name.is_none() || extras.comic_info.is_some());
+        if satisfied || seen >= RAR_EXTRAS_MAX_ENTRIES || started.elapsed() > RAR_EXTRAS_TIME_BUDGET
+        {
+            return Ok(false);
+        }
+        Ok(true)
+    });
+    if let Some(error) = failure {
+        return Err(error);
+    }
+    Ok(extras)
+}
+
+/// Returns `true` for macOS AppleDouble (`._*`), `__MACOSX/` forks, or hidden
+/// dotfiles that must never be indexed as comic pages or metadata (`B6`).
+fn is_ignored_archive_entry(name: &str) -> bool {
+    let normalized = name.replace('\\', "/");
+    let mut last = "";
+    for segment in normalized.split('/') {
+        if segment.is_empty() {
+            continue;
+        }
+        if segment.eq_ignore_ascii_case("__MACOSX") {
+            return true;
+        }
+        last = segment;
+    }
+    last.starts_with('.')
+}
+
 // ---------------------------------------------------------------------------
 // Listing.
 // ---------------------------------------------------------------------------
@@ -146,7 +223,7 @@ fn probe_zip(path: &Path) -> FormatResult<ArchiveProbe> {
             .map_err(|error| FormatError::invalid(format!("{}: {error}", path.display())))?;
         let name = String::from_utf8_lossy(entry.name_raw()).into_owned();
         validate_entry_name(&name)?;
-        if entry.is_dir() {
+        if entry.is_dir() || is_ignored_archive_entry(&name) {
             continue;
         }
         let (uncompressed, compressed) = (entry.size(), entry.compressed_size());
@@ -170,7 +247,7 @@ fn probe_rar(path: &Path) -> FormatResult<ArchiveProbe> {
         let header = header.map_err(map_unrar_error)?;
         let name = header.filename.to_string_lossy().into_owned();
         validate_entry_name(&name)?;
-        if header.is_directory() {
+        if header.is_directory() || is_ignored_archive_entry(&name) {
             continue;
         }
         let size = header.unpacked_size;
@@ -191,6 +268,9 @@ fn probe_sevenz(path: &Path) -> FormatResult<ArchiveProbe> {
         }
         let name = entry.name.clone();
         validate_entry_name(&name)?;
+        if is_ignored_archive_entry(&name) {
+            continue;
+        }
         check_entry_limits(&name, entry.size(), entry.compressed_size)?;
         probe.note(name, index, entry.size(), entry.compressed_size);
     }
@@ -210,7 +290,7 @@ fn probe_tar(path: &Path) -> FormatResult<ArchiveProbe> {
             .to_string_lossy()
             .into_owned();
         validate_entry_name(&name)?;
-        if entry.header().entry_type().is_dir() {
+        if entry.header().entry_type().is_dir() || is_ignored_archive_entry(&name) {
             continue;
         }
         let size = entry.header().size().map_err(FormatError::Io)?;

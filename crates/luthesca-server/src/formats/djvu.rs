@@ -10,11 +10,14 @@
 //! Rasterized pages are encoded to the client-preferred MIME (WebP/PNG/JPEG)
 //! and cached in the shared 256 MiB [`TileCache`].
 
+use std::collections::HashMap;
 use std::fs;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
+
+use parking_lot::Mutex;
 
 use super::images::{Tile, TileCache, encode_dynamic};
 use super::types::MIME_PNG;
@@ -90,11 +93,15 @@ fn which(binary: &str) -> Option<PathBuf> {
     None
 }
 
+/// Maximum cached `(path+mtime+size) -> page_count` entries for DjVu files.
+const MAX_PAGE_COUNT_ENTRIES: usize = 2048;
+
 /// Fixed-page DjVu adapter backed by the `djvulibre` command line tools.
 #[derive(Debug)]
 pub struct DjvuAdapter {
     tools: DjvuTools,
     tiles: Arc<TileCache>,
+    page_counts: Mutex<HashMap<String, u32>>,
 }
 
 impl DjvuAdapter {
@@ -114,7 +121,11 @@ impl DjvuAdapter {
     /// single 256 MiB raster cache).
     #[must_use]
     pub fn with_tools_and_cache(tools: DjvuTools, tiles: Arc<TileCache>) -> Self {
-        Self { tools, tiles }
+        Self {
+            tools,
+            tiles,
+            page_counts: Mutex::new(HashMap::new()),
+        }
     }
 
     /// Render one page at an explicit long-edge pixel target.
@@ -239,7 +250,29 @@ impl DjvuAdapter {
         let edge = edge_override
             .unwrap_or_else(|| accept.max_edge.clamp(RENDER_MIN_EDGE, RENDER_TARGET_EDGE));
         let tile_key = format!("{key}#{page_idx}#{mime}#{edge}");
-        let page_count = self.page_count(path).await?;
+        let cached_count = self.page_counts.lock().get(&key).copied();
+        if let (Some(page_count), Some(tile)) = (cached_count, self.tiles.get(&tile_key)) {
+            return Ok(PagePayload::new(
+                page_idx,
+                tile.bytes.as_ref().clone(),
+                tile.mime,
+                tile.width,
+                tile.height,
+                page_count,
+            ));
+        }
+        let page_count = match cached_count {
+            Some(count) => count,
+            None => {
+                let count = self.page_count(path).await?;
+                let mut map = self.page_counts.lock();
+                if map.len() >= MAX_PAGE_COUNT_ENTRIES {
+                    map.clear();
+                }
+                map.insert(key.clone(), count);
+                count
+            }
+        };
         if page_idx >= page_count {
             return Err(FormatError::PageOutOfRange {
                 page_idx,
@@ -392,6 +425,15 @@ fn run_capture_blocking(program: &Path, args: &[String], limit: u64) -> FormatRe
         .stdout
         .take()
         .ok_or_else(|| FormatError::Other(anyhow::anyhow!("djvu child has no stdout")))?;
+    let stderr_handle = child.stderr.take().map(|stderr| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = std::io::BufReader::new(stderr)
+                .take(64 * 1024)
+                .read_to_end(&mut buf);
+            buf
+        })
+    });
     let mut bytes = Vec::new();
     std::io::BufReader::new(stdout)
         .take(limit.saturating_add(1))
@@ -400,18 +442,17 @@ fn run_capture_blocking(program: &Path, args: &[String], limit: u64) -> FormatRe
     if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > limit {
         let _ = child.kill();
         let _ = child.wait();
+        if let Some(handle) = stderr_handle {
+            let _ = handle.join();
+        }
         return Err(FormatError::too_large(format!(
             "{} produced more than the {limit} byte cap",
             program.display()
         )));
     }
-    let mut error_bytes = Vec::new();
-    if let Some(stderr) = child.stderr.take() {
-        std::io::BufReader::new(stderr)
-            .take(64 * 1024)
-            .read_to_end(&mut error_bytes)
-            .map_err(FormatError::Io)?;
-    }
+    let error_bytes = stderr_handle
+        .and_then(|handle| handle.join().ok())
+        .unwrap_or_default();
     let status = child.wait().map_err(FormatError::Io)?;
     if !status.success() {
         return Err(FormatError::invalid(format!(

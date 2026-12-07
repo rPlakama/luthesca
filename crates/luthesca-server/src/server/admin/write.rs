@@ -113,6 +113,11 @@ pub(crate) struct ScanInputs {
 }
 
 impl CatalogSnapshot {
+    /// Exposes the snapshot entries for per-root baseline counting.
+    pub(crate) fn entries(&self) -> &HashMap<PathBuf, CataloguedWork> {
+        &self.entries
+    }
+
     /// Builds the fast-stat gate and the `fs_path -> works.id` reuse map.
     ///
     /// `keep_in_gate` decides which catalogued paths may keep the fast-stat fast
@@ -542,6 +547,7 @@ pub(crate) async fn prune_library(
     library_pool: &SqlitePool,
     media_pool: &SqlitePool,
     library_id: &str,
+    configured_roots: &[PathBuf],
     healthy_roots: &[PathBuf],
     catalogued: &HashSet<String>,
 ) -> Result<PruneOutcome> {
@@ -566,25 +572,31 @@ pub(crate) async fn prune_library(
             let id: String = row.try_get("id")?;
             let fs_path: String = row.try_get("fs_path")?;
             let path = Path::new(&fs_path);
-            let under_healthy_root = healthy_roots.iter().any(|root| path.starts_with(root));
-            if !under_healthy_root || catalogued.contains(&fs_path) {
-                continue;
-            }
-            // Security/data-integrity guard (review B1): never cascade-delete
-            // user state for a file that still exists; only a verifiably
-            // missing path may be pruned. `try_exists` errors keep the row.
-            match path.try_exists() {
-                Ok(true) => continue,
-                Ok(false) => {}
-                Err(error) => {
-                    tracing::warn!(
-                        %error,
-                        fs_path = %fs_path,
-                        "could not verify a catalogued path; keeping the work"
-                    );
+            let under_configured_root = configured_roots.iter().any(|root| path.starts_with(root));
+            if under_configured_root {
+                let under_healthy_root = healthy_roots.iter().any(|root| path.starts_with(root));
+                if !under_healthy_root || catalogued.contains(&fs_path) {
                     continue;
                 }
+                // Security/data-integrity guard (review B1): never cascade-delete
+                // user state for a file that still exists under a configured root;
+                // only a verifiably missing path may be pruned.
+                match path.try_exists() {
+                    Ok(true) => continue,
+                    Ok(false) => {}
+                    Err(error) => {
+                        tracing::warn!(
+                            %error,
+                            fs_path = %fs_path,
+                            "could not verify a catalogued path; keeping the work"
+                        );
+                        continue;
+                    }
+                }
             }
+            // Works outside every currently configured root of this library
+            // belong to a directory removed via PATCH /admin/libraries/{id}
+            // and are pruned even if the directory still exists on disk (B4).
             sqlx::query("DELETE FROM works WHERE id = ?1")
                 .bind(&id)
                 .execute(library_pool)

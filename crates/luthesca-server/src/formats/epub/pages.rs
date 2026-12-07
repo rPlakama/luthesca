@@ -160,11 +160,14 @@ fn fixed_layout_image_href(
     for element in document.select(&selector) {
         // SVG `<image xlink:href>` keeps a namespaced attribute that
         // `Element::attr` cannot address; match on the local name instead.
-        let raw = element
+        let Some(raw) = element
             .value()
             .attrs()
             .find(|(name, _)| name.eq_ignore_ascii_case("src") || name.eq_ignore_ascii_case("href"))
-            .map(|(_, value)| value.to_string())?;
+            .map(|(_, value)| value.to_string())
+        else {
+            continue;
+        };
         let Ok(resolved) = resolve_path(&base, &raw) else {
             continue;
         };

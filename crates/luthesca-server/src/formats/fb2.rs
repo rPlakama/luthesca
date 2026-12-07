@@ -500,6 +500,14 @@ pub(crate) fn parse_fb2_source(source: &str) -> FormatResult<TextBook> {
 }
 
 fn is_zip_container(path: &Path) -> bool {
+    if let Ok(mut file) = std::fs::File::open(path) {
+        let mut magic = [0u8; 4];
+        if std::io::Read::read_exact(&mut file, &mut magic).is_ok()
+            && matches!(&magic, b"PK\x03\x04" | b"PK\x05\x06" | b"PK\x07\x08")
+        {
+            return true;
+        }
+    }
     path.extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"))
 }
@@ -521,7 +529,14 @@ pub(crate) fn parse_fb2_file(path: &Path) -> FormatResult<TextBook> {
     if book.title.is_none() {
         book.title = path
             .file_stem()
-            .map(|stem| stem.to_string_lossy().into_owned())
+            .map(|stem| {
+                let text = stem.to_string_lossy().into_owned();
+                if text.len() > 4 && text[text.len() - 4..].eq_ignore_ascii_case(".fb2") {
+                    text[..text.len() - 4].to_owned()
+                } else {
+                    text
+                }
+            })
             .and_then(|stem| clean_meta(&stem));
     }
     Ok(book)

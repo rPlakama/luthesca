@@ -277,7 +277,9 @@ pub fn classify_archive(path: &Path) -> ScanResult<ArchiveClassification> {
             _ => {}
         }
     }
-    if let Some(entry) = fb2_entry {
+    if container == ArchiveContainer::Zip
+        && let Some(entry) = fb2_entry
+    {
         return Ok(ArchiveClassification::FictionBook {
             format_id: "fb2",
             entry,

@@ -278,6 +278,9 @@ pub fn probe_dimensions(bytes: &[u8]) -> Result<(u32, u32), CoverError> {
     if bytes.is_empty() {
         return Err(CoverError::Empty);
     }
+    if crate::formats::images::is_jxl_bytes(bytes) {
+        return crate::formats::images::jxl_dimensions(bytes).ok_or(CoverError::UnsupportedFormat);
+    }
     let reader = image::ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(CoverError::Io)?;
@@ -310,26 +313,38 @@ pub fn guard_dimensions(bytes: &[u8]) -> Result<(u32, u32), CoverError> {
 /// a separately downscaled [`PALETTE_SAMPLE_EDGE`] copy.
 pub fn build_cover(source: &CoverSource, options: &CoverOptions) -> Result<CoverArt, CoverError> {
     let (width, height) = guard_dimensions(&source.bytes)?;
-    let format = image::guess_format(&source.bytes).map_err(CoverError::Probe)?;
-    if !is_raster_format(format) {
-        return Err(CoverError::UnsupportedFormat);
-    }
-    let image = image::ImageReader::new(Cursor::new(&source.bytes))
-        .with_guessed_format()
-        .map_err(CoverError::Io)?
-        .decode()
-        .map_err(CoverError::Decode)?;
+    let is_jxl = crate::formats::images::is_jxl_bytes(&source.bytes);
+    let (image, original_mime) = if is_jxl {
+        let decoded = crate::formats::images::decode_jxl(&source.bytes)
+            .map_err(|_| CoverError::UnsupportedFormat)?;
+        (decoded, None)
+    } else {
+        let format = image::guess_format(&source.bytes).map_err(CoverError::Probe)?;
+        if !is_raster_format(format) {
+            return Err(CoverError::UnsupportedFormat);
+        }
+        let decoded = image::ImageReader::new(Cursor::new(&source.bytes))
+            .with_guessed_format()
+            .map_err(CoverError::Io)?
+            .decode()
+            .map_err(CoverError::Decode)?;
+        (decoded, Some(format.to_mime_type().to_string()))
+    };
 
-    // Cap the stored source; small covers keep their exact original bytes.
+    // Cap the stored source; small non-JXL covers keep their exact original bytes.
     let (source_bytes, mime, stored_width, stored_height) =
-        if width > MAX_STORED_EDGE || height > MAX_STORED_EDGE {
-            let capped = image.thumbnail(MAX_STORED_EDGE, MAX_STORED_EDGE);
+        if is_jxl || width > MAX_STORED_EDGE || height > MAX_STORED_EDGE {
+            let capped = if width > MAX_STORED_EDGE || height > MAX_STORED_EDGE {
+                image.thumbnail(MAX_STORED_EDGE, MAX_STORED_EDGE)
+            } else {
+                image.clone()
+            };
             let (bytes, mime) = encode_stored(&capped)?;
             (bytes, mime.to_string(), capped.width(), capped.height())
         } else {
             (
                 source.bytes.clone(),
-                format.to_mime_type().to_string(),
+                original_mime.unwrap_or_else(|| "image/jpeg".to_owned()),
                 width,
                 height,
             )

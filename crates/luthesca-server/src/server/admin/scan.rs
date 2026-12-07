@@ -41,7 +41,6 @@ use serde::Serialize;
 
 use super::write;
 use crate::formats::InspectedWork;
-use crate::scanner::fallbacks;
 use crate::scanner::{
     FdScanner, FileClassification, FileFingerprint, ScanOptions, ScanProgress, ScanStage,
     ScanWarningCode, ScannedFile,
@@ -162,24 +161,25 @@ async fn execute(
     scan_id: &str,
     started_at: i64,
 ) -> Result<ScanReport> {
-    let libraries = write::load_libraries(&state.databases.library_read, library_id)
+    let all_libraries = write::load_libraries(&state.databases.library_read, None)
         .await
         .context("failed to load library roots")?;
+    let all_owners = helpers::build_all_owners(&all_libraries, library_id);
+    let libraries: Vec<write::LibraryRow> = match library_id {
+        Some(id) => all_libraries
+            .into_iter()
+            .filter(|lib| lib.id == id)
+            .collect(),
+        None => all_libraries,
+    };
     if libraries.is_empty() {
         bail!("no enabled library roots are configured");
     }
+    let target_ids: HashSet<String> = libraries.iter().map(|lib| lib.id.clone()).collect();
 
-    // Map each configured root to its (canonical) scanner root and owner.
+    // Map each targeted root to its canonical scanner root.
     let mut roots: Vec<PathBuf> = Vec::new();
-    let mut owners: HashMap<PathBuf, RootOwner> = HashMap::new();
-    let mut baselines: Vec<(PathBuf, u64)> = Vec::new();
     for library in &libraries {
-        let existing: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM works WHERE library_id = ?1")
-            .bind(&library.id)
-            .fetch_one(&state.databases.library_read)
-            .await
-            .context("failed to count library works for the empty-root guard")?;
-        let existing = u64::try_from(existing).unwrap_or(0);
         for path in &library.paths {
             let canonical = match std::fs::canonicalize(path) {
                 Ok(canonical) => canonical,
@@ -193,16 +193,16 @@ async fn execute(
                     continue;
                 }
             };
-            owners
-                .entry(canonical.clone())
-                .or_insert_with(|| (library.id.clone(), library.media_type.clone()));
-            roots.push(canonical.clone());
-            baselines.push((canonical, existing));
+            roots.push(canonical);
         }
     }
     if roots.is_empty() {
         bail!("no library root could be validated for scanning");
     }
+    let snapshot = write::load_stat_gate(&state.databases.library_read)
+        .await
+        .context("failed to build the stat gate")?;
+    let baselines = helpers::count_root_baselines(&snapshot, &roots, &all_owners);
     let mut options = ScanOptions::new(roots)
         .with_fd_bin(PathBuf::from(state.config.scanner.fd_bin.trim()))
         .with_empty_root_abort_guard(state.config.scanner.empty_root_abort_guard);
@@ -210,20 +210,15 @@ async fn execute(
         options = options.with_root_baseline(root, existing);
     }
 
-    // Re-home (bug fix): a gate entry whose stored owner differs from the owner
-    // configured for the most specific scanned root containing it must be
-    // re-inspected, so drop it from the fast-stat gate. Stage 3 then re-extracts
-    // the file and stage 4 upserts the same work id with the new
-    // `library_id`/`media_type`/series. Paths outside this scan's roots (or under
-    // a same-owner root) keep the unchanged fast path.
-    let inputs = write::load_stat_gate(&state.databases.library_read)
-        .await
-        .context("failed to build the stat gate")?
-        .into_scan_inputs(|path, work| {
-            root_owner_for(&owners, path).is_none_or(|(library_id, media_type)| {
-                *library_id == work.library_id && *media_type == work.media_type
-            })
-        });
+    // Re-home: drop fast-stat gate entries whose recorded owner differs from
+    // the deepest enabled root containing it (across all enabled libraries so
+    // single-library scans never steal nested child libraries).
+    let inputs = snapshot.into_scan_inputs(|path, work| {
+        root_owner_for(&all_owners, path).is_none_or(|(owner_id, media_type)| {
+            !target_ids.contains(owner_id)
+                || (*owner_id == work.library_id && *media_type == work.media_type)
+        })
+    });
     if inputs.rehomed > 0 {
         tracing::info!(
             rehomed = inputs.rehomed,
@@ -232,7 +227,8 @@ async fn execute(
     }
     let gate = inputs.gate;
     let existing_ids = Arc::new(inputs.work_ids);
-    let owners = Arc::new(owners);
+    let owners = Arc::new(all_owners);
+    let target_ids = Arc::new(target_ids);
 
     // Bridge scanner progress into the SSE bus; swallow the stage-2 completion
     // because the real completion is emitted after stage 4.
@@ -276,13 +272,12 @@ async fn execute(
             let services = Arc::clone(services);
             let existing_ids = Arc::clone(&existing_ids);
             let owners = Arc::clone(&owners);
+            let target_ids = Arc::clone(&target_ids);
             let processed = Arc::clone(&processed);
             async move {
-                let Some(owner) = owners.get(&file.root).cloned() else {
-                    return Err(FileOutcome {
-                        error: Some("discovered file is under an unknown library root".to_owned()),
-                        ..FileOutcome::default()
-                    });
+                let Some(owner) = helpers::owner_for_target(&owners, &target_ids, &file.path)
+                else {
+                    return Err(FileOutcome::default());
                 };
                 let prepared = prepare_file(&state, &services, &file, &owner, &existing_ids).await;
                 let done = processed.fetch_add(1, Ordering::Relaxed) + 1;
@@ -311,7 +306,8 @@ async fn execute(
 
     // Stage 3b: folder/filename fallbacks (§5.1/§5.2), then one series row per
     // (library, title), then the parallel work-row write pass.
-    resolve_series(&mut prepared);
+    let siblings = helpers::load_folder_siblings(&state.databases.library_read, &prepared).await;
+    helpers::resolve_series(&mut prepared, &siblings);
     let series_warnings = assign_series_ids(state, &mut prepared).await;
     for warning in series_warnings {
         publish_warning(services, ScanWarningCode::UnreadableFile, &warning);
@@ -375,14 +371,21 @@ async fn execute(
     }
     let mut pruned = 0_u64;
     for library in &libraries {
-        let Some(roots) = healthy.get(&library.id) else {
+        let configured: Vec<PathBuf> = library
+            .paths
+            .iter()
+            .filter_map(|path| std::fs::canonicalize(path).ok())
+            .collect();
+        if configured.is_empty() {
             continue;
-        };
+        }
+        let healthy_roots = healthy.get(&library.id).map_or(&[][..], Vec::as_slice);
         match write::prune_library(
             &state.databases.scan_write,
             &state.databases.media,
             &library.id,
-            roots,
+            &configured,
+            healthy_roots,
             &catalogued,
         )
         .await
@@ -449,6 +452,7 @@ async fn execute(
         }
     }
     write::shrink_scan_memory(&state.databases.scan_write).await;
+    state.databases.bump_write_epoch();
     crate::linux::malloc_trim();
 
     let report = ScanReport {
@@ -627,38 +631,6 @@ async fn prepare_file(
     })
 }
 
-/// Resolves the folder-derived series title and filename-derived series order
-/// of every prepared work (§5.1/§5.2) before any row is written.
-fn resolve_series(prepared: &mut [PreparedFile]) {
-    let titles = {
-        let inputs: Vec<fallbacks::SeriesInput<'_>> = prepared
-            .iter()
-            .map(|work| fallbacks::SeriesInput {
-                library_id: &work.library_id,
-                path: &work.path,
-                library_root: &work.root,
-                media_type: &work.media_type,
-                declared: work.inspected.series_title.as_deref(),
-            })
-            .collect();
-        fallbacks::resolve_series_titles(&inputs)
-    };
-    for (work, series_title) in prepared.iter_mut().zip(titles) {
-        let filename = work
-            .path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        work.series_order = fallbacks::resolve_series_order(
-            &work.media_type,
-            work.inspected.series_order,
-            series_title.is_some(),
-            &filename,
-        );
-        work.series_title = series_title;
-    }
-}
-
 /// First non-null series-level values observed for one series row.
 #[derive(Debug, Default)]
 struct SeriesBackfill {
@@ -789,5 +761,6 @@ fn bounded(message: &str) -> String {
     message.chars().take(240).collect()
 }
 
+mod helpers;
 #[cfg(test)]
 mod tests;

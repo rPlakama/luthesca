@@ -84,6 +84,7 @@ impl HotUnpackCache {
     pub fn commit(&self, key: &str, staging: &Path, bytes: u64) -> FormatResult<PathBuf> {
         fs::write(staging.join(CACHE_MARKER), b"").map_err(FormatError::Io)?;
         let directory = self.work_dir(key);
+        let mut inner = self.inner.lock();
         if directory.join(CACHE_MARKER).is_file() {
             // Another reader finished the same work first: keep its live
             // directory instead of deleting it under the reader's feet.
@@ -95,9 +96,11 @@ impl HotUnpackCache {
         }
         if let Err(error) = fs::rename(staging, &directory) {
             self.abort(staging);
+            if directory.join(CACHE_MARKER).is_file() {
+                return Ok(directory);
+            }
             return Err(FormatError::Io(error));
         }
-        let mut inner = self.inner.lock();
         inner.tick = inner.tick.wrapping_add(1);
         let tick = inner.tick;
         if let Some(previous) = inner.works.insert(key.to_owned(), (bytes, tick)) {
