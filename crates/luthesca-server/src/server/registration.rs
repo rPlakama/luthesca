@@ -102,7 +102,7 @@ async fn register(
         role: Role::User,
         prefs: serde_json::json!({}),
     };
-    let now = now_unix();
+    let now = super::services::now_ms();
     let inserted = sqlx::query(INSERT_ACCOUNT)
         .bind(&account.id)
         .bind(&account.username)

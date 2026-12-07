@@ -266,7 +266,7 @@ async fn setup_create(
         .await
         .map_err(|error| ApiError::crypto("hash administrator password", error))?;
     let account_id = Uuid::now_v7().to_string();
-    let now = now_unix();
+    let now = super::services::now_ms();
     let inserted = sqlx::query(INSERT_FIRST_ACCOUNT)
         .bind(&account_id)
         .bind(&username)

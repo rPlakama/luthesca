@@ -266,7 +266,15 @@ async fn update_account(
     let display_name: Option<String> = request
         .display_name
         .as_deref()
-        .map(|raw| validate_display_name(Some(raw), "account"))
+        .map(|raw| {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Err(ApiError::BadRequest(
+                    "display_name must be 1-80 characters long",
+                ));
+            }
+            validate_display_name(Some(trimmed), trimmed)
+        })
         .transpose()?;
     let grants = match request.libraries {
         Some(grants) => Some(normalize_grants(&state, grants).await?),
@@ -317,6 +325,7 @@ async fn update_account(
             return Err(ApiError::Conflict);
         }
     }
+    let password_reset = password_hash.is_some();
     let updated = sqlx::query(
         "UPDATE accounts SET display_name = COALESCE(?1, display_name), \
          password_hash = COALESCE(?2, password_hash), role = ?3, is_active = ?4, updated_at = ?5 \
@@ -333,6 +342,13 @@ async fn update_account(
     .map_err(|error| ApiError::database("update account", error))?;
     if updated.rows_affected() == 0 {
         return Err(ApiError::NotFound);
+    }
+    if password_reset || !is_active {
+        sqlx::query("DELETE FROM sessions WHERE account_id = ?1")
+            .bind(&id)
+            .execute(&mut *transaction)
+            .await
+            .map_err(|error| ApiError::database("revoke account sessions", error))?;
     }
     if let Some(grants) = grants {
         sqlx::query("DELETE FROM account_library_access WHERE account_id = ?1")

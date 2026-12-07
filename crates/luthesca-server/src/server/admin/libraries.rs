@@ -30,19 +30,23 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{Path as RoutePath, State};
+use axum::extract::{Extension, Path as RoutePath, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{get, patch};
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json::{Value, json};
+use sqlx::AssertSqlSafe;
 
 use super::is_unique_violation;
 use crate::server::auth::Admin;
+use crate::server::catalog::push_placeholders;
+use crate::server::services::Services;
 use crate::server::services::{decode, decode_opt, now_ms};
 use crate::server::{ApiError, AppState};
 
@@ -234,6 +238,7 @@ async fn create_library(
 /// `PATCH /api/v1/admin/libraries/{id}`: edit a database-managed root.
 async fn update_library(
     State(state): State<AppState>,
+    Extension(services): Extension<Arc<Services>>,
     Admin(_admin): Admin,
     RoutePath(library_id): RoutePath<String>,
     body: Bytes,
@@ -317,6 +322,14 @@ async fn update_library(
         .await
         .map_err(|error| ApiError::database("commit library update", error))?;
     state.databases.bump_write_epoch();
+    if request.enabled.is_some() {
+        services
+            .refresh_catalog(
+                &state.databases,
+                u64::from(state.config.search.nucleo_budget_mib),
+            )
+            .await;
+    }
     tracing::info!(library_id = %library_id, "updated database-managed library root");
     let view = load_library_view(&state, &library_id).await?;
     Ok(Json(json!({ "library": view })))
@@ -330,6 +343,7 @@ async fn update_library(
 /// its catalogue rows. Files on disk are left untouched.
 async fn delete_library(
     State(state): State<AppState>,
+    Extension(services): Extension<Arc<Services>>,
     Admin(_admin): Admin,
     RoutePath(library_id): RoutePath<String>,
 ) -> Result<Json<Value>, ApiError> {
@@ -350,13 +364,14 @@ async fn delete_library(
     if exists.is_none() {
         return Err(ApiError::NotFound);
     }
-    // Count before the cascade so the response and log report what is about to
-    // disappear from the catalogue (the DELETE below removes the same rows).
-    let works_removed: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM works WHERE library_id = ?1")
+    // Collect work ids before the cascade so we can report the count and clean
+    // orphaned `media.db` `archive_entries`.
+    let work_ids: Vec<String> = sqlx::query_scalar("SELECT id FROM works WHERE library_id = ?1")
         .bind(&library_id)
-        .fetch_one(&mut *transaction)
+        .fetch_all(&mut *transaction)
         .await
-        .map_err(|error| ApiError::database("count library works for deletion", error))?;
+        .map_err(|error| ApiError::database("load library works for deletion", error))?;
+    let works_removed = i64::try_from(work_ids.len()).unwrap_or(i64::MAX);
     // `work_search` is a standalone FTS5 projection without a foreign key, so
     // clean it here instead of leaving orphan search rows behind the cascade.
     sqlx::query("DELETE FROM work_search WHERE library_id = ?1")
@@ -377,6 +392,15 @@ async fn delete_library(
         .await
         .map_err(|error| ApiError::database("commit library deletion", error))?;
     state.databases.bump_write_epoch();
+    if !work_ids.is_empty() {
+        clear_media_archive_entries(&state.databases.media, &work_ids).await;
+    }
+    services
+        .refresh_catalog(
+            &state.databases,
+            u64::from(state.config.search.nucleo_budget_mib),
+        )
+        .await;
     tracing::info!(
         library_id = %library_id,
         works_removed,
@@ -385,6 +409,21 @@ async fn delete_library(
     Ok(Json(
         json!({ "deleted": true, "works_removed": works_removed }),
     ))
+}
+
+async fn clear_media_archive_entries(media: &sqlx::SqlitePool, work_ids: &[String]) {
+    for chunk in work_ids.chunks(crate::db::IN_BATCH) {
+        let mut sql = String::from("DELETE FROM archive_entries WHERE work_id IN (");
+        push_placeholders(&mut sql, chunk.len());
+        sql.push(')');
+        let mut q = sqlx::query(AssertSqlSafe(sql));
+        for id in chunk {
+            q = q.bind(id);
+        }
+        if let Err(error) = q.execute(media).await {
+            tracing::warn!(%error, "failed to clear media archive_entries for removed works");
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -606,12 +645,11 @@ fn canonicalize_paths(state: &AppState, entries: &[String]) -> Result<Vec<String
                 "library path is not a directory",
             ));
         }
-        if forbidden
-            .iter()
-            .any(|forbidden_root| canonical.starts_with(forbidden_root))
-        {
+        if forbidden.iter().any(|forbidden_root| {
+            canonical.starts_with(forbidden_root) || forbidden_root.starts_with(&canonical)
+        }) {
             return Err(ApiError::InvalidLibraryPath(
-                "library path must not be inside the server data, cache or covers directory",
+                "library path must not overlap the server data, cache or covers directory",
             ));
         }
         if let Err(error) = std::fs::read_dir(&canonical) {

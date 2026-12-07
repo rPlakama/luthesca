@@ -153,7 +153,7 @@ pub(crate) async fn load_work(
     .map_err(|error| ApiError::database("load work", error))?
     .ok_or(ApiError::NotFound)?;
     let library_id: String = decode(&row, "library_id")?;
-    if !super::can_read_library(&state.databases, account, &library_id).await? {
+    if !is_library_readable(state, account, &library_id).await? {
         return Err(ApiError::Forbidden);
     }
     let render_pipeline: String = decode(&row, "render_pipeline")?;
@@ -191,7 +191,7 @@ pub(crate) async fn ensure_works_readable(
         for row in &rows {
             let id: String = decode(row, "id")?;
             let library_id: String = decode(row, "library_id")?;
-            if !super::can_read_library(&state.databases, account, &library_id).await? {
+            if !is_library_readable(state, account, &library_id).await? {
                 return Err(ApiError::Forbidden);
             }
             found.insert(id);

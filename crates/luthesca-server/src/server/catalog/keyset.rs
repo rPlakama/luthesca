@@ -164,6 +164,26 @@ pub(crate) fn decode_cursor(
     if key.len() != expected_keys {
         return Err(ApiError::BadRequest("invalid cursor"));
     }
+    let valid_types = match expected_sort {
+        Sort::Title | Sort::SeriesList => key.first().is_some_and(Value::is_string),
+        Sort::Added | Sort::Updated => key.first().and_then(Value::as_i64).is_some(),
+        Sort::Series => {
+            key.first().is_some_and(Value::is_string)
+                && key
+                    .get(1)
+                    .and_then(Value::as_f64)
+                    .is_some_and(f64::is_finite)
+        }
+        Sort::SeriesWorks => {
+            key.first()
+                .and_then(Value::as_f64)
+                .is_some_and(f64::is_finite)
+                && key.get(1).is_some_and(Value::is_string)
+        }
+    };
+    if !valid_types {
+        return Err(ApiError::BadRequest("invalid cursor"));
+    }
     let id = value
         .get("i")
         .and_then(Value::as_str)

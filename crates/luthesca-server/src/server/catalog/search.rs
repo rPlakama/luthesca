@@ -95,12 +95,11 @@ pub(super) async fn search_works(
     // only see a subset of the enabled libraries must over-fetch up to the
     // bounded search window to avoid under-filling the requested page. The
     // result is truncated back to `limit` after filtering.
-    let total_enabled: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM library_roots WHERE enabled = 1")
-            .fetch_one(&state.databases.library_read)
-            .await
-            .map_err(|error| ApiError::database("count enabled libraries", error))?;
-    let fetch_limit = if i64::try_from(allowed.len()).unwrap_or(i64::MAX) < total_enabled {
+    let total_libraries: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM library_roots")
+        .fetch_one(&state.databases.library_read)
+        .await
+        .map_err(|error| ApiError::database("count libraries", error))?;
+    let fetch_limit = if i64::try_from(allowed.len()).unwrap_or(i64::MAX) < total_libraries {
         crate::search::MAX_SEARCH_LIMIT
     } else {
         limit

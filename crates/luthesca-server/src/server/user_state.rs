@@ -34,7 +34,8 @@ use serde_json::{Map, Value};
 
 use super::auth::Authenticated;
 use super::catalog::{
-    ProgressView, ensure_works_readable, load_progress, load_work, readable_library_ids,
+    ProgressView, ensure_works_readable, load_progress, load_work, push_placeholders,
+    readable_library_ids,
 };
 use super::services::{decode, now_ms};
 use super::{ApiError, AppState};
@@ -386,32 +387,31 @@ async fn list_bookmarks(
     State(state): State<AppState>,
     Authenticated(session): Authenticated,
 ) -> Result<Json<BookmarksResponse>, ApiError> {
-    let allowed: std::collections::HashSet<String> = readable_library_ids(&state, &session.account)
-        .await?
-        .into_iter()
-        .collect();
+    let allowed = readable_library_ids(&state, &session.account).await?;
     if allowed.is_empty() {
         return Ok(Json(BookmarksResponse {
             bookmarks: Vec::new(),
         }));
     }
-    let rows = sqlx::query(
+    let mut sql = String::from(
         "SELECT b.id, b.work_id, b.chapter_idx, b.page_idx, b.block_idx, b.char_offset, \
-         b.label, b.created_at, w.title AS work_title, w.library_id AS work_library_id \
+         b.label, b.created_at, w.title AS work_title \
          FROM bookmarks b JOIN works w ON w.id = b.work_id \
-         WHERE b.account_id = ?1 ORDER BY b.created_at DESC, b.id DESC LIMIT ?2",
-    )
-    .bind(&session.account.id)
-    .bind(BOOKMARK_PAGE)
-    .fetch_all(&state.databases.library_read)
-    .await
-    .map_err(|error| ApiError::database("list bookmarks", error))?;
+         WHERE b.account_id = ? AND w.library_id IN (",
+    );
+    push_placeholders(&mut sql, allowed.len());
+    sql.push_str(") ORDER BY b.created_at DESC, b.id DESC LIMIT ?");
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(&session.account.id);
+    for library_id in &allowed {
+        query = query.bind(library_id);
+    }
+    let rows = query
+        .bind(BOOKMARK_PAGE)
+        .fetch_all(&state.databases.library_read)
+        .await
+        .map_err(|error| ApiError::database("list bookmarks", error))?;
     let mut bookmarks = Vec::with_capacity(rows.len());
     for row in rows {
-        let library_id: String = decode(&row, "work_library_id")?;
-        if !allowed.contains(&library_id) {
-            continue;
-        }
         bookmarks.push(BookmarkView {
             id: decode(&row, "id")?,
             work_id: decode(&row, "work_id")?,

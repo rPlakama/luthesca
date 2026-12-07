@@ -274,6 +274,17 @@ impl Services {
         self.catalog.swap(catalog);
         let _ = self.catalog_ready.set(());
     }
+
+    /// Rebuilds the in-memory `nucleo` catalog from SQLite and swaps it in.
+    pub async fn refresh_catalog(&self, databases: &Databases, budget_mib: u64) {
+        let budget = search::budget_bytes(budget_mib);
+        match search::build_catalog(&databases.library_read, budget).await {
+            Ok(catalog) => self.install_catalog(catalog),
+            Err(error) => {
+                tracing::warn!(%error, "failed to refresh in-memory search catalog");
+            }
+        }
+    }
 }
 
 /// Registers every concrete format adapter (best-effort per adapter group).

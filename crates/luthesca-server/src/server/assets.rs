@@ -320,10 +320,17 @@ fn respond_spa(store: &Assets, uri: &Uri, headers: &HeaderMap) -> Response {
     if path == "/" {
         return respond(store, uri, headers);
     }
-    let Some(relative) = normalize_url_path(path) else {
+    let candidate = if path.ends_with('/') && !path.ends_with("//") {
+        path.trim_end_matches('/')
+    } else {
+        path
+    };
+    let Some(relative) = normalize_url_path(candidate) else {
         return plain(StatusCode::BAD_REQUEST, "invalid asset path");
     };
-    if let Some(asset) = store.resolve(relative) {
+    if !path.ends_with('/')
+        && let Some(asset) = store.resolve(relative)
+    {
         return respond_asset(asset, uri, headers);
     }
     let has_extension = relative
