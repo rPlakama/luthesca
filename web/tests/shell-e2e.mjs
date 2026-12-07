@@ -26,6 +26,8 @@
  *     disabled-config gating, friendly 403 registration_disabled handling and
  *     the fixture contract (setup_required / username_taken / weak password /
  *     cross-origin rejection);
+ *   - per-library separation: drawer Libraries group, ?library= switching,
+ *     library-aware library view/selector and graceful unknown-library fallback;
  *   - collections, history, account menu keyboard, theme quick-toggle,
  *     Settings "Clear Text Cache" → TextCache.clearAll(), F3 account-gated
  *     offline progress replay;
@@ -61,6 +63,7 @@ import { runSeriesMetadataPhase } from "./e2e-series-phase.mjs";
 import { runSeriesBrowsePhase } from "./e2e-series-browse.mjs";
 import { DESKTOP, MOBILE, isExpectedHttp, runShellPhases } from "./e2e-phases.mjs";
 import { runAdminLibrariesPhase } from "./e2e-admin-libraries.mjs";
+import { runLibrarySeparationPhase } from "./e2e-library-separation.mjs";
 import { runScanHudPhase } from "./e2e-scan-hud.mjs";
 
 const PROFILE_DIR = path.join(STATE_ROOT, "chrome-profile-t43-e2e");
@@ -727,6 +730,7 @@ async function main() {
       startFixture: () => startFixtureServer(),
       check,
     });
+    await runLibrarySeparationPhase({ page, client, check, fixture, targetBase });
     await runAdminLibrariesPhase({ page, client, check, fixture, targetBase });
     await runScanHudPhase({ page, client, check, fixture, targetBase });
   }

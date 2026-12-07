@@ -482,6 +482,16 @@ hr {
   );
 }
 
+/* Per-library separation: switcher chip row + unknown-library fallback notice. */
+.library-selector { display: flex; flex-direction: column; gap: 4px; min-inline-size: 0; margin-block-end: 12px; }
+.library-selector__label { margin: 0; padding-inline-start: 2px; color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-typescale-label-medium); letter-spacing: var(--md-sys-typescale-label-medium-tracking); }
+/* One horizontally scrollable chip row: long/slow lists never widen the page. */
+.library-selector .chip-set { flex-wrap: nowrap; overflow-x: auto; padding-block: 2px; scrollbar-width: thin; }
+.library-selector .filter-chip { flex: none; }
+/* Long library names truncate inside their chip instead of widening the row. */
+.library-selector__chip .filter-chip__label { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.library-notice { margin: 0 0 12px; padding: 12px 16px; border-radius: var(--md-sys-shape-md); background: var(--md-sys-color-surface-container-high); color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-typescale-body-medium); letter-spacing: var(--md-sys-typescale-body-medium-tracking); overflow-wrap: anywhere; }
+
 /* --------------------------------------------------------------------------
    Library grid & work cards (blueprint §B.1.3 supporting surfaces, §B.1.4)
    -------------------------------------------------------------------------- */

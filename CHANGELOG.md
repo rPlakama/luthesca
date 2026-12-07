@@ -5,6 +5,20 @@ semantic versioning once it leaves 0.x.
 
 ## Unreleased
 
+### Web UI: per-library separation
+
+- The navigation drawer now has a **Libraries** group (heading, "All works" and
+  one entry per configured/granted library) linking to
+  `/library?library=<id>`; rail/bottom navigation stay fixed. The library view
+  gets a library-aware heading/subtitle/document title, a compact library
+  selector chip row (mobile-friendly), library-scoped paging, media-type chips
+  narrowed to the selected library's type, sort preservation across library
+  switches, and a graceful fallback for unknown `?library=` ids.
+- Fixed a real filter bug: the library view passed `library_id`/`media_type`
+  snake_case keys to `api.works.list`, which expects camelCase and maps to the
+  frozen query names — so the filters were silently ignored and every view
+  showed the global catalog. Library/media filters are now actually sent.
+
 ### NixOS module: settings syntax validation
 
 - The module now checks `services.luthesca.settings` keys at evaluation time

@@ -31,10 +31,59 @@ import { defaultGridConfig } from "./wasm-client.js";
 const PAGE_SIZE = 60;
 const SORT_KEYS = ["updated", "title", "added", "series"];
 
+/** M3 media-type filter-chip choices for the catalog. */
+const MEDIA_TYPE_CHOICES = [
+  { value: "", label: "All" },
+  { value: "manga", label: "Mangas" },
+  { value: "novel", label: "Novels" },
+  { value: "book", label: "Books" },
+];
+
+const MEDIA_TYPE_PLURALS = { manga: "mangas", novel: "novels", book: "books" };
+
+function mediaTypePlural(mediaType) {
+  return MEDIA_TYPE_PLURALS[String(mediaType)] ?? "works";
+}
+
 /** `/library?sort=series` (the library's own Series sort option) wins over the default. */
 function initialSort(ctx) {
   const raw = typeof ctx.query?.sort === "string" ? ctx.query.sort.trim() : "";
   return SORT_KEYS.includes(raw) ? raw : "updated";
+}
+
+/** `/library?library=<id>` → trimmed id; a repeated param keeps the first value. */
+function libraryIdFromQuery(query) {
+  const raw = query?.library;
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  return typeof value === "string" ? value.trim() : "";
+}
+
+/** Resolve `?library=` against the account's ACL-scoped library list. */
+function resolveLibrary(libraries, requestedId) {
+  if (!requestedId) return { library: null, unknown: false };
+  const list = Array.isArray(libraries) ? libraries : [];
+  const found = list.find((entry) => String(entry?.id ?? "") === requestedId) ?? null;
+  return found ? { library: found, unknown: false } : { library: null, unknown: true };
+}
+
+/**
+ * On the server every work inherits its library root's declared media type, so
+ * a selected library only offers "All" + filters that can return works. The
+ * unselected catalogue keeps the full media-type chip set.
+ */
+function mediaTypeChoicesFor(library) {
+  if (!library) return MEDIA_TYPE_CHOICES;
+  const matching = MEDIA_TYPE_CHOICES.filter((choice) => choice.value === "" || choice.value === (library.mediaType ?? library.media_type));
+  return matching.length > 1 ? matching : MEDIA_TYPE_CHOICES;
+}
+
+/** Round-tripped URL for a library selection, preserving an explicit sort. */
+function libraryPath(libraryId, sort) {
+  const params = new URLSearchParams();
+  if (libraryId) params.set("library", libraryId);
+  if (sort && sort !== "updated") params.set("sort", sort);
+  const search = params.toString();
+  return search ? `/library?${search}` : "/library";
 }
 
 /** Compact card label for API-filled series metadata: `<series> #<order>`. */
@@ -207,10 +256,16 @@ function section(title, subtitle, iconName) {
 /** Render the virtualized `/library` grid with M3 filter chips + keyset paging. */
 export async function renderLibrary(ctx) {
   clear(ctx.root);
+  const libraries = Array.isArray(ctx.libraries) ? ctx.libraries : [];
+  const requestedLibraryId = libraryIdFromQuery(ctx.query);
+  const resolved = resolveLibrary(libraries, requestedLibraryId);
+  const library = resolved.library;
+  const libraryId = library ? String(library.id) : "";
+  const libraryName = library ? String(library.name || library.id) : "";
   const state = {
     mediaType: "",
     sort: initialSort(ctx),
-    libraryId: ctx.query.library ?? "",
+    libraryId,
     works: [],
     nextCursor: null,
     total: null,
@@ -221,21 +276,37 @@ export async function renderLibrary(ctx) {
   const page = h("div", { class: "page" });
   const header = h("header", { class: "page-header" });
   const headerText = h("div", { class: "page-header__text" });
-  const title = h("h1", { class: "page-title", text: "Library" });
-  const subtitle = h("p", { class: "page-subtitle", text: "Your scanned manga, novels and books." });
+  const title = h("h1", { class: "page-title", text: libraryName || "Library" });
+  const subtitle = h("p", {
+    class: "page-subtitle",
+    text: libraryName ? `Works in ${libraryName}.` : "Your scanned manga, novels and books.",
+  });
   headerText.append(title, subtitle);
   header.append(headerText);
   page.append(header);
 
+  // Graceful unknown `?library=`: fall back to the full catalogue with a
+  // non-blocking notice (the drawer applies the same "All works" fallback).
+  if (resolved.unknown && requestedLibraryId) {
+    page.append(h("p", {
+      class: "library-notice",
+      attrs: { role: "status", "data-library-notice": "unknown" },
+      text: `“${requestedLibraryId}” isn’t one of your libraries — showing all works.`,
+    }));
+  }
+
+  // Mobile-friendly library switcher (the large-window drawer carries the same
+  // links): an M3 chip row above the media-type chips. Hidden with ≤1 library
+  // unless a library was selected explicitly (so "All libraries" stays reachable).
+  const libraryChooser = buildLibrarySelector({ libraries, selectedId: libraryId, onSelect: (nextId) => {
+    if (nextId === libraryId) return;
+    void ctx.navigate(libraryPath(nextId, state.sort));
+  } });
+  if (libraryChooser && (libraries.length > 1 || libraryId)) page.append(libraryChooser);
+
   const toolbar = h("div", { class: "library-toolbar", attrs: { role: "group", "aria-label": "Library filters" } });
   const chips = h("div", { class: "chip-set", attrs: { "data-filter-group": "single", role: "group", "aria-label": "Media type" } });
-  const mediaTypes = [
-    { value: "", label: "All" },
-    { value: "manga", label: "Mangas" },
-    { value: "novel", label: "Novels" },
-    { value: "book", label: "Books" },
-  ];
-  for (const entry of mediaTypes) {
+  for (const entry of mediaTypeChoicesFor(library)) {
     const chip = h("button", {
       class: "filter-chip",
       type: "button",
@@ -264,11 +335,18 @@ export async function renderLibrary(ctx) {
   initMenus(page);
   initSplitButtons(page);
 
-  const gridContainer = h("div", { class: "virtual-grid", attrs: { tabindex: "0", "aria-label": "Library works", "aria-describedby": "library-grid-help" } });
+  const gridContainer = h("div", {
+    class: "virtual-grid",
+    attrs: {
+      tabindex: "0",
+      "aria-label": libraryName ? `Works in ${libraryName}` : "Library works",
+      "aria-describedby": "library-grid-help",
+    },
+  });
   const gridStatus = h("div", { class: "grid-status", attrs: { role: "status", "aria-live": "polite" } });
   const statusText = h("span", { text: "Loading catalog…" });
   gridStatus.append(statusText);
-  const skeleton = loadingSkeletonGrid(12, "Loading library catalog");
+  const skeleton = loadingSkeletonGrid(12, libraryName ? `Loading works in ${libraryName}` : "Loading library catalog");
   const gridHelp = h("p", {
     class: "visually-hidden",
     id: "library-grid-help",
@@ -277,7 +355,16 @@ export async function renderLibrary(ctx) {
   page.append(skeleton, gridContainer, gridHelp, gridStatus);
   view.append(page);
   ctx.root.append(view);
-  ctx.setTitle("Library");
+  ctx.setTitle(libraryName || "Library");
+  // Compact widths make the selector a single scrolling chip row; keep the
+  // current library chip fully visible instead of half-clipped at the edge.
+  const activeChoice = libraryChooser?.querySelector('[data-library-choice][aria-pressed="true"]');
+  if (activeChoice) {
+    const row = activeChoice.parentElement;
+    if (row && row.scrollWidth > row.clientWidth) {
+      row.scrollLeft = Math.max(0, activeChoice.offsetLeft - 12);
+    }
+  }
 
   // F3 density hand-off: at large/XL the shell shows a 240px navigation
   // surface, so the grid trades a little card width for a non-decreasing
@@ -299,6 +386,8 @@ export async function renderLibrary(ctx) {
 
   const renderItem = (work) => workCard(work);
 
+  const inLibrarySuffix = libraryName ? ` in ${libraryName}` : "";
+
   function updateStatus() {
     if (state.works.length === 0) {
       statusText.textContent = "";
@@ -306,8 +395,8 @@ export async function renderLibrary(ctx) {
     }
     const total = state.total;
     statusText.textContent = total !== null && total !== undefined
-      ? `Showing ${state.works.length.toLocaleString()} of ${Number(total).toLocaleString()} works`
-      : `Showing ${state.works.length.toLocaleString()} works`;
+      ? `Showing ${state.works.length.toLocaleString()} of ${Number(total).toLocaleString()} works${inLibrarySuffix}`
+      : `Showing ${state.works.length.toLocaleString()} works${inLibrarySuffix}`;
   }
 
   async function loadMore({ reset = false } = {}) {
@@ -327,8 +416,9 @@ export async function renderLibrary(ctx) {
       const result = await api.works.list({
         limit: PAGE_SIZE,
         cursor: state.nextCursor ?? undefined,
-        media_type: state.mediaType || undefined,
-        library_id: state.libraryId || undefined,
+        // api.js normalises the query keys to the frozen snake_case contract.
+        mediaType: state.mediaType || undefined,
+        libraryId: state.libraryId || undefined,
         sort: state.sort,
       }, { signal: ctx.signal });
       const fresh = result.works;
@@ -356,6 +446,9 @@ export async function renderLibrary(ctx) {
                 source: slice.source,
                 mediaType: state.mediaType,
                 sort: state.sort,
+                libraryId: state.libraryId || null,
+                libraryName: libraryName || null,
+                unknownLibrary: resolved.unknown,
               });
             }
           },
@@ -368,22 +461,31 @@ export async function renderLibrary(ctx) {
       updateStatus();
       if (state.works.length === 0) {
         gridContainer.hidden = true;
+        const filtered = Boolean(state.mediaType);
         const empty = emptyState({
-          title: "No works match this filter",
-          text: state.mediaType
-            ? "Try a different media type, or run another scan from the admin console."
-            : "Add a library root in the admin console and run a scan.",
+          title: filtered
+            ? libraryName ? `No ${mediaTypePlural(state.mediaType)} in ${libraryName}` : "No works match this filter"
+            : libraryName ? `No works in ${libraryName} yet` : "No works match this filter",
+          text: filtered
+            ? libraryName
+              ? `Try another media type, or show every work in “${libraryName}”.`
+              : "Try a different media type, or run another scan from the admin console."
+            : libraryName
+              ? "Run a scan from the admin console, or switch to another library."
+              : "Add a library root in the admin console and run a scan.",
           icon: "library",
-          action: state.mediaType
-            ? button("Show all works", { variant: "tonal", onClick: () => setMediaType("") })
-            : null,
+          action: filtered
+            ? button(libraryName ? "Show all works in this library" : "Show all works", { variant: "tonal", onClick: () => setMediaType("") })
+            : libraryName
+              ? button("Show all works", { variant: "tonal", onClick: () => ctx.navigate("/library") })
+              : null,
         });
         gridStatus.replaceChildren(empty);
       }
     } catch (error) {
       gridStatus.replaceChildren(
         errorState({
-          title: "Could not load the library",
+          title: libraryName ? `Could not load ${libraryName}` : "Could not load the library",
           text: errorText(error),
           onRetry: () => loadMore({ reset: true }),
         }),
@@ -430,11 +532,47 @@ export async function renderLibrary(ctx) {
   });
 
   await loadMore({ reset: true });
-  ctx.setTitle("Library");
+  ctx.setTitle(libraryName || "Library");
   return () => {
     page.removeEventListener("click", onToolbarClick);
     if (grid) grid.destroy();
   };
+}
+
+/**
+ * Mobile/desktop library switcher: an M3 filter-chip row with "All libraries"
+ * plus one chip per configured library. Selecting a chip navigates through the
+ * router (no full reload); the active chip keeps the two-cue state (checkmark +
+ * tonal fill) through the shared `.filter-chip[aria-pressed="true"]` styling.
+ */
+function buildLibrarySelector({ libraries, selectedId, onSelect }) {
+  if (!Array.isArray(libraries) || libraries.length === 0) return null;
+  const wrapper = h("div", {
+    class: "library-selector",
+    attrs: { role: "group", "aria-label": "Choose library", "data-library-selector": "" },
+  });
+  wrapper.append(h("p", { class: "library-selector__label", text: "Library" }));
+  const row = h("div", { class: "chip-set" });
+  const choices = [{ id: "", label: "All libraries" }, ...libraries
+    .map((entry) => ({ id: String(entry?.id ?? ""), label: String(entry?.name || entry?.id || "") }))
+    .filter((entry) => entry.id)];
+  for (const choice of choices) {
+    const active = choice.id === selectedId;
+    const chip = h("button", {
+      class: "filter-chip library-selector__chip",
+      type: "button",
+      attrs: {
+        "data-library-choice": choice.id,
+        "aria-pressed": active ? "true" : "false",
+        "aria-label": choice.id ? `Show the ${choice.label} library` : "Show all libraries",
+      },
+    });
+    chip.append(svg("check", "filter-chip__check"), h("span", { class: "filter-chip__label", text: choice.label }));
+    chip.addEventListener("click", () => onSelect(choice.id));
+    row.append(chip);
+  }
+  wrapper.append(row);
+  return wrapper;
 }
 
 function buildSortSplit(initialSort) {

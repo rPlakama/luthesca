@@ -342,6 +342,34 @@ body {
   padding: 16px;
 }
 
+/* Per-library navigation group (large-window drawer). It sits between the
+   fixed primary destinations and the secondary admin/settings rows, separated
+   by outline-variant rules on both sides; rows reuse the 48dp drawer item and
+   its two-cue (tonal fill + bold label) aria-current=page selection state. */
+.nav-drawer__group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-block: 8px;
+  padding-block: 8px;
+  border-block: 1px solid var(--md-sys-color-outline-variant);
+}
+
+.nav-drawer__group-label {
+  margin: 0;
+  padding: 4px 16px 2px;
+  color: var(--md-sys-color-on-surface-variant);
+  font: var(--md-sys-typescale-label-medium);
+  letter-spacing: var(--md-sys-typescale-label-medium-tracking);
+}
+
+.nav-drawer__item--library .nav-drawer__item-label {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .scan-status--drawer {
   display: flex;
   flex-direction: column;

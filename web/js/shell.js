@@ -253,6 +253,75 @@ export function createShell(handlers = {}) {
     return [...PRIMARY_DESTINATIONS, ...secondary];
   }
 
+  /* ---- Per-library navigation (drawer "Libraries" group) ---------------- */
+  /** Media-type glyph for a library row (icon-only cue; the label names it). */
+  function libraryIcon(mediaType) {
+    switch (String(mediaType ?? "")) {
+      case "manga": return "library";
+      case "novel": return "book";
+      case "book": return "toc";
+      default: return "library";
+    }
+  }
+
+  /** The router may expose a repeated `?library=` as an array; keep the first. */
+  function libraryQueryId(route) {
+    const raw = route?.query?.library;
+    const value = Array.isArray(raw) ? raw[0] : raw;
+    return typeof value === "string" ? value.trim() : "";
+  }
+
+  /** One drawer row: "All works" (`id === ""`) or a configured library. */
+  function libraryDrawerItem({ id, label, mediaType, active }) {
+    const link = el("a", {
+      class: "nav-drawer__item nav-drawer__item--library",
+      attrs: {
+        href: id ? `/library?library=${encodeURIComponent(id)}` : "/library",
+        "data-library-link": id || "all",
+        "aria-current": active ? "page" : null,
+        "aria-label": id ? `${label} library` : "All works across every library",
+        title: label,
+      },
+    });
+    link.append(svgIcon(id ? libraryIcon(mediaType) : "library"), el("span", { class: "nav-drawer__item-label", text: label }));
+    return link;
+  }
+
+  /**
+   * Drawer "Libraries" group rendered between the primary destinations and the
+   * secondary admin/settings rows. Returns null for accounts with no libraries
+   * so the section never renders an empty heading. An unknown `?library=`
+   * degrades to the "All works" selection (the view applies the same fallback).
+   */
+  function renderLibrariesGroup() {
+    const libraries = Array.isArray(state.libraries) ? state.libraries : [];
+    if (libraries.length === 0) return null;
+    const onLibraryRoute = (state.route?.path ?? "") === "/library";
+    const requested = onLibraryRoute ? libraryQueryId(state.route) : "";
+    const activeId = libraries.some((library) => String(library?.id ?? "") === requested) ? requested : "";
+    const group = el("div", {
+      class: "nav-drawer__group",
+      attrs: { role: "group", "aria-labelledby": "nav-drawer-libraries-label", "data-nav-group": "libraries" },
+    });
+    group.append(el("p", {
+      class: "nav-drawer__group-label",
+      attrs: { id: "nav-drawer-libraries-label" },
+      text: "Libraries",
+    }));
+    group.append(libraryDrawerItem({ id: "", label: "All works", mediaType: "", active: onLibraryRoute && activeId === "" }));
+    for (const library of libraries) {
+      const id = String(library?.id ?? "");
+      if (!id) continue;
+      group.append(libraryDrawerItem({
+        id,
+        label: String(library.name || id),
+        mediaType: library.mediaType ?? library.media_type,
+        active: onLibraryRoute && activeId === id,
+      }));
+    }
+    return group;
+  }
+
   function renderNavigation() {
     const isAdmin = state.account?.role === "admin";
     const activePath = state.route?.path ?? "/";
@@ -282,10 +351,16 @@ export function createShell(handlers = {}) {
       }
     }
 
-    // Large drawer: full labelled destinations + footer.
+    // Large drawer: primary destinations, the per-library "Libraries" group,
+    // then the secondary admin/settings rows (footer keeps account + scan HUD).
     if (refs.drawerList) {
       refs.drawerList.replaceChildren();
-      for (const destination of destinationsFor(isAdmin)) {
+      for (const destination of PRIMARY_DESTINATIONS) {
+        refs.drawerList.append(navItem(destination, "drawer", isActive(destination)));
+      }
+      const librariesGroup = renderLibrariesGroup();
+      if (librariesGroup) refs.drawerList.append(librariesGroup);
+      for (const destination of SECONDARY_DESTINATIONS.filter((item) => isAdmin || !item.adminOnly)) {
         refs.drawerList.append(navItem(destination, "drawer", isActive(destination)));
       }
     }
