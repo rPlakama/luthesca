@@ -176,10 +176,25 @@ impl DirectDb {
         )
         .unwrap_or(i64::MAX);
         self.runtime.block_on(async {
+            // v2: `total_pct` is server-computed in the real handler, but this
+            // injector writes the table directly, so seed the honest whole-work
+            // value too (text: weighted by the first chapter's word count;
+            // pages: pct is already whole-work).
             let progress = sqlx::query(
                 "INSERT INTO reading_progress (account_id, work_id, chapter_idx, page_idx, \
-                 block_idx, char_offset, pct, completed, updated_at) \
-                 SELECT ?1, id, 1, 0, 0, 0, 0.2, 0, ?2 FROM works",
+                 block_idx, char_offset, pct, total_pct, completed, updated_at) \
+                 SELECT ?1, w.id, 1, 0, 0, 0, 0.2, \
+                   CASE \
+                     WHEN w.render_pipeline = 'pages' THEN 0.2 \
+                     WHEN (SELECT COALESCE(SUM(c.word_count), 0) FROM chapters c \
+                           WHERE c.work_id = w.id AND c.word_count > 0) > 0 \
+                     THEN MIN(MAX(0.2 * (SELECT COALESCE(MAX(c.word_count), 0) FROM chapters c \
+                           WHERE c.work_id = w.id AND c.idx = 1 AND c.word_count > 0) / \
+                         (SELECT SUM(c.word_count) FROM chapters c \
+                           WHERE c.work_id = w.id AND c.word_count > 0), 0.0), 1.0) \
+                     ELSE 0.2 \
+                   END, \
+                   0, ?2 FROM works w",
             )
             .bind(account)
             .bind(now)

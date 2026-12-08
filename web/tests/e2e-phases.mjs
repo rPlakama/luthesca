@@ -17,6 +17,7 @@ import {
   sleep,
 } from "./audit-support.mjs";
 import { checkFixtureContractAudit, checkSourceHygiene } from "./e2e-audits.mjs";
+import { checkReaderF2, checkReaderPaginated, checkReaderResume } from "./reader_novel_shell_phase.mjs";
 
 export const DESKTOP = { width: 1440, height: 900 };
 export const MOBILE = { width: 390, height: 844 };
@@ -159,7 +160,10 @@ async function bootApp(page) {
   check("document title set by the shell", /Luthesca/.test(boot.title), boot.title);
   const sheets = await page.evaluate(`Array.from(document.styleSheets).map((sheet) => { let rules = -1; try { rules = sheet.cssRules.length; } catch { rules = -2; } return { href: sheet.href, rules }; })`);
   const external = sheets.filter((sheet) => sheet.href && sheet.href.endsWith(".css"));
-  check("all eight CSS layers load and parse without fatal errors", external.length === 8 && external.every((sheet) => sheet.rules > 0), JSON.stringify(sheets.map((sheet) => ({ file: sheet.href?.split("/").pop(), rules: sheet.rules }))));
+  // Nine layers: the reader's paged surface is split into reader_paged.css (LOC gate).
+  const expectedSheets = ["tokens.css", "layout.css", "components.css", "shell.css", "views.css", "surfaces.css", "reader.css", "reader_paged.css", "reader_manga.css"];
+  const loadedSheets = external.map((sheet) => sheet.href.split("/").pop());
+  check("all nine CSS layers load and parse without fatal errors", expectedSheets.every((name) => loadedSheets.includes(name)) && external.every((sheet) => sheet.rules > 0), JSON.stringify(sheets.map((sheet) => ({ file: sheet.href?.split("/").pop(), rules: sheet.rules }))));
 }
 
 async function checkBreakpointDesktop(page) {
@@ -417,27 +421,10 @@ async function checkReader(page) {
 
   const before = fixture ? fixture.state.progressPuts.length : 0;
   await page.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)");
-  await sleep(1600);
+  await sleep(3600); // client save throttle (3 s) + debounce
   if (fixture) {
     check("reader persists continuous-scroll progress via PUT /api/v1/progress", fixture.state.progressPuts.length > before, `${fixture.state.progressPuts.length - before} updates`);
   }
-}
-
-async function checkReaderF2(page) {
-  await navigate(page, "/reader/w0005?chapter=1");
-  await page.waitFor("document.querySelectorAll('.novel-block').length > 0", 15000, "F2 novel blocks");
-  const f2 = await page.evaluate(`(async () => {
-    const account = window.__luthesca.account;
-    const cached = await window.__luthesca.cache.peekChapter({ accountId: account.id, workId: "w0005", chapterIdx: 1 });
-    return {
-      text: document.querySelector(".novel-prose")?.textContent ?? "",
-      cached: cached !== null,
-      source: document.querySelector(".novel-reader")?.dataset.mode ?? "",
-    };
-  })()`);
-  check("F2: chapter with literal '/pages/' still renders via network fallback", /\/pages\/17/.test(f2.text), `${f2.text.length} chars`);
-  check("F2: policy-rejected chapter is not persisted in IndexedDB", f2.cached === false);
-  await checkOverflow(page, "/reader F2 desktop");
 }
 
 async function checkMangaReader(page) {
@@ -498,7 +485,18 @@ async function checkCollectionsAndHistory(page) {
 
 async function checkAdmin(page) {
   await navigate(page, "/admin");
-  await page.waitFor("document.querySelectorAll('#admin-panel-accounts tbody tr').length > 0", 15000, "accounts table");
+  try {
+    await page.waitFor("document.querySelectorAll('#admin-panel-accounts tbody tr').length > 0", 15000, "accounts table");
+  } catch (error) {
+    const diag = await page.evaluate(`(() => ({
+      route: location.pathname,
+      panel: document.getElementById("admin-panel-accounts")?.textContent?.slice(0, 240) ?? null,
+      activeTab: document.querySelector("[data-admin-tab][aria-selected='true']")?.dataset.adminTab ?? null,
+      debug: window.__luthesca?.state?.debug?.admin ?? null,
+      accountsCalls: (window.__luthesca?.state?.debug?.requests ?? []).length,
+    }))()`).catch(() => null);
+    throw new Error(`${error.message} | ${JSON.stringify(diag)}`);
+  }
   const accounts = await page.evaluate(`(() => ({
     rows: document.querySelectorAll("#admin-panel-accounts tbody tr").length,
     tabs: document.querySelectorAll("[data-admin-tab]").length,
@@ -786,7 +784,9 @@ export async function runShellPhases(context) {
   await checkSearch(page);
   await checkSeries(page);
   await checkReader(page);
-  await checkReaderF2(page);
+  await checkReaderF2(page, { check, navigate, checkOverflow });
+  await checkReaderResume(page, { check, fixture, navigate });
+  await checkReaderPaginated(page, { check, fixture, navigate });
   await checkMangaReader(page);
   await checkCollectionsAndHistory(page);
   await checkAdmin(page);

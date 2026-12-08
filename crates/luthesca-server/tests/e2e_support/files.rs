@@ -159,17 +159,25 @@ pub fn write_epub(
 
 /// Writes a metadata-headed, multi-chapter plain-text novel.
 pub fn write_txt(path: &Path, title: &str, author: &str) {
-    let body = format!(
-        "Title: {title}\nAuthor: {author}\n\n\
-         Chapter 1\n\n\
-         The lighthouse keeper counted the lanterns one by one. \
-         Salt wind pressed against the glass.\n\n\
-         <script>alert(\"e2e\")</script>\n\n\
-         Chapter 2\n\n\
-         By morning the harbour was calm and the logbook was full.\n\n\
-         Chapter 3\n\n\
-         A final entry closed the season.\n"
-    );
+    // Three long chapters so the real-browser phase can exercise continuous
+    // scroll, content-anchored resume and paginated mode against the real
+    // server (the short EPUB fixtures intentionally stay tiny policy cases).
+    let mut body = format!("Title: {title}\nAuthor: {author}\n\n");
+    for chapter in 1..=3 {
+        body.push_str(&format!("Chapter {chapter}\n\n"));
+        for paragraph in 0..50 {
+            body.push_str(&format!(
+                "Paragraph {paragraph} of chapter {chapter}. The lighthouse keeper counted the lanterns \
+                 one by one while salt wind pressed against the glass and the harbour bell marked the \
+                 hours. Logbook entries, weather notes and the quiet arithmetic of the tide filled the \
+                 margins of every page until the keeper finally closed the book.\n\n"
+            ));
+        }
+        if chapter == 1 {
+            body.push_str("<script>alert(\"e2e\")</script>\n\n");
+        }
+    }
+    body.push_str("A final entry closed the season.\n");
     fs::write(path, body).expect("write txt fixture");
 }
 

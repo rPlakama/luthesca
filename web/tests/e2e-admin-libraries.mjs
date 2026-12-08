@@ -466,7 +466,6 @@ export async function runAdminLibrariesPhase({ page, client, check, fixture, tar
   await setInput(page, "#library-name", "Renamed shelf");
   await setSelect(page, "#library-media-type", "book");
   await setInput(page, "#library-paths", "/srv/library/created\n/srv/library/created-2");
-  await page.evaluate(`(() => { const box = document.getElementById("library-enabled"); box.checked = false; box.dispatchEvent(new Event("change", { bubbles: true })); return true; })()`);
   await submitDialog(page);
   await page.waitFor(`!document.getElementById("library-dialog")`, 8000, "edit dialog closes");
   const editedSnack = await waitSnackbar(page, /updated/, "edit snackbar");
@@ -474,9 +473,9 @@ export async function runAdminLibrariesPhase({ page, client, check, fixture, tar
   await waitForNode(() => fixture.state.scans.length > scansBeforeEdit, 8000, "rescan after edit");
   const edited = fixture.state.libraries.find((library) => library.id === "server-rejection-shelf");
   check(
-    "edit persists name/media/paths/enabled and triggers a rescan of the same id",
+    "edit persists name/media/paths and triggers a rescan of the same id",
     edited?.name === "Renamed shelf" && edited?.media_type === "book"
-      && edited?.paths.length === 2 && Boolean(edited?.enabled) === false
+      && edited?.paths.length === 2 && Boolean(edited?.enabled) === true
       && fixture.state.scans.at(-1)?.payload?.library_id === "server-rejection-shelf",
     JSON.stringify({ name: edited?.name, media: edited?.media_type, paths: edited?.paths?.length, enabled: edited?.enabled }),
   );
@@ -484,10 +483,31 @@ export async function runAdminLibrariesPhase({ page, client, check, fixture, tar
   rows = await libraryRows(page);
   const editedRow = rows.find((row) => row.id === "server-rejection-shelf");
   check(
-    "edited row reflects the new name/path count and Disabled badge",
-    /Renamed shelf/.test(editedRow?.text ?? "") && /2 paths/.test(editedRow?.text ?? "") && editedRow.badges.includes("Disabled"),
+    "edited row reflects the new name/path count",
+    /Renamed shelf/.test(editedRow?.text ?? "") && /2 paths/.test(editedRow?.text ?? ""),
     JSON.stringify(editedRow?.badges ?? null),
   );
+
+  /* ---- Disabling an existing library must persist without starting a scan. */
+  const scansBeforeDisable = scanCount(fixture);
+  await clearSnackbars(page);
+  await page.waitFor("!document.querySelector('.snackbar .snackbar__message')", 4000, "snackbars cleared").catch(() => {});
+  await clickLibraryAction(page, "server-rejection-shelf", "edit");
+  await page.waitFor(`document.getElementById("library-dialog")?.open === true`, 6000, "second edit dialog");
+  await page.evaluate(`(() => { const box = document.getElementById("library-enabled"); box.checked = false; box.dispatchEvent(new Event("change", { bubbles: true })); return true; })()`);
+  await submitDialog(page);
+  await page.waitFor(`!document.getElementById("library-dialog")`, 8000, "second edit dialog closes");
+  const disabledSnack = await waitSnackbar(page, /updated/, "disable snackbar");
+  check("disabling an edited library notifies without claiming a scan", /updated\./i.test(disabledSnack) && !/scanning/i.test(disabledSnack), disabledSnack);
+  await waitForNode(() => Boolean(fixture.state.libraries.find((library) => library.id === "server-rejection-shelf")?.enabled) === false, 8000, "library disabled");
+  check("disabling persists and does not start a scan", fixture.state.scans.length === scansBeforeDisable, `${fixture.state.scans.length - scansBeforeDisable} scans`);
+  await waitForNode(async () => {
+    const currentRows = await libraryRows(page);
+    return currentRows.find((row) => row.id === "server-rejection-shelf")?.badges?.includes("Disabled") === true;
+  }, 8000, "disabled badge rendered");
+  rows = await libraryRows(page);
+  const disabledRow = rows.find((row) => row.id === "server-rejection-shelf");
+  check("disabled row shows the Disabled badge", Boolean(disabledRow) && disabledRow.badges.includes("Disabled"), JSON.stringify(disabledRow?.badges ?? null));
 
   /* ---- Delete: confirmation warning, cancel, confirm, works_removed ---- */
   await clearSnackbars(page);

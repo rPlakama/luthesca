@@ -426,6 +426,8 @@ async function navigateHarness() {
   await page.send("Page.navigate", { url: fixture.origin + "/reader-harness.html" });
   await sleep(320);
   await page.waitFor("Boolean(window.__novelHarness) && window.__novelHarness.ready === true", 30000, "reader harness ready");
+  const harnessError = await page.evaluate("window.__novelHarness?.error ?? null");
+  if (harnessError) throw new Error(`reader harness mount failed: ${harnessError.slice(0, 600)}`);
   await page.waitFor("Boolean(window.__handle)", 10000, "reader handle");
 }
 async function reloadHarness() {

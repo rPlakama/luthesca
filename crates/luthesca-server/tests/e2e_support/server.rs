@@ -251,6 +251,24 @@ impl Fixture {
         for (index, title) in NOVEL_TITLES.iter().enumerate() {
             let path = novels.join(format!("{title}.epub"));
             let tint = u8::try_from(20 + index * 20).unwrap_or(60);
+            // The first bulk novel carries a long chapter (plus a short second
+            // one) so the real-browser phase can exercise continuous scroll,
+            // content-anchored resume and paginated mode against the real
+            // server; the rest stay tiny for catalog/key-set tests.
+            let long_chapter = (index == 0).then(|| {
+                let mut body = String::new();
+                for paragraph in 0..60 {
+                    body.push_str(&format!(
+                        "<p>Paragraph {paragraph}. The lantern light pooled on the page while the \
+                         harbour bell counted the hours and the keeper wrote the tide into the \
+                         logbook, one careful entry at a time.</p>"
+                    ));
+                }
+                body
+            });
+            let short_chapter = "<p>The lantern light pooled on the first page.</p>\
+                                 <p>Margins filled with route sketches.</p>";
+            let chapter_one = long_chapter.as_deref().unwrap_or(short_chapter);
             files::write_epub(
                 &path,
                 title,
@@ -259,8 +277,7 @@ impl Fixture {
                 &[
                     ChapterSpec {
                         title: "Chapter 1",
-                        body: "<p>The lantern light pooled on the first page.</p>\
-                               <p>Margins filled with route sketches.</p>",
+                        body: chapter_one,
                     },
                     ChapterSpec {
                         title: "Chapter 2",
