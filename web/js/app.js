@@ -517,6 +517,13 @@ async function handleNavigate(context) {
   if (sequence !== renderSequence || abort.signal.aborted) return;
 
   const ctx = makeViewContext(context, abort, cleanups);
+  // Reset the document scroll BEFORE the new view mounts. Views that own their
+  // scroll position (the reader restores a content anchor during `render()`)
+  // must not be overridden after mount — that ordering silently destroyed the
+  // novel reader's restored position and let the next progress save persist the
+  // chapter top (F1). Non-scroll views get the same "start at top" behaviour as
+  // before, just applied one step earlier.
+  window.scrollTo({ top: 0, behavior: "instant" });
   try {
     const cleanup = await module.render(ctx);
     if (sequence !== renderSequence || abort.signal.aborted) {
@@ -526,7 +533,6 @@ async function handleNavigate(context) {
       return;
     }
     currentView.cleanup = cleanup;
-    window.scrollTo({ top: 0, behavior: "instant" });
     shell.focusMain();
     // U6-24: a view that set a specific title during render wins over the
     // route label ("The Lantern Sea Vol. 2" instead of "Title").
@@ -741,6 +747,10 @@ function registerGlobalEvents() {
 /* Boot                                                                      */
 /* ------------------------------------------------------------------------- */
 async function boot() {
+  // The SPA restores scroll positions itself (views start at the top; the
+  // reader restores a content anchor). Letting the browser restore a stale
+  // pixel scroll on back/forward would fight that contract.
+  try { if (window.history) window.history.scrollRestoration = "manual"; } catch { /* unsupported */ }
   registerGlobalEvents();
   components.init(document);
   shell = createShell({
