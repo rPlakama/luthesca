@@ -152,10 +152,11 @@ export async function renderAdmin(ctx) {
     clear(panel);
     panel.append(h("p", { class: "muted", text: "Loading accounts…" }));
     try {
-      const [accounts, libraries] = await Promise.all([
+      const [accounts, librariesResult] = await Promise.all([
         admin.accounts({ signal: ctx.signal }),
         admin.libraries.list({ signal: ctx.signal }).catch(() => librariesApi.list({ signal: ctx.signal }).catch(() => [])),
       ]);
+      const libraries = Array.isArray(librariesResult) ? librariesResult : librariesResult?.libraries ?? [];
       clear(panel);
       const headerRow = h("div", { class: "page-actions" });
       headerRow.append(
