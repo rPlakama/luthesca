@@ -1,0 +1,1581 @@
+{
+  "meta": {
+    "startedAt": "2026-12-08T02:07:19.836Z",
+    "baseUrl": "http://127.0.0.1:8911",
+    "workId": "01a25360-23f2-7610-bb5b-c9ce523fa96b",
+    "workTitle": "The Long Tide",
+    "format": "txt",
+    "renderPipeline": "text",
+    "chapterCount": 4,
+    "chapters": [
+      {
+        "idx": 1,
+        "title": "Chapter 1",
+        "wordCount": 2976
+      },
+      {
+        "idx": 2,
+        "title": "Chapter 2",
+        "wordCount": 3060
+      },
+      {
+        "idx": 3,
+        "title": "Chapter 3",
+        "wordCount": 3134
+      },
+      {
+        "idx": 4,
+        "title": "Chapter 4",
+        "wordCount": 160
+      }
+    ],
+    "finishedAt": "2026-12-08T02:08:11.244Z",
+    "pageErrors": [],
+    "summary": "28/28 checks passed"
+  },
+  "phases": {
+    "resume": {
+      "desktop": {
+        "viewport": {
+          "width": 1440,
+          "height": 900
+        },
+        "seededStatus": 200,
+        "seeded": {
+          "status": 200,
+          "payload": {
+            "progress": {
+              "chapter_idx": 1,
+              "page_idx": 0,
+              "block_idx": 0,
+              "char_offset": 0,
+              "pct": 0.72,
+              "completed": false,
+              "updated_at": 1796695642634
+            }
+          }
+        },
+        "first": {
+          "scrollY": 0,
+          "readerMode": "continuous",
+          "hudPage": "1 / 12",
+          "hudPercent": "0%",
+          "rects": {
+            "appbar": {
+              "top": 0,
+              "bottom": 64,
+              "left": 240,
+              "right": 1440,
+              "width": 1200,
+              "height": 64
+            },
+            "bottomNav": {
+              "top": 0,
+              "bottom": 0,
+              "left": 0,
+              "right": 0,
+              "width": 0,
+              "height": 0
+            },
+            "readerChrome": {
+              "top": 88,
+              "bottom": 168,
+              "left": 493.9,
+              "right": 1186.1,
+              "width": 692.2,
+              "height": 80
+            },
+            "stage": {
+              "top": 180,
+              "bottom": 10330.2,
+              "left": 240,
+              "right": 1440,
+              "width": 1200,
+              "height": 10150.2
+            },
+            "hud": {
+              "top": 820,
+              "bottom": 884,
+              "left": 590,
+              "right": 850,
+              "width": 260,
+              "height": 64
+            },
+            "mount": {
+              "top": 80,
+              "bottom": 10542.2,
+              "left": 240,
+              "right": 1440,
+              "width": 1200,
+              "height": 10462.2
+            },
+            "prose": {
+              "top": 180,
+              "bottom": 10330.2,
+              "left": 534,
+              "right": 1146,
+              "width": 612,
+              "height": 10150.2
+            },
+            "modeButton": {
+              "top": 828,
+              "bottom": 876,
+              "left": 598,
+              "right": 646,
+              "width": 48,
+              "height": 48
+            }
+          },
+          "scrollCalls": [
+            {
+              "t": 73,
+              "top": 7359,
+              "left": 0,
+              "stack": "at scrollTo (<anonymous>:13:137) <= at NovelReader.restoreAnchor (http://127.0.0.1:8911/js/reader_novel.js:469:12) <= at NovelReader.mount (http://127.0.0.1:8911/js/reader_novel.js:106:12)"
+            },
+            {
+              "t": 74,
+              "top": 0,
+              "stack": "at scrollTo (<anonymous>:13:137) <= at Router.handleNavigate [as onNavigate] (http://127.0.0.1:8911/js/app.js:529:12) <= at async Router.dispatch (http://127.0.0.1:8911/js/router.js:196:7)"
+            }
+          ]
+        },
+        "later": {
+          "scrollY": 0,
+          "hudPercent": "0%",
+          "hudPage": "1 / 12",
+          "fetches": [
+            {
+              "t": 789,
+              "method": "PUT",
+              "url": "/api/v1/progress/01a25360-23f2-7610-bb5b-c9ce523fa96b",
+              "body": {
+                "chapter_idx": 1,
+                "page_idx": 0,
+                "block_idx": 0,
+                "char_offset": 0,
+                "pct": 0,
+                "completed": false,
+                "updated_at": 1796695643432
+              },
+              "status": 200,
+              "doneAt": 792
+            }
+          ],
+          "beacons": []
+        },
+        "progressAfter": {
+          "chapter_idx": 1,
+          "page_idx": 0,
+          "block_idx": 0,
+          "char_offset": 0,
+          "pct": 0,
+          "completed": false,
+          "updated_at": 1796695643433
+        },
+        "historyBefore": {
+          "id": 10,
+          "work_id": "01a25360-23f2-7610-bb5b-c9ce523fa96b",
+          "chapter_idx": 1,
+          "page_idx": 0,
+          "pct": 0.72,
+          "completed": false,
+          "opened_at": 1796695642634,
+          "work": {
+            "id": "01a25360-23f2-7610-bb5b-c9ce523fa96b",
+            "library_id": "novels-main",
+            "series_id": null,
+            "series_title": null,
+            "series_order": null,
+            "media_type": "novel",
+            "format": "txt",
+            "render_pipeline": "text",
+            "title": "The Long Tide",
+            "author": "Probe Fixture",
+            "page_count": 0,
+            "chapter_count": 4,
+            "cover_id": null,
+            "cover_url": null,
+            "added_at": 1796695139314,
+            "updated_at": 1796695139314,
+            "progress": {
+              "chapter_idx": 1,
+              "page_idx": 0,
+              "block_idx": 0,
+              "char_offset": 0,
+              "pct": 0.72,
+              "completed": false,
+              "updated_at": 1796695642634
+            }
+          }
+        },
+        "historyAfter": {
+          "id": 10,
+          "work_id": "01a25360-23f2-7610-bb5b-c9ce523fa96b",
+          "chapter_idx": 1,
+          "page_idx": 0,
+          "pct": 0,
+          "completed": false,
+          "opened_at": 1796695643433,
+          "work": {
+            "id": "01a25360-23f2-7610-bb5b-c9ce523fa96b",
+            "library_id": "novels-main",
+            "series_id": null,
+            "series_title": null,
+            "series_order": null,
+            "media_type": "novel",
+            "format": "txt",
+            "render_pipeline": "text",
+            "title": "The Long Tide",
+            "author": "Probe Fixture",
+            "page_count": 0,
+            "chapter_count": 4,
+            "cover_id": null,
+            "cover_url": null,
+            "added_at": 1796695139314,
+            "updated_at": 1796695139314,
+            "progress": {
+              "chapter_idx": 1,
+              "page_idx": 0,
+              "block_idx": 0,
+              "char_offset": 0,
+              "pct": 0,
+              "completed": false,
+              "updated_at": 1796695643433
+            }
+          }
+        },
+        "putBodies": [
+          {
+            "chapter_idx": 1,
+            "page_idx": 0,
+            "block_idx": 0,
+            "char_offset": 0,
+            "pct": 0,
+            "completed": false,
+            "updated_at": 1796695643432
+          },
+          {
+            "chapter_idx": 1,
+            "page_idx": 0,
+            "block_idx": 0,
+            "char_offset": 0,
+            "pct": 0,
+            "completed": false,
+            "updated_at": 1796695643432
+          }
+        ],
+        "postBodies": []
+      },
+      "mobile": {
+        "viewport": {
+          "width": 390,
+          "height": 844
+        },
+        "seededStatus": 200,
+        "seeded": {
+          "status": 200,
+          "payload": {
+            "progress": {
+              "chapter_idx": 1,
+              "page_idx": 0,
+              "block_idx": 0,
+              "char_offset": 0,
+              "pct": 0.72,
+              "completed": false,
+              "updated_at": 1796695650389
+            }
+          }
+        },
+        "first": {
+          "scrollY": 0,
+          "readerMode": "continuous",
+          "hudPage": "1 / 16",
+          "hudPercent": "0%",
+          "rects": {
+            "appbar": {
+              "top": 0,
+              "bottom": 64,
+              "left": 0,
+              "right": 390,
+              "width": 390,
+              "height": 64
+            },
+            "bottomNav": {
+              "top": 763,
+              "bottom": 844,
+              "left": 0,
+              "right": 390,
+              "width": 390,
+              "height": 81
+            },
+            "readerChrome": {
+              "top": 88,
+              "bottom": 164,
+              "left": 0,
+              "right": 390,
+              "width": 390,
+              "height": 76
+            },
+            "stage": {
+              "top": 176,
+              "bottom": 13486.6,
+              "left": 0,
+              "right": 390,
+              "width": 390,
+              "height": 13310.6
+            },
+            "hud": {
+              "top": 691,
+              "bottom": 755,
+              "left": 69,
+              "right": 321,
+              "width": 252,
+              "height": 64
+            },
+            "mount": {
+              "top": 80,
+              "bottom": 13771.6,
+              "left": 0,
+              "right": 390,
+              "width": 390,
+              "height": 13691.6
+            },
+            "prose": {
+              "top": 176,
+              "bottom": 13486.6,
+              "left": 0,
+              "right": 390,
+              "width": 390,
+              "height": 13310.6
+            },
+            "modeButton": {
+              "top": 699,
+              "bottom": 747,
+              "left": 77,
+              "right": 125,
+              "width": 48,
+              "height": 48
+            }
+          },
+          "scrollCalls": [
+            {
+              "t": 51,
+              "top": 9659,
+              "left": 0,
+              "stack": "at scrollTo (<anonymous>:13:137) <= at NovelReader.restoreAnchor (http://127.0.0.1:8911/js/reader_novel.js:469:12) <= at NovelReader.mount (http://127.0.0.1:8911/js/reader_novel.js:106:12)"
+            },
+            {
+              "t": 52,
+              "top": 0,
+              "stack": "at scrollTo (<anonymous>:13:137) <= at Router.handleNavigate [as onNavigate] (http://127.0.0.1:8911/js/app.js:529:12) <= at async Router.dispatch (http://127.0.0.1:8911/js/router.js:196:7)"
+            }
+          ]
+        },
+        "later": {
+          "scrollY": 0,
+          "hudPercent": "0%",
+          "hudPage": "1 / 16",
+          "fetches": [
+            {
+              "t": 768,
+              "method": "PUT",
+              "url": "/api/v1/progress/01a25360-23f2-7610-bb5b-c9ce523fa96b",
+              "body": {
+                "chapter_idx": 1,
+                "page_idx": 0,
+                "block_idx": 0,
+                "char_offset": 0,
+                "pct": 0,
+                "completed": false,
+                "updated_at": 1796695651165
+              },
+              "status": 200,
+              "doneAt": 770
+            }
+          ],
+          "beacons": []
+        },
+        "progressAfter": {
+          "chapter_idx": 1,
+          "page_idx": 0,
+          "block_idx": 0,
+          "char_offset": 0,
+          "pct": 0,
+          "completed": false,
+          "updated_at": 1796695651166
+        },
+        "historyBefore": {
+          "id": 10,
+          "work_id": "01a25360-23f2-7610-bb5b-c9ce523fa96b",
+          "chapter_idx": 1,
+          "page_idx": 0,
+          "pct": 0.72,
+          "completed": false,
+          "opened_at": 1796695650389,
+          "work": {
+            "id": "01a25360-23f2-7610-bb5b-c9ce523fa96b",
+            "library_id": "novels-main",
+            "series_id": null,
+            "series_title": null,
+            "series_order": null,
+            "media_type": "novel",
+            "format": "txt",
+            "render_pipeline": "text",
+            "title": "The Long Tide",
+            "author": "Probe Fixture",
+            "page_count": 0,
+            "chapter_count": 4,
+            "cover_id": null,
+            "cover_url": null,
+            "added_at": 1796695139314,
+            "updated_at": 1796695139314,
+            "progress": {
+              "chapter_idx": 1,
+              "page_idx": 0,
+              "block_idx": 0,
+              "char_offset": 0,
+              "pct": 0.72,
+              "completed": false,
+              "updated_at": 1796695650389
+            }
+          }
+        },
+        "historyAfter": {
+          "id": 10,
+          "work_id": "01a25360-23f2-7610-bb5b-c9ce523fa96b",
+          "chapter_idx": 1,
+          "page_idx": 0,
+          "pct": 0,
+          "completed": false,
+          "opened_at": 1796695651166,
+          "work": {
+            "id": "01a25360-23f2-7610-bb5b-c9ce523fa96b",
+            "library_id": "novels-main",
+            "series_id": null,
+            "series_title": null,
+            "series_order": null,
+            "media_type": "novel",
+            "format": "txt",
+            "render_pipeline": "text",
+            "title": "The Long Tide",
+            "author": "Probe Fixture",
+            "page_count": 0,
+            "chapter_count": 4,
+            "cover_id": null,
+            "cover_url": null,
+            "added_at": 1796695139314,
+            "updated_at": 1796695139314,
+            "progress": {
+              "chapter_idx": 1,
+              "page_idx": 0,
+              "block_idx": 0,
+              "char_offset": 0,
+              "pct": 0,
+              "completed": false,
+              "updated_at": 1796695651166
+            }
+          }
+        },
+        "putBodies": [
+          {
+            "chapter_idx": 1,
+            "page_idx": 0,
+            "block_idx": 0,
+            "char_offset": 0,
+            "pct": 0,
+            "completed": false,
+            "updated_at": 1796695651165
+          },
+          {
+            "chapter_idx": 1,
+            "page_idx": 0,
+            "block_idx": 0,
+            "char_offset": 0,
+            "pct": 0,
+            "completed": false,
+            "updated_at": 1796695651165
+          }
+        ],
+        "postBodies": []
+      }
+    },
+    "pagination": {
+      "mobile": {
+        "viewport": {
+          "width": 390,
+          "height": 844
+        },
+        "mobile": true,
+        "clicked": true,
+        "continuous": {
+          "scrollY": 0,
+          "stageClass": "novel-stage",
+          "mode": "continuous"
+        },
+        "scrolled": {
+          "scrollY": 2600,
+          "mode": "continuous",
+          "hudPercent": "19%",
+          "progressBeforeToggle": {
+            "chapter_idx": 1,
+            "page_idx": 0,
+            "block_idx": 8,
+            "char_offset": 263,
+            "pct": 0.189201,
+            "completed": false,
+            "updated_at": 1796695661493
+          }
+        },
+        "paged": {
+          "scrollY": 313,
+          "mode": "paginated",
+          "stageClass": "novel-stage novel-stage--paged",
+          "hudPage": "4 / 20",
+          "proseTransform": "translate3d(0px, -2004px, 0px)",
+          "rects": {
+            "appbar": {
+              "top": 0,
+              "bottom": 64,
+              "left": 0,
+              "right": 390,
+              "width": 390,
+              "height": 64
+            },
+            "bottomNav": {
+              "top": 763,
+              "bottom": 844,
+              "left": 0,
+              "right": 390,
+              "width": 390,
+              "height": 81
+            },
+            "readerChrome": {
+              "top": -225,
+              "bottom": -149,
+              "left": 0,
+              "right": 390,
+              "width": 390,
+              "height": 76
+            },
+            "stage": {
+              "top": -137,
+              "bottom": 531,
+              "left": 0,
+              "right": 390,
+              "width": 390,
+              "height": 668
+            },
+            "hud": {
+              "top": 691,
+              "bottom": 755,
+              "left": 18.5,
+              "right": 371.5,
+              "width": 353,
+              "height": 64
+            },
+            "mount": {
+              "top": -233,
+              "bottom": 756,
+              "left": 0,
+              "right": 390,
+              "width": 390,
+              "height": 989
+            },
+            "prose": {
+              "top": -2141,
+              "bottom": 11169.6,
+              "left": 0,
+              "right": 390,
+              "width": 390,
+              "height": 13310.6
+            },
+            "modeButton": {
+              "top": 699,
+              "bottom": 747,
+              "left": 26.5,
+              "right": 74.5,
+              "width": 48,
+              "height": 48
+            }
+          },
+          "docHeight": 1157
+        },
+        "clip": {
+          "viewport": 668,
+          "pageCount": 20,
+          "lineHeight": 28.8,
+          "fontPx": 18,
+          "paragraphSpacing": "0.9em",
+          "pages": [
+            {
+              "page": 0,
+              "top": [],
+              "bottom": [
+                {
+                  "cut": 16.69,
+                  "lineHeight": 20,
+                  "text": "Gull iron rope clock fog orchard signa"
+                }
+              ]
+            },
+            {
+              "page": 1,
+              "top": [
+                {
+                  "cut": 3.31,
+                  "lineHeight": 20,
+                  "text": "Gull iron rope clock fog orchard signa"
+                }
+              ],
+              "bottom": [
+                {
+                  "cut": 18.17,
+                  "lineHeight": 20,
+                  "text": "Harbor crossing tide crossing window o"
+                }
+              ]
+            },
+            {
+              "page": 2,
+              "top": [
+                {
+                  "cut": 1.83,
+                  "lineHeight": 20,
+                  "text": "Harbor crossing tide crossing window o"
+                }
+              ],
+              "bottom": []
+            },
+            {
+              "page": 3,
+              "top": [],
+              "bottom": []
+            },
+            {
+              "page": 4,
+              "top": [],
+              "bottom": []
+            },
+            {
+              "page": 5,
+              "top": [],
+              "bottom": []
+            },
+            {
+              "page": 6,
+              "top": [],
+              "bottom": [
+                {
+                  "cut": 3.95,
+                  "lineHeight": 20,
+                  "text": "Harbor door tower sail clock tower tid"
+                }
+              ]
+            },
+            {
+              "page": 7,
+              "top": [
+                {
+                  "cut": 16.05,
+                  "lineHeight": 20,
+                  "text": "Harbor door tower sail clock tower tid"
+                }
+              ],
+              "bottom": [
+                {
+                  "cut": 5.44,
+                  "lineHeight": 20,
+                  "text": "Harbor salt rain lantern river tide sa"
+                }
+              ]
+            },
+            {
+              "page": 8,
+              "top": [
+                {
+                  "cut": 14.56,
+                  "lineHeight": 20,
+                  "text": "Harbor salt rain lantern river tide sa"
+                }
+              ],
+              "bottom": [
+                {
+                  "cut": 6.92,
+                  "lineHeight": 20,
+                  "text": "Machine fog market harbor gull machine"
+                }
+              ]
+            },
+            {
+              "page": 9,
+              "top": [
+                {
+                  "cut": 13.08,
+                  "lineHeight": 20,
+                  "text": "Machine fog market harbor gull machine"
+                }
+              ],
+              "bottom": []
+            },
+            {
+              "page": 10,
+              "top": [],
+              "bottom": []
+            },
+            {
+              "page": 11,
+              "top": [],
+              "bottom": [
+                {
+                  "cut": 14.95,
+                  "lineHeight": 20,
+                  "text": "Lantern rain salt moss tower door iron"
+                }
+              ]
+            },
+            {
+              "page": 12,
+              "top": [
+                {
+                  "cut": 5.05,
+                  "lineHeight": 20,
+                  "text": "Lantern rain salt moss tower door iron"
+                }
+              ],
+              "bottom": []
+            },
+            {
+              "page": 13,
+              "top": [],
+              "bottom": []
+            },
+            {
+              "page": 14,
+              "top": [],
+              "bottom": []
+            },
+            {
+              "page": 15,
+              "top": [],
+              "bottom": []
+            },
+            {
+              "page": 16,
+              "top": [],
+              "bottom": []
+            },
+            {
+              "page": 17,
+              "top": [],
+              "bottom": []
+            },
+            {
+              "page": 18,
+              "top": [],
+              "bottom": []
+            },
+            {
+              "page": 19,
+              "top": [],
+              "bottom": []
+            }
+          ],
+          "clippedTopBoundaries": 6,
+          "clippedBottomBoundaries": 6,
+          "totalPagesSampled": 20
+        },
+        "fitStage": {
+          "scrollY": 313,
+          "innerHeight": 844,
+          "appbarBottom": 64,
+          "bottomNavTop": 763,
+          "stage": {
+            "top": -137,
+            "bottom": 531,
+            "height": 668
+          },
+          "visibleViewportPx": 531,
+          "visibleBetweenChromePx": 467,
+          "hiddenUnderBottomNavPx": 0,
+          "hiddenUnderAppbarPx": 201,
+          "documentScrollable": true,
+          "documentScrollHeight": 1157,
+          "docClientHeight": 844,
+          "maxDocumentScrollY": 313
+        },
+        "fitted": {
+          "target": 112,
+          "scrollY": 112
+        },
+        "fittedSnap": {
+          "scrollY": 112,
+          "rects": {
+            "appbar": {
+              "top": 0,
+              "bottom": 64,
+              "left": 0,
+              "right": 390,
+              "width": 390,
+              "height": 64
+            },
+            "bottomNav": {
+              "top": 763,
+              "bottom": 844,
+              "left": 0,
+              "right": 390,
+              "width": 390,
+              "height": 81
+            },
+            "readerChrome": {
+              "top": -24,
+              "bottom": 52,
+              "left": 0,
+              "right": 390,
+              "width": 390,
+              "height": 76
+            },
+            "stage": {
+              "top": 64,
+              "bottom": 732,
+              "left": 0,
+              "right": 390,
+              "width": 390,
+              "height": 668
+            },
+            "hud": {
+              "top": 691,
+              "bottom": 755,
+              "left": 18.5,
+              "right": 371.5,
+              "width": 353,
+              "height": 64
+            },
+            "mount": {
+              "top": -32,
+              "bottom": 957,
+              "left": 0,
+              "right": 390,
+              "width": 390,
+              "height": 989
+            },
+            "prose": {
+              "top": -1940,
+              "bottom": 11370.6,
+              "left": 0,
+              "right": 390,
+              "width": 390,
+              "height": 13310.6
+            },
+            "modeButton": {
+              "top": 699,
+              "bottom": 747,
+              "left": 26.5,
+              "right": 74.5,
+              "width": 48,
+              "height": 48
+            }
+          }
+        },
+        "fittedGeometry": {
+          "scrollY": 112,
+          "stage": {
+            "top": 64,
+            "bottom": 732,
+            "height": 668
+          },
+          "visibleBetweenChromePx": 668,
+          "hiddenUnderBottomNavPx": 0,
+          "hiddenUnderAppbarPx": 0,
+          "maxDocumentScrollY": 313,
+          "hitMaxScroll": false
+        },
+        "touch": {
+          "beforePage": "4 / 20",
+          "afterPage": "4 / 20",
+          "pageChanged": false,
+          "scrollYBefore": 112,
+          "scrollYAfter": 112
+        },
+        "keyboard": {
+          "beforePage": "4 / 20",
+          "afterPage": "5 / 20",
+          "pageChanged": true
+        },
+        "reload": {
+          "mode": "continuous",
+          "stageClass": "novel-stage",
+          "hudPage": "1 / 16",
+          "url": "/reader/01a25360-23f2-7610-bb5b-c9ce523fa96b?chapter=1"
+        }
+      },
+      "desktop": {
+        "viewport": {
+          "width": 1440,
+          "height": 900
+        },
+        "mobile": false,
+        "clicked": true,
+        "continuous": {
+          "scrollY": 0,
+          "stageClass": "novel-stage",
+          "mode": "continuous"
+        },
+        "scrolled": {
+          "scrollY": 2600,
+          "mode": "continuous",
+          "hudPercent": "25%",
+          "progressBeforeToggle": {
+            "chapter_idx": 1,
+            "page_idx": 0,
+            "block_idx": 10,
+            "char_offset": 309,
+            "pct": 0.245281,
+            "completed": false,
+            "updated_at": 1796695673493
+          }
+        },
+        "paged": {
+          "scrollY": 148,
+          "mode": "paginated",
+          "stageClass": "novel-stage novel-stage--paged",
+          "hudPage": "4 / 15",
+          "proseTransform": "translate3d(0px, -2100px, 0px)",
+          "rects": {
+            "appbar": {
+              "top": 0,
+              "bottom": 64,
+              "left": 240,
+              "right": 1440,
+              "width": 1200,
+              "height": 64
+            },
+            "bottomNav": {
+              "top": 0,
+              "bottom": 0,
+              "left": 0,
+              "right": 0,
+              "width": 0,
+              "height": 0
+            },
+            "readerChrome": {
+              "top": -60,
+              "bottom": 20,
+              "left": 493.9,
+              "right": 1186.1,
+              "width": 692.2,
+              "height": 80
+            },
+            "stage": {
+              "top": 32,
+              "bottom": 732,
+              "left": 240,
+              "right": 1440,
+              "width": 1200,
+              "height": 700
+            },
+            "hud": {
+              "top": 820,
+              "bottom": 884,
+              "left": 537.5,
+              "right": 902.5,
+              "width": 365,
+              "height": 64
+            },
+            "mount": {
+              "top": -68,
+              "bottom": 884,
+              "left": 240,
+              "right": 1440,
+              "width": 1200,
+              "height": 952
+            },
+            "prose": {
+              "top": -2068,
+              "bottom": 8082.2,
+              "left": 534,
+              "right": 1146,
+              "width": 612,
+              "height": 10150.2
+            },
+            "modeButton": {
+              "top": 828,
+              "bottom": 876,
+              "left": 545.5,
+              "right": 593.5,
+              "width": 48,
+              "height": 48
+            }
+          },
+          "docHeight": 1048
+        },
+        "clip": {
+          "viewport": 700,
+          "pageCount": 15,
+          "lineHeight": 28.8,
+          "fontPx": 18,
+          "paragraphSpacing": "0.9em",
+          "pages": [
+            {
+              "page": 0,
+              "top": [],
+              "bottom": []
+            },
+            {
+              "page": 1,
+              "top": [],
+              "bottom": []
+            },
+            {
+              "page": 2,
+              "top": [],
+              "bottom": []
+            },
+            {
+              "page": 3,
+              "top": [],
+              "bottom": []
+            },
+            {
+              "page": 4,
+              "top": [],
+              "bottom": [
+                {
+                  "cut": 2.91,
+                  "lineHeight": 20,
+                  "text": "River rope harbor market fog market or"
+                }
+              ]
+            },
+            {
+              "page": 5,
+              "top": [
+                {
+                  "cut": 17.09,
+                  "lineHeight": 20,
+                  "text": "River rope harbor market fog market or"
+                }
+              ],
+              "bottom": [
+                {
+                  "cut": 8.34,
+                  "lineHeight": 20,
+                  "text": "Window window harbor lantern market ma"
+                }
+              ]
+            },
+            {
+              "page": 6,
+              "top": [
+                {
+                  "cut": 11.66,
+                  "lineHeight": 20,
+                  "text": "Window window harbor lantern market ma"
+                }
+              ],
+              "bottom": []
+            },
+            {
+              "page": 7,
+              "top": [],
+              "bottom": [
+                {
+                  "cut": 8.48,
+                  "lineHeight": 20,
+                  "text": "River rain river copper glass harbor s"
+                }
+              ]
+            },
+            {
+              "page": 8,
+              "top": [
+                {
+                  "cut": 11.52,
+                  "lineHeight": 20,
+                  "text": "River rain river copper glass harbor s"
+                }
+              ],
+              "bottom": [
+                {
+                  "cut": 13.92,
+                  "lineHeight": 20,
+                  "text": "Crossing harbor tower gull salt fog ma"
+                }
+              ]
+            },
+            {
+              "page": 9,
+              "top": [
+                {
+                  "cut": 6.08,
+                  "lineHeight": 20,
+                  "text": "Crossing harbor tower gull salt fog ma"
+                }
+              ],
+              "bottom": [
+                {
+                  "cut": 15.78,
+                  "lineHeight": 20,
+                  "text": "Market gull lantern mast night bridge "
+                }
+              ]
+            },
+            {
+              "page": 10,
+              "top": [
+                {
+                  "cut": 4.22,
+                  "lineHeight": 20,
+                  "text": "Market gull lantern mast night bridge "
+                }
+              ],
+              "bottom": [
+                {
+                  "cut": 17.64,
+                  "lineHeight": 20,
+                  "text": "Fog salt quiet glass iron static gull "
+                }
+              ]
+            },
+            {
+              "page": 11,
+              "top": [
+                {
+                  "cut": 2.36,
+                  "lineHeight": 20,
+                  "text": "Fog salt quiet glass iron static gull "
+                }
+              ],
+              "bottom": []
+            },
+            {
+              "page": 12,
+              "top": [],
+              "bottom": []
+            },
+            {
+              "page": 13,
+              "top": [],
+              "bottom": []
+            },
+            {
+              "page": 14,
+              "top": [],
+              "bottom": []
+            }
+          ],
+          "clippedTopBoundaries": 6,
+          "clippedBottomBoundaries": 6,
+          "totalPagesSampled": 15
+        },
+        "fitStage": {
+          "scrollY": 148,
+          "innerHeight": 900,
+          "appbarBottom": 64,
+          "bottomNavTop": 0,
+          "stage": {
+            "top": 32,
+            "bottom": 732,
+            "height": 700
+          },
+          "visibleViewportPx": 700,
+          "visibleBetweenChromePx": 0,
+          "hiddenUnderBottomNavPx": 732,
+          "hiddenUnderAppbarPx": 32,
+          "documentScrollable": true,
+          "documentScrollHeight": 1048,
+          "docClientHeight": 900,
+          "maxDocumentScrollY": 148
+        },
+        "fitted": {
+          "target": 116,
+          "scrollY": 116
+        },
+        "fittedSnap": {
+          "scrollY": 116,
+          "rects": {
+            "appbar": {
+              "top": 0,
+              "bottom": 64,
+              "left": 240,
+              "right": 1440,
+              "width": 1200,
+              "height": 64
+            },
+            "bottomNav": {
+              "top": 0,
+              "bottom": 0,
+              "left": 0,
+              "right": 0,
+              "width": 0,
+              "height": 0
+            },
+            "readerChrome": {
+              "top": -28,
+              "bottom": 52,
+              "left": 493.9,
+              "right": 1186.1,
+              "width": 692.2,
+              "height": 80
+            },
+            "stage": {
+              "top": 64,
+              "bottom": 764,
+              "left": 240,
+              "right": 1440,
+              "width": 1200,
+              "height": 700
+            },
+            "hud": {
+              "top": 820,
+              "bottom": 884,
+              "left": 537.5,
+              "right": 902.5,
+              "width": 365,
+              "height": 64
+            },
+            "mount": {
+              "top": -36,
+              "bottom": 916,
+              "left": 240,
+              "right": 1440,
+              "width": 1200,
+              "height": 952
+            },
+            "prose": {
+              "top": -2036,
+              "bottom": 8114.2,
+              "left": 534,
+              "right": 1146,
+              "width": 612,
+              "height": 10150.2
+            },
+            "modeButton": {
+              "top": 828,
+              "bottom": 876,
+              "left": 545.5,
+              "right": 593.5,
+              "width": 48,
+              "height": 48
+            }
+          }
+        },
+        "fittedGeometry": {
+          "scrollY": 116,
+          "stage": {
+            "top": 64,
+            "bottom": 764,
+            "height": 700
+          },
+          "visibleBetweenChromePx": 0,
+          "hiddenUnderBottomNavPx": 764,
+          "hiddenUnderAppbarPx": 0,
+          "maxDocumentScrollY": 148,
+          "hitMaxScroll": false
+        },
+        "touch": {
+          "beforePage": "4 / 15",
+          "afterPage": "4 / 15",
+          "pageChanged": false,
+          "scrollYBefore": 116,
+          "scrollYAfter": 116
+        },
+        "keyboard": {
+          "beforePage": "4 / 15",
+          "afterPage": "5 / 15",
+          "pageChanged": true
+        },
+        "reload": {
+          "mode": "continuous",
+          "stageClass": "novel-stage",
+          "hudPage": "1 / 12",
+          "url": "/reader/01a25360-23f2-7610-bb5b-c9ce523fa96b?chapter=1"
+        }
+      }
+    },
+    "history": {
+      "phase": {
+        "seededStatus": 200,
+        "progress": {
+          "chapter_idx": 2,
+          "page_idx": 0,
+          "block_idx": 0,
+          "char_offset": 0,
+          "pct": 0.75,
+          "completed": false,
+          "updated_at": 1796695682107
+        },
+        "entry": {
+          "id": 10,
+          "work_id": "01a25360-23f2-7610-bb5b-c9ce523fa96b",
+          "chapter_idx": 2,
+          "page_idx": 0,
+          "pct": 0.75,
+          "completed": false,
+          "opened_at": 1796695682107,
+          "work": {
+            "id": "01a25360-23f2-7610-bb5b-c9ce523fa96b",
+            "library_id": "novels-main",
+            "series_id": null,
+            "series_title": null,
+            "series_order": null,
+            "media_type": "novel",
+            "format": "txt",
+            "render_pipeline": "text",
+            "title": "The Long Tide",
+            "author": "Probe Fixture",
+            "page_count": 0,
+            "chapter_count": 4,
+            "cover_id": null,
+            "cover_url": null,
+            "added_at": 1796695139314,
+            "updated_at": 1796695139314,
+            "progress": {
+              "chapter_idx": 2,
+              "page_idx": 0,
+              "block_idx": 0,
+              "char_offset": 0,
+              "pct": 0.75,
+              "completed": false,
+              "updated_at": 1796695682107
+            }
+          }
+        },
+        "historyView": {
+          "rowCount": 7,
+          "firstTitle": "The Long Tide",
+          "firstHref": "/works/01a25360-23f2-7610-bb5b-c9ce523fa96b",
+          "progressValue": "75",
+          "actions": [
+            "Continue Ch. 2",
+            "Remove"
+          ],
+          "continueLabel": "Continue Ch. 2",
+          "bodyText": "The Long TideNoveljust nowProbe FixtureContinue Ch. 2Remove"
+        },
+        "continueHref": "/reader/01a25360-23f2-7610-bb5b-c9ce523fa96b?chapter=2",
+        "continued": {
+          "url": "/reader/01a25360-23f2-7610-bb5b-c9ce523fa96b?chapter=2",
+          "scrollY": 0,
+          "hudPercent": "0%",
+          "scrollCalls": [
+            {
+              "t": 55,
+              "top": 7885,
+              "left": 0,
+              "stack": "at scrollTo (<anonymous>:13:137) <= at NovelReader.restoreAnchor (http://127.0.0.1:8911/js/reader_novel.js:469:12) <= at NovelReader.mount (http://127.0.0.1:8911/js/reader_novel.js:106:12)"
+            },
+            {
+              "t": 55,
+              "top": 0,
+              "stack": "at scrollTo (<anonymous>:13:137) <= at Router.handleNavigate [as onNavigate] (http://127.0.0.1:8911/js/app.js:529:12) <= at async Router.dispatch (http://127.0.0.1:8911/js/router.js:196:7)"
+            }
+          ],
+          "nav": [
+            {
+              "t": 36,
+              "kind": "replaceState",
+              "target": "/reader/01a25360-23f2-7610-bb5b-c9ce523fa96b?chapter=2",
+              "href": "/reader/01a25360-23f2-7610-bb5b-c9ce523fa96b?chapter=2"
+            }
+          ],
+          "fetches": [
+            {
+              "t": 771,
+              "method": "PUT",
+              "url": "/api/v1/progress/01a25360-23f2-7610-bb5b-c9ce523fa96b",
+              "body": {
+                "chapter_idx": 2,
+                "page_idx": 0,
+                "block_idx": 0,
+                "char_offset": 0,
+                "pct": 0,
+                "completed": false,
+                "updated_at": 1796695684513
+              },
+              "status": 200,
+              "doneAt": 779
+            }
+          ]
+        },
+        "progressAfterContinue": {
+          "chapter_idx": 2,
+          "page_idx": 0,
+          "block_idx": 0,
+          "char_offset": 0,
+          "pct": 0,
+          "completed": false,
+          "updated_at": 1796695684517
+        },
+        "afterBack": {
+          "url": "/history",
+          "hasHistoryView": false
+        },
+        "afterForward": {
+          "url": "/reader/01a25360-23f2-7610-bb5b-c9ce523fa96b?chapter=2",
+          "scrollY": 0,
+          "hudPercent": "0%",
+          "readerMode": "continuous"
+        },
+        "progressAfterForward": {
+          "chapter_idx": 2,
+          "page_idx": 0,
+          "block_idx": 0,
+          "char_offset": 0,
+          "pct": 0,
+          "completed": false,
+          "updated_at": 1796695686639
+        },
+        "continueLabel": "Continue Ch. 2",
+        "chapterRelativeMath": {
+          "pctStored": 0.75,
+          "workChapterCount": 4,
+          "wholeWorkProgress": 0.4375,
+          "historyBarPercent": "75"
+        }
+      }
+    }
+  },
+  "checks": [
+    {
+      "id": "A-desktop: restoring scrollTo(target>400) ran before framework scrollTo(0)",
+      "ok": true,
+      "detail": "calls=[{\"top\":7359,\"t\":73,\"stack\":\"at scrollTo (<anonymous>:13:137) <= at NovelReader.restoreAnchor (http://127.0.0.1:8911/js/reader_novel.js:469\"},{\"top\":0,\"t\":74,\"stack\":\"at scrollTo (<anonymous>:13:137) <= at Router.handleNavigate [as onNavigate] (http://127.0.0.1:8911/js/app.js:\"},{\"top\":7359,\"t\":73,\"stack\":\"at scrollTo (<anonymous>:13:137) <= at NovelReader.restoreAnchor (http://127.0.0.1:8911/js/reader_novel.js:469\"},{\"top\":0,\"t\":74,\"stack\":\"at scrollTo (<anonymous>:13:137) <= at Router.handleNavigate [as onNavigate] (http://127.0.0.1:8911/js/app.js:\"}]"
+    },
+    {
+      "id": "A-desktop: server progress after reopen regressed to chapter start (pct≈0, block 0)",
+      "ok": true,
+      "detail": "saved pct=0.72 block=0 -> after pct=0 block=0"
+    },
+    {
+      "id": "A-desktop: last progress write after reopen carries the top-of-chapter anchor (not 0.72)",
+      "ok": true,
+      "detail": "{\"chapter_idx\":1,\"page_idx\":0,\"block_idx\":0,\"char_offset\":0,\"pct\":0,\"completed\":false,\"updated_at\":1796695643432}"
+    },
+    {
+      "id": "A-desktop: window.scrollY after mount is 0 (restored position destroyed)",
+      "ok": true,
+      "detail": "scrollY=0"
+    },
+    {
+      "id": "A-mobile: restoring scrollTo(target>400) ran before framework scrollTo(0)",
+      "ok": true,
+      "detail": "calls=[{\"top\":9659,\"t\":51,\"stack\":\"at scrollTo (<anonymous>:13:137) <= at NovelReader.restoreAnchor (http://127.0.0.1:8911/js/reader_novel.js:469\"},{\"top\":0,\"t\":52,\"stack\":\"at scrollTo (<anonymous>:13:137) <= at Router.handleNavigate [as onNavigate] (http://127.0.0.1:8911/js/app.js:\"},{\"top\":9659,\"t\":51,\"stack\":\"at scrollTo (<anonymous>:13:137) <= at NovelReader.restoreAnchor (http://127.0.0.1:8911/js/reader_novel.js:469\"},{\"top\":0,\"t\":52,\"stack\":\"at scrollTo (<anonymous>:13:137) <= at Router.handleNavigate [as onNavigate] (http://127.0.0.1:8911/js/app.js:\"}]"
+    },
+    {
+      "id": "A-mobile: server progress after reopen regressed to chapter start (pct≈0, block 0)",
+      "ok": true,
+      "detail": "saved pct=0.72 block=0 -> after pct=0 block=0"
+    },
+    {
+      "id": "A-mobile: last progress write after reopen carries the top-of-chapter anchor (not 0.72)",
+      "ok": true,
+      "detail": "{\"chapter_idx\":1,\"page_idx\":0,\"block_idx\":0,\"char_offset\":0,\"pct\":0,\"completed\":false,\"updated_at\":1796695651165}"
+    },
+    {
+      "id": "A-mobile: window.scrollY after mount is 0 (restored position destroyed)",
+      "ok": true,
+      "detail": "scrollY=0"
+    },
+    {
+      "id": "B-mobile: HUD toggle exposes the fixed page window",
+      "ok": true,
+      "detail": "novel-stage novel-stage--paged"
+    },
+    {
+      "id": "B-mobile: mode toggle while scrolled deep leaves the page window scrolled out under the appbar",
+      "ok": true,
+      "detail": "scrollY before=2600 -> after toggle=313 (document re-clamp), stage.top=-137 appbar.bottom=64"
+    },
+    {
+      "id": "B-mobile: page window taller than the chrome-free visual viewport (hidden px > 0)",
+      "ok": true,
+      "detail": "stage=668px visible=531px under-nav=0px under-appbar=201px"
+    },
+    {
+      "id": "B-mobile: document still scrolls in paginated mode",
+      "ok": true,
+      "detail": "scrollHeight=1157 clientHeight=844"
+    },
+    {
+      "id": "B-mobile: page boundaries cut text lines (clipped line count > 0)",
+      "ok": true,
+      "detail": "6/20 top boundaries, 6 bottom, lineHeight=28.8px viewport=668px first={\"cut\":3.31,\"lineHeight\":20,\"text\":\"Gull iron rope clock fog orchard signa\"}"
+    },
+    {
+      "id": "B-mobile: touch swipe does not turn the page",
+      "ok": true,
+      "detail": "page 4 / 20 -> 4 / 20"
+    },
+    {
+      "id": "B-mobile: keyboard ArrowRight turns the page (only HUD/keys work)",
+      "ok": true,
+      "detail": "page 4 / 20 -> 5 / 20"
+    },
+    {
+      "id": "B-mobile: reader mode does not survive reload (never persisted)",
+      "ok": true,
+      "detail": "mode after reload=continuous"
+    },
+    {
+      "id": "B-desktop: HUD toggle exposes the fixed page window",
+      "ok": true,
+      "detail": "novel-stage novel-stage--paged"
+    },
+    {
+      "id": "B-desktop: mode toggle while scrolled deep leaves the page window scrolled out under the appbar",
+      "ok": true,
+      "detail": "scrollY before=2600 -> after toggle=148 (document re-clamp), stage.top=32 appbar.bottom=64"
+    },
+    {
+      "id": "B-desktop: page window taller than the chrome-free visual viewport (hidden px > 0)",
+      "ok": true,
+      "detail": "stage=700px visible=700px under-nav=732px under-appbar=32px"
+    },
+    {
+      "id": "B-desktop: document still scrolls in paginated mode",
+      "ok": true,
+      "detail": "scrollHeight=1048 clientHeight=900"
+    },
+    {
+      "id": "B-desktop: page boundaries cut text lines (clipped line count > 0)",
+      "ok": true,
+      "detail": "6/15 top boundaries, 6 bottom, lineHeight=28.8px viewport=700px first={\"cut\":17.09,\"lineHeight\":20,\"text\":\"River rope harbor market fog market or\"}"
+    },
+    {
+      "id": "B-desktop: touch swipe does not turn the page",
+      "ok": true,
+      "detail": "page 4 / 15 -> 4 / 15"
+    },
+    {
+      "id": "B-desktop: keyboard ArrowRight turns the page (only HUD/keys work)",
+      "ok": true,
+      "detail": "page 4 / 15 -> 5 / 15"
+    },
+    {
+      "id": "B-desktop: reader mode does not survive reload (never persisted)",
+      "ok": true,
+      "detail": "mode after reload=continuous"
+    },
+    {
+      "id": "C: stored pct is chapter-relative but History bar renders it as whole-work progress",
+      "ok": true,
+      "detail": "stored pct=0.75 chapter=2/4 bar=75% true whole-work≈43.8%"
+    },
+    {
+      "id": "C: History continue link carries only ?chapter= (no anchor/mode/page)",
+      "ok": true,
+      "detail": "/reader/01a25360-23f2-7610-bb5b-c9ce523fa96b?chapter=2"
+    },
+    {
+      "id": "C: continuing from History lands at the chapter top after reopen (position lost)",
+      "ok": true,
+      "detail": "pct before=0.75 after=0"
+    },
+    {
+      "id": "C: browser forward returns to the reader but at the top (scroll position not restored)",
+      "ok": true,
+      "detail": "scrollY=0 url=/reader/01a25360-23f2-7610-bb5b-c9ce523fa96b?chapter=2"
+    }
+  ]
+}
