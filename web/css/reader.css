@@ -96,37 +96,6 @@
   color: var(--reading-fg, #2a241d);
 }
 
-.novel-stage--paged {
-  block-size: min(calc(100dvh - 200px), 860px);
-  max-block-size: min(calc(100dvh - 200px), 860px);
-  min-block-size: 240px;
-  overflow: hidden;
-  contain: content;
-}
-
-.novel-prose {
-  position: relative;
-  margin-inline: auto;
-  max-inline-size: var(--reading-measure, 68ch);
-  padding: clamp(20px, 4vw, 56px) clamp(18px, 5vw, 56px) 72px;
-  background: var(--reading-bg, #faf8f5);
-  color: var(--reading-fg, #2a241d);
-  font-family: var(--reading-font-family, "Literata", Georgia, serif);
-  font-size: var(--reading-font-size, 18px);
-  line-height: var(--reading-line-height, 1.6);
-  font-weight: var(--reading-weight, 400);
-  letter-spacing: var(--reading-letter-spacing, 0.01em);
-  overflow-wrap: break-word;
-  text-wrap: pretty;
-  tab-size: 2;
-}
-
-.novel-stage--paged .novel-prose {
-  transform: translate3d(0, 0, 0);
-  will-change: transform;
-  transition: transform var(--md-sys-motion-standard, 160ms) var(--md-sys-motion-easing-standard, cubic-bezier(0.2, 0, 0, 1));
-}
-
 /* One wrapper per deterministic top-level block; flow-root keeps the inner
    block margins inside the measured box so page breaks match the DOM. */
 .novel-block {
@@ -769,10 +738,6 @@
     padding-inline: 14px;
   }
 
-  .novel-stage--paged {
-    block-size: min(calc(100dvh - 176px), 720px);
-    max-block-size: min(calc(100dvh - 176px), 720px);
-  }
 }
 
 @media (pointer: coarse) {

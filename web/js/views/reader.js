@@ -20,6 +20,7 @@
  */
 
 import { api } from "../api.js";
+import { readerModeFromPrefs } from "../reader_novel_config.js";
 import { clear, errorState, h } from "./ui.js";
 
 const API_BASE = "/api/v1";
@@ -135,6 +136,7 @@ async function mountPagesReader(ctx, view, work) {
 async function mountTextReader(ctx, view, work) {
   const { mountNovelReader } = await import("../reader_novel.js");
   const requestedChapter = Math.max(1, Number(ctx.query.chapter ?? work.progress?.chapterIdx ?? 1) || 1);
+  const initialAnchor = parseAnchorParam(ctx.query.anchor);
   const root = h("div", { class: "reader-mount reader-mount--text", attrs: { "data-reader": "text" } });
   view.append(root);
   const handle = await mountNovelReader({
@@ -142,12 +144,16 @@ async function mountTextReader(ctx, view, work) {
     apiBase: API_BASE,
     workId: work.id,
     chapterIdx: requestedChapter,
+    // F5: restore the persisted continuous/paginated preference instead of
+    // always starting in the engine's "continuous" default.
+    mode: readerModeFromPrefs(ctx.account?.prefs),
     accountId: ctx.account?.id ?? null,
     cache: ctx.cache ?? undefined,
     csrfToken: ctx.api?.getCsrfToken?.() ?? undefined,
     work,
     prefs: ctx.account?.prefs ?? null,
     progress: work.progress,
+    initialAnchor,
     signal: ctx.signal,
     fetch: chapterFetch,
     onPrefs: (patch) => {
@@ -170,6 +176,14 @@ async function mountTextReader(ctx, view, work) {
   const dispose = idempotentDispose(handle);
   ctx.onDispose(dispose);
   return dispose;
+}
+
+/** Parses the shareable in-chapter anchor query (`anchor=<block>:<char>`). */
+function parseAnchorParam(raw) {
+  if (typeof raw !== "string" || raw.trim() === "") return null;
+  const match = raw.trim().match(/^(\d+)(?::(\d+))?$/);
+  if (!match) return null;
+  return { blockIdx: Number(match[1]), charOffset: Number(match[2] ?? 0) };
 }
 
 function errorText(error) {

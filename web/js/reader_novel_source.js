@@ -1,0 +1,150 @@
+/**
+ * Luthesca — chapter/work source layer for the reflowable reader.
+ *
+ * Extracted from `reader_novel.js` to keep the orchestrator inside the 800-LOC
+ * modularity budget. Owns the network/cache fetch, the WASM block tokenization
+ * and the DOM render of one chapter; the reader keeps page geometry, chrome and
+ * progress logic. Functions take the live reader instance.
+ */
+
+import { TextCacheOfflineError } from "./text_cache.js";
+import { clamp, progressAnchorOf } from "./reader_novel_config.js";
+import { byteOffsetsToUnits, tokenizeChapter } from "./reader_novel_engine.js";
+import { clearNode, element } from "./reader_novel_chrome.js";
+
+/** Authenticated JSON GET against the reader's API base. */
+export async function requestReaderJson(reader, path) {
+  if (!reader.opts.fetch) throw new Error("fetch is unavailable");
+  const response = await reader.opts.fetch(`${reader.apiBase}${path}`, {
+    headers: { Accept: "application/json" }, credentials: "same-origin", signal: reader.opts.signal ?? undefined,
+  });
+  if (!response || response.ok === false) throw new Error(`HTTP ${response?.status ?? "error"}`);
+  return response.json();
+}
+
+/** Loads the work metadata (network, or the TextCache when offline-capable). */
+export async function loadReaderWork(reader) {
+  if (reader.work) { await cacheWorkMetadata(reader); return reader.work; }
+  if (reader.cache && reader.accountId) {
+    try {
+      const cached = await reader.cache.getWorkMetadata({ accountId: reader.accountId, workId: reader.opts.workId });
+      if (cached?.metadata) { reader.work = cached.metadata; reader.source = "cache-offline"; return reader.work; }
+    } catch { /* cache miss */ }
+  }
+  const payload = await requestReaderJson(reader, `/works/${encodeURIComponent(reader.opts.workId)}`);
+  reader.work = payload?.work ?? payload?.data ?? payload;
+  await cacheWorkMetadata(reader);
+  return reader.work;
+}
+
+async function cacheWorkMetadata(reader) {
+  if (!reader.cache || !reader.accountId || !reader.work) return;
+  try { await reader.cache.putWorkMetadata({ accountId: reader.accountId, workId: reader.opts.workId, metadata: reader.work }); } catch { /* best effort */ }
+  try { await reader.cache.putToc({ accountId: reader.accountId, workId: reader.opts.workId, toc: reader.work.chapters ?? [] }); } catch { /* best effort */ }
+}
+
+async function fetchChapterBody(reader, chapterIdx) {
+  if (!reader.opts.fetch) throw new Error("fetch is unavailable");
+  const response = await reader.opts.fetch(`${reader.apiBase}/works/${encodeURIComponent(reader.opts.workId)}/chapters/${chapterIdx}`, {
+    headers: { Accept: "text/html, application/json;q=0.9" }, credentials: "same-origin", signal: reader.opts.signal ?? undefined,
+  });
+  if (!response || response.ok === false) throw new Error(`HTTP ${response?.status ?? "error"}`);
+  const raw = await response.text();
+  if (!/json/i.test(response.headers?.get?.("content-type") ?? "") && !/^\s*[[{]/.test(raw)) return raw;
+  try {
+    const parsed = JSON.parse(raw);
+    const payload = parsed?.chapter ?? parsed?.data ?? parsed;
+    const html = payload?.html ?? payload?.body ?? payload?.content
+      ?? parsed?.html ?? parsed?.body ?? parsed?.content;
+    return typeof html === "string" ? html : raw;
+  } catch { return raw; }
+}
+
+async function fetchChapter(reader, chapterIdx) {
+  if (reader.cache && reader.accountId) {
+    try {
+      const result = await reader.cache.getChapter({
+        accountId: reader.accountId, workId: reader.opts.workId, chapterIdx, renderPipeline: "text",
+        format: reader.work?.format ?? undefined, chapterCount: reader.chapterCount(), prefetchNext: true,
+      });
+      if (result?.body) return { body: result.body, source: result.source ?? "network", offline: Boolean(result.offline) };
+    } catch (error) {
+      // An uncached chapter while offline must keep the dedicated message.
+      if (error instanceof TextCacheOfflineError) throw error;
+      console.info("[novel] text cache fallback:", error?.message ?? error);
+    }
+  }
+  return { body: await fetchChapterBody(reader, chapterIdx), source: "network-uncached", offline: false };
+}
+
+/** Loads + tokenizes + renders one chapter into the reader's DOM. */
+export async function loadReaderChapter(reader, chapterIdx, { restore = false } = {}) {
+  reader.chapterIdx = clamp(Math.floor(chapterIdx), 1, reader.chapterCount());
+  reader.setStatus(`Loading chapter ${reader.chapterIdx}…`);
+  const result = await fetchChapter(reader, reader.chapterIdx);
+  if (reader.disposed) return;
+  reader.html = result.body;
+  reader.source = result.source;
+  reader.offline = result.offline || !reader.opts.isOnline();
+  reader.chapter = tokenizeChapter(reader.engine, reader.chapterIdx, reader.html);
+  reader.pageIdx = 0;
+  renderReaderProse(reader);
+  reader.applySessionMetrics();
+  if (reader.backend === "wasm") reader.session.loadChapter(reader.chapterIdx, reader.html);
+  reader.pendingRestore = restore ? progressAnchorOf(reader.opts.progress) : null;
+  reader.updateChrome();
+  reader.closeSearch();
+  reader.onChapter?.(reader.chapterIdx);
+  reader.setStatus(reader.offline ? "Showing cached chapter — you are offline." : "");
+}
+
+function renderReaderProse(reader) {
+  const node = reader.prose;
+  clearNode(node);
+  reader.wrappers = [];
+  reader.blockNodes = [];
+  const html = reader.html;
+  const offsets = [];
+  for (const block of reader.chapter.blocks) offsets.push(block.html_start, block.html_end);
+  const units = byteOffsetsToUnits(html, offsets);
+  let cursor = 0;
+  for (const block of reader.chapter.blocks) {
+    const start = units.get(block.html_start) ?? 0;
+    const end = Math.max(start, units.get(block.html_end) ?? html.length);
+    if (start > cursor) node.append(gapNode(reader, html.slice(cursor, start)));
+    const wrapper = element("div", { class: "novel-block", dataset: { blockIdx: block.block_idx, blockTag: block.tag }, html: html.slice(start, end) });
+    node.append(wrapper);
+    reader.wrappers.push(wrapper);
+    reader.blockNodes[block.block_idx] = wrapper;
+    block.node = wrapper;
+    cursor = Math.max(cursor, end);
+  }
+  if (cursor < html.length) node.append(gapNode(reader, html.slice(cursor)));
+  if (reader.wrappers.length === 0) node.append(gapNode(reader, html));
+  if (reader.backend !== "wasm") syncFallbackText(reader);
+}
+
+function gapNode(reader, html) {
+  return element("div", { class: "novel-block novel-block--gap", html });
+}
+
+function syncFallbackText(reader) {
+  const encoder = new TextEncoder();
+  let cumulative = 0;
+  let total = 0;
+  for (const block of reader.chapter.blocks) {
+    const text = block.node?.textContent ?? "";
+    block.text = text;
+    block.text_bytes = encoder.encode(text).length;
+    block.chars = [...text].length;
+    total += block.chars;
+  }
+  for (const block of reader.chapter.blocks) {
+    block.pct = total > 0 ? cumulative / total : 0;
+    cumulative += block.chars;
+  }
+  reader.chapter.total_chars = total;
+  reader.session.setMetrics(...reader.metricsArgs());
+  if (typeof reader.session.setBlocks === "function") reader.session.setBlocks(reader.chapter.blocks);
+  else reader.session.loadChapter(reader.chapterIdx, reader.html);
+}

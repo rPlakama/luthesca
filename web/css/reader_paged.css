@@ -1,0 +1,84 @@
+/* ==========================================================================
+   Luthesca — paginated reading surface (reflowable reader, §A.1.7).
+   --------------------------------------------------------------------------
+   Extracted from `reader.css` to keep every source file under the project's
+   800-line modularity ceiling. These rules belong to the line-boundary pager:
+   the fixed page window (sized from live shell-chrome measurement), the
+   one-page clip wrapper and the paged-mode document ownership hooks.
+
+   Load order matters: this file must come *after* `reader.css` because it
+   carries the responsive stage-height override for the compact breakpoint.
+   ========================================================================== */
+.novel-stage--paged {
+  /* `--novel-page-height` is measured live from the shell chrome (appbar,
+     floating HUD, fixed bottom navigation, safe areas) by
+     reader_novel_measure.js; the fallbacks are only used before the first
+     measurement (e.g. server-rendered preview or harness mount). */
+  block-size: var(--novel-page-height, min(calc(100dvh - 264px), 720px));
+  max-block-size: var(--novel-page-height, min(calc(100dvh - 264px), 720px));
+  min-block-size: 240px;
+  overflow: hidden;
+  contain: content;
+  overscroll-behavior: contain;
+  /* The pointer pager owns touch gestures: no browser panning inside a page
+     window, so a vertical drag cannot peel the window off the appbar. */
+  touch-action: none;
+}
+
+/* Page clip: keeps one measured page (`page.end - page.start`) visible so the
+   next page's lines can never bleed into the blank strip below the last line.
+   Continuous mode leaves the clip at natural height (no clipping). */
+.novel-page-clip {
+  position: relative;
+  inline-size: 100%;
+  min-inline-size: 0;
+  overflow: visible;
+}
+
+.novel-stage--paged .novel-page-clip {
+  overflow: hidden;
+}
+
+/* The paged reader owns the document scroll while a page window is shown; the
+   shell keeps a tall spacer so the page can always be parked under the appbar. */
+.novel-reader--paged {
+  padding-block-end: max(120dvh, 1024px);
+}
+
+/* Paged reading mode: the reader keeps the document parked itself (sticky
+   appbar/HUD must keep working), so only scroll chaining is suppressed here. */
+html.novel-paged,
+html.novel-paged body {
+  overscroll-behavior: none;
+}
+
+.novel-prose {
+  position: relative;
+  margin-inline: auto;
+  max-inline-size: var(--reading-measure, 68ch);
+  padding: clamp(20px, 4vw, 56px) clamp(18px, 5vw, 56px) 72px;
+  background: var(--reading-bg, #faf8f5);
+  color: var(--reading-fg, #2a241d);
+  font-family: var(--reading-font-family, "Literata", Georgia, serif);
+  font-size: var(--reading-font-size, 18px);
+  line-height: var(--reading-line-height, 1.6);
+  font-weight: var(--reading-weight, 400);
+  letter-spacing: var(--reading-letter-spacing, 0.01em);
+  overflow-wrap: break-word;
+  text-wrap: pretty;
+  tab-size: 2;
+}
+
+.novel-stage--paged .novel-prose {
+  transform: translate3d(0, 0, 0);
+  will-change: transform;
+  transition: transform var(--md-sys-motion-standard, 160ms) var(--md-sys-motion-easing-standard, cubic-bezier(0.2, 0, 0, 1));
+}
+
+
+@media (max-width: 599.98px) {
+  .novel-stage--paged {
+    block-size: var(--novel-page-height, min(calc(100dvh - 240px), 720px));
+    max-block-size: var(--novel-page-height, min(calc(100dvh - 240px), 720px));
+  }
+}

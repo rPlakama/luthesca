@@ -44,6 +44,42 @@ export function debounceFrame(fn) {
 }
 
 /** Parses `ctx.account.prefs` (or a mount override) into reader typography. */
+/** Reads the persisted reading-mode preference ("continuous" | "paginated"). */
+export function readerModeFromPrefs(prefs) {
+  const reading = prefs && typeof prefs === "object" ? prefs : {};
+  const reader = reading.reader && typeof reading.reader === "object" ? reading.reader : {};
+  const mode = reader.mode ?? reading.reader_mode;
+  return NOVEL_MODES.includes(mode) ? mode : "continuous";
+}
+
+/**
+ * Whole-work progression from chapter word weights (0..1).
+ *
+ * Mirrors the server-side computation so the HUD can react immediately while
+ * the authoritative value is persisted by `PUT /progress`. `chapterPct` is the
+ * chapter-relative character fraction. Falls back to an equal-chapter estimate
+ * when the chapter list carries no weights.
+ */
+export function workProgression(chapters, chapterIdx, chapterPct) {
+  const rows = Array.isArray(chapters) ? chapters : [];
+  const count = rows.length > 0 ? rows.length : Math.max(1, Number(chapters?.length ?? 1) || 1);
+  const pct = clamp(Number(chapterPct ?? 0), 0, 1);
+  const weights = rows.map((row) => {
+    const raw = row?.wordCount ?? row?.word_count;
+    const value = Number(raw);
+    return Number.isFinite(value) && value > 0 ? value : 0;
+  });
+  const totalWeight = weights.reduce((sum, weight) => sum + weight, 0);
+  const position = Math.max(1, Math.floor(Number(chapterIdx) || 1));
+  if (totalWeight <= 0 || rows.length === 0) {
+    return clamp((position - 1 + pct) / count, 0, 1);
+  }
+  const before = weights.slice(0, Math.min(position - 1, weights.length)).reduce((sum, weight) => sum + weight, 0);
+  const current = weights[Math.min(position - 1, weights.length - 1)] ?? 0;
+  if (totalWeight <= 0) return clamp((position - 1 + pct) / count, 0, 1);
+  return clamp((before + pct * current) / totalWeight, 0, 1);
+}
+
 export function typographyFromPrefs(prefs) {
   const reading = prefs && typeof prefs === "object" ? prefs : {};
   const reader = reading.reader && typeof reading.reader === "object" ? reading.reader : {};
@@ -235,6 +271,15 @@ export const TIMINGS = Object.freeze({
 });
 export { CSRF_HEADER };
 
+/** Normalizes an optional deep-link anchor (`{blockIdx, charOffset}`). */
+export function normalizeAnchorOption(anchor) {
+  if (!anchor || typeof anchor !== "object") return null;
+  const block = Math.floor(Number(anchor.blockIdx ?? anchor.block_idx));
+  const offset = Math.floor(Number(anchor.charOffset ?? anchor.char_offset));
+  if (!Number.isFinite(block) || block < 0) return null;
+  return { blockIdx: block, charOffset: Number.isFinite(offset) && offset > 0 ? offset : 0 };
+}
+
 /** Validates and fills the public `mountNovelReader(options)` contract. */
 export function normalizeOptions(options) {
   if (!options || typeof options !== "object") throw new TypeError("mountNovelReader: an options object is required");
@@ -258,6 +303,7 @@ export function normalizeOptions(options) {
     work: options.work ?? null,
     prefs: options.prefs ?? null,
     progress: options.progress ?? null,
+    initialAnchor: normalizeAnchorOption(options.initialAnchor ?? options.anchor),
     typography: options.typography ?? null,
     signal: options.signal ?? null,
     searchLimit: Math.max(1, Math.floor(Number(options.searchLimit ?? 500)) || 500),

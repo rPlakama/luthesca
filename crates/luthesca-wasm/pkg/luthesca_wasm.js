@@ -851,6 +851,26 @@ export class NovelEngine {
         return ret >>> 0;
     }
     /**
+     * Bottom of flipped page `page` in content space (clamped into range).
+     *
+     * With a line map this is the bottom of the page's last line; without one
+     * it is `pageTop + viewportHeight`.
+     * @param {number} page
+     * @returns {number}
+     */
+    pageEnd(page) {
+        const ret = wasm.novelengine_pageEnd(this.__wbg_ptr, page);
+        return ret;
+    }
+    /**
+     * `true` when a line-snapped page map is active (vs the coarse fallback).
+     * @returns {boolean}
+     */
+    get pageMapped() {
+        const ret = wasm.novelengine_pageMapped(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
      * Top of flipped page `page` (clamped into range).
      * @param {number} page
      * @returns {number}
@@ -921,6 +941,27 @@ export class NovelEngine {
      */
     setMetrics(viewport_height, viewport_width, font_size, line_height, measure_ch, columns) {
         wasm.novelengine_setMetrics(this.__wbg_ptr, viewport_height, viewport_width, font_size, line_height, measure_ch, columns);
+    }
+    /**
+     * Installs browser-measured line/atomic geometry and builds the
+     * line-snapped page map for paginated mode.
+     *
+     * `lines_flat` / `atomics_flat` are stride-3 arrays `[top, bottom,
+     * block_idx, …]` in content-space CSS pixels. Returns `false` when the
+     * arrays are malformed (then the coarse block fallback stays active) or no
+     * chapter is loaded.
+     * @param {Float64Array} lines_flat
+     * @param {Float64Array} atomics_flat
+     * @param {number} content_height
+     * @returns {boolean}
+     */
+    setPageGeometry(lines_flat, atomics_flat, content_height) {
+        const ptr0 = passArrayF64ToWasm0(lines_flat, wasm.__wbindgen_export3);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passArrayF64ToWasm0(atomics_flat, wasm.__wbindgen_export3);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.novelengine_setPageGeometry(this.__wbg_ptr, ptr0, len0, ptr1, len1, content_height);
+        return ret !== 0;
     }
     /**
      * Current page height in CSS pixels.

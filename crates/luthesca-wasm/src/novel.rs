@@ -33,6 +33,7 @@
 //! `pct` and reports the clamp instead of jumping to a wrong paragraph.
 
 pub mod anchor;
+pub mod page_map;
 pub mod paginate;
 pub mod search;
 pub mod tokenizer;
@@ -43,6 +44,9 @@ mod wasm;
 pub use anchor::{
     Anchor, AnchorClamp, PCT_TOLERANCE, ResolvedAnchor, anchor_at, anchor_at_char,
     anchor_at_fraction, byte_offset_to_char_index, char_index_to_byte_offset, resolve_anchor,
+};
+pub use page_map::{
+    AtomicGeometry, LineGeometry, PAGE_MAP_MAX_PAGES, PageMap, PageSpan, build_page_map,
 };
 pub use paginate::{
     BlockGeometry, ColumnLayout, FontMetrics, MAX_PAGES, PageBreak, ScrollTarget, content_offset,

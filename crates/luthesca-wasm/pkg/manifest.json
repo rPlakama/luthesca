@@ -1,6 +1,6 @@
 {
   "crate": "luthesca-wasm",
-  "version": "0.1.0",
+  "version": "0.0.2",
   "target": "wasm32-unknown-unknown",
   "profile": "release",
   "opt_level": "z",
@@ -8,7 +8,7 @@
   "wasm_opt": "132",
   "size_gate_bytes": 358400,
   "files": [
-    {"path": "luthesca_wasm.js", "bytes": 76054, "sha256": "a60a4a725aff2416ebbf052c8edfb302fbce3ba9bbc96ffb0dddd3b7ad7f0fc4"},
-    {"path": "luthesca_wasm_bg.wasm", "bytes": 263795, "gzip_bytes": 110697, "sha256": "483ce05a25e6a01e83cb8e5667eee09a25eddd3518f1b8ac3ec252735cc2585b"}
+    {"path": "luthesca_wasm.js", "bytes": 77666, "sha256": "ddc1ecc5a3ffe4dbc145f3cfdd180027e3b6e89538297f377ffc1cf755a39dd5"},
+    {"path": "luthesca_wasm_bg.wasm", "bytes": 273991, "gzip_bytes": 114215, "sha256": "d33a7fe01ed93feec2fa079c144abba19877ee12ab7b850c8f36f3c3a5dd66bf"}
   ]
 }

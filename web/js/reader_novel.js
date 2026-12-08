@@ -28,19 +28,31 @@
 
 import { TextCache, TextCacheOfflineError } from "./text_cache.js";
 import {
-  CSRF_HEADER, DEFAULT_TYPOGRAPHY, NOVEL_MODES, READING_FAMILIES, READING_PRESETS,
+  DEFAULT_TYPOGRAPHY, NOVEL_MODES, READING_FAMILIES, READING_PRESETS,
   TEXT_CACHE_AUTO_PREFETCH, TIMINGS, TYPOGRAPHY_LIMITS, chapterCountOf, chapterMetaOf, chapterNavigation,
   clamp, debounceFrame, nextFrame, normalizeOptions, progressAnchorOf,
-  resolveChapterTarget, resolveOpeningChapter, typographyFromPrefs,
+  resolveChapterTarget, resolveOpeningChapter, typographyFromPrefs, workProgression,
 } from "./reader_novel_config.js";
+import { createSession, loadNovelEngine, rangeBetween, utf8ByteToUnit } from "./reader_novel_engine.js";
 import {
-  byteOffsetsToUnits, createSession, loadNovelEngine, rangeBetween, scalarToUnit,
-  tokenizeChapter, utf8ByteToUnit,
-} from "./reader_novel_engine.js";
+  loadReaderChapter, loadReaderWork, requestReaderJson,
+} from "./reader_novel_source.js";
+import { measurePageGeometry, measureReadingBand } from "./reader_novel_measure.js";
+import { attachPointerPager, pinStageToBand, setPagedDocument } from "./reader_novel_pager.js";
 import {
-  applyReadingSurface, applySearchHighlights, claimReaderShortcut, clearNode, clearSearchHighlights, createChapterNav,
+  closeReaderSearch, clearReaderHighlights, jumpReaderMatch, openReaderSearch, runReaderSearch,
+  scheduleReaderSearch,
+} from "./reader_novel_search.js";
+import {
+  applyReaderTypography, persistReaderPrefs, setReaderPreset, setReaderTypography,
+} from "./reader_novel_prefs.js";
+import {
+  flushReaderBeacon, putReaderProgress, queueReaderProgress, saveReaderProgress, sendReaderBeacon,
+} from "./reader_novel_progress.js";
+import {
+  claimReaderShortcut, clearNode, createChapterNav,
   createHud, createReaderHandle, createSearchBar, createSettingsDialog, createTocDialog, element,
-  resolveReaderKey, syncHeader, syncHud, syncSettingsControls,
+  resolveReaderKey, syncHeader, syncHud,
 } from "./reader_novel_chrome.js";
 
 export { NOVEL_MODES, READING_PRESETS, READING_FAMILIES, DEFAULT_TYPOGRAPHY, TYPOGRAPHY_LIMITS, TEXT_CACHE_AUTO_PREFETCH };
@@ -76,6 +88,14 @@ class NovelReader {
     this.timers = { progress: 0, prefs: 0, search: 0, resize: 0 };
     this.wrappers = [];
     this.blockNodes = [];
+    this.clip = null;
+    this.pageHeight = 0;
+    this.pageBand = null;
+    this.pageMapped = false;
+    this.pageGeometry = null;
+    this.lastSavedKey = "";
+    this.detachPager = null;
+    this.lastWheelAt = 0;
     this.onChapter = this.opts.onChapter; this.onProgress = this.opts.onProgress; this.onPrefs = this.opts.onPrefs; this.onStatus = this.opts.onStatus;
     this.listeners = [];
   }
@@ -97,8 +117,19 @@ class NovelReader {
     }
     if (this.disposed) return;
     this.applyTypography();
+    if (this.mode === "paginated") this.applyPageWindow();
     await this.measure();
     if (this.disposed) return;
+    const deepLink = this.opts.initialAnchor;
+    if (deepLink) {
+      this.restoring = true;
+      this.restoreExactAnchor(deepLink);
+      requestAnimationFrame(() => { this.restoring = false; this.queueProgress(); });
+      this.ready = true;
+      if (this.mode === "paginated") this.pinPagedScroll();
+      this.updateHud();
+      return;
+    }
     const anchor = this.pendingRestore;
     this.pendingRestore = null;
     if (anchor && this.progressBelongsToChapter()) {
@@ -107,6 +138,7 @@ class NovelReader {
       requestAnimationFrame(() => { this.restoring = false; this.queueProgress(); });
     }
     this.ready = true;
+    if (this.mode === "paginated") this.pinPagedScroll();
     this.updateHud();
     if (!this.restoring) this.queueProgress();
     const requestedChapter = Math.min(Math.max(1, this.opts.chapterIdx), this.chapterCount());
@@ -122,6 +154,9 @@ class NovelReader {
     if (this.disposed) return; this.disposed = true;
     for (const timer of Object.values(this.timers)) if (timer) clearTimeout(timer);
     this.flushBeacon();
+    try { this.detachPager?.(); } catch { /* already detached */ }
+    this.detachPager = null;
+    this.unpinPagedScroll();
     for (const [target, type, handler, options] of this.listeners.splice(0)) {
       try { target.removeEventListener(type, handler, options); } catch { /* already gone */ }
     }
@@ -150,11 +185,13 @@ class NovelReader {
       chapterTitle: element("p", { class: "novel-reader__chapter" }),
     };
     this.prose = element("article", { class: "novel-prose", id: "novel-prose", attrs: { tabindex: "0", role: "document", "aria-label": "Chapter text" } });
-    this.stage = element("div", { class: "novel-stage" }, this.prose);
+    this.clip = element("div", { class: "novel-page-clip" }, this.prose);
+    this.stage = element("div", { class: `novel-stage${this.mode === "paginated" ? " novel-stage--paged" : ""}` }, this.clip);
+    this.shell.classList.toggle("novel-reader--paged", this.mode === "paginated");
     this.hudRefs = createHud({
       onModeToggle: () => void this.setMode(this.mode === "paginated" ? "continuous" : "paginated"),
-      onPrevPage: () => this.goToPage(this.pageIdx - 1),
-      onNextPage: () => this.goToPage(this.pageIdx + 1),
+      onPrevPage: () => this.turnPage(-1),
+      onNextPage: () => this.turnPage(1),
       onSearch: () => this.openSearch(),
       onSettings: () => this.openSettings(),
       onToc: () => this.openToc(),
@@ -184,16 +221,27 @@ class NovelReader {
   }
 
   bindEvents() {
-    this.onScroll = debounceFrame(() => { this.updateHud(); this.queueProgress(); });
-    this.listen(window, "scroll", this.onScroll, { passive: true });
-    this.listen(window, "resize", () => {
-      clearTimeout(this.timers.resize);
-      this.timers.resize = setTimeout(() => { this.timers.resize = 0; void this.refreshLayout(); }, TIMINGS.resize);
+    this.onScroll = debounceFrame(() => {
+      this.reconcilePagedScroll();
+      this.updateHud();
+      this.queueProgress();
     });
+    this.listen(window, "scroll", this.onScroll, { passive: true });
+    this.listen(this.stage, "wheel", (event) => this.onPageWheel(event), { passive: false });
+    this.listen(window, "resize", () => this.scheduleRelayout());
+    if (window.visualViewport) this.listen(window.visualViewport, "resize", () => this.scheduleRelayout());
+    this.listen(this.prose, "load", () => this.scheduleRelayout(), { capture: true });
+    this.listen(window, "pageshow", (event) => { if (event.persisted) this.scheduleRelayout(); });
     this.listen(document, "keydown", (event) => this.onKeyDown(event));
     this.listen(document, "keydown", (event) => { if (claimReaderShortcut(event, { ready: this.ready, dialogOpen: Boolean(this.settingsRefs?.dialog.open || this.tocRefs?.dialog.open) })) this.openSearch(); }, { capture: true });
     this.listen(document, "visibilitychange", () => { if (document.visibilityState === "hidden") this.flushBeacon(); });
     this.listen(window, "pagehide", () => this.flushBeacon());
+    this.detachPager = attachPointerPager({
+      surface: this.stage,
+      isActive: () => this.ready && !this.disposed && this.mode === "paginated",
+      onTurn: (delta) => this.turnPage(delta),
+      onCenterTap: () => this.toggleFocusMode(),
+    });
     if (this.opts.signal) {
       if (this.opts.signal.aborted) this.destroy();
       else this.listen(this.opts.signal, "abort", () => this.destroy(), { once: true });
@@ -211,7 +259,7 @@ class NovelReader {
     if (!action) return;
     event.preventDefault();
     if (action.type === "chapter") void this.setChapter(this.chapterIdx + action.delta);
-    else if (action.type === "page") this.mode === "paginated" ? this.goToPage(this.pageIdx + action.delta) : this.scrollByViewport(action.delta);
+    else if (action.type === "page") this.mode === "paginated" ? this.turnPage(action.delta) : this.scrollByViewport(action.delta);
     else if (action.type === "scroll" && this.mode === "continuous") window.scrollBy({ top: 64 * action.delta, behavior: "instant" });
     else if (action.type === "screen") this.scrollByViewport(action.delta);
     else if (action.type === "boundary") this.scrollToBoundary(action.to);
@@ -220,7 +268,7 @@ class NovelReader {
   }
 
   scrollByViewport(direction) {
-    if (this.mode === "paginated") return this.goToPage(this.pageIdx + direction);
+    if (this.mode === "paginated") return this.turnPage(direction);
     return window.scrollBy({ top: Math.round(window.innerHeight * 0.85) * direction, behavior: "instant" });
   }
 
@@ -232,6 +280,7 @@ class NovelReader {
 
   toggleFocusMode() {
     this.shell.classList.toggle("novel-reader--focus");
+    if (this.ready && !this.disposed) this.scheduleRelayout();
     return this.shell.classList.contains("novel-reader--focus"); }
 
   async attachCache() {
@@ -258,147 +307,21 @@ class NovelReader {
     cache._sendProgressFn = send;
   }
 
-  async requestJson(path) {
-    if (!this.opts.fetch) throw new Error("fetch is unavailable");
-    const response = await this.opts.fetch(`${this.apiBase}${path}`, { headers: { Accept: "application/json" }, credentials: "same-origin", signal: this.opts.signal ?? undefined });
-    if (!response || response.ok === false) throw new Error(`HTTP ${response?.status ?? "error"}`);
-    return response.json();
-  }
-
-  async loadWork() {
-    if (this.work) { await this.cacheWorkMetadata(); return this.work; }
-    if (this.cache && this.accountId) {
-      try {
-        const cached = await this.cache.getWorkMetadata({ accountId: this.accountId, workId: this.opts.workId });
-        if (cached?.metadata) { this.work = cached.metadata; this.source = "cache-offline"; return this.work; }
-      } catch { /* cache miss */ }
-    }
-    const payload = await this.requestJson(`/works/${encodeURIComponent(this.opts.workId)}`);
-    this.work = payload?.work ?? payload?.data ?? payload;
-    await this.cacheWorkMetadata();
-    return this.work;
-  }
-
-  async cacheWorkMetadata() {
-    if (!this.cache || !this.accountId || !this.work) return;
-    try { await this.cache.putWorkMetadata({ accountId: this.accountId, workId: this.opts.workId, metadata: this.work }); } catch { /* best effort */ }
-    try { await this.cache.putToc({ accountId: this.accountId, workId: this.opts.workId, toc: this.work.chapters ?? [] }); } catch { /* best effort */ }
-  }
-
-  async fetchChapterBody(chapterIdx) {
-    if (!this.opts.fetch) throw new Error("fetch is unavailable");
-    const response = await this.opts.fetch(`${this.apiBase}/works/${encodeURIComponent(this.opts.workId)}/chapters/${chapterIdx}`, {
-      headers: { Accept: "text/html, application/json;q=0.9" }, credentials: "same-origin", signal: this.opts.signal ?? undefined,
-    });
-    if (!response || response.ok === false) throw new Error(`HTTP ${response?.status ?? "error"}`);
-    const raw = await response.text();
-    if (!/json/i.test(response.headers?.get?.("content-type") ?? "") && !/^\s*[[{]/.test(raw)) return raw;
-    try {
-      const parsed = JSON.parse(raw);
-      const payload = parsed?.chapter ?? parsed?.data ?? parsed;
-      const html = payload?.html ?? payload?.body ?? payload?.content
-        ?? parsed?.html ?? parsed?.body ?? parsed?.content;
-      return typeof html === "string" ? html : raw;
-    } catch { return raw; }
-  }
-
-  async fetchChapter(chapterIdx) {
-    if (this.cache && this.accountId) {
-      try {
-        // TextCache.getChapter(options) owns its fetch; abort signals are handled by
-        // the reader's `disposed`/`signal` checks after the await (T5.1 API is single-arg).
-        const result = await this.cache.getChapter({
-          accountId: this.accountId, workId: this.opts.workId, chapterIdx, renderPipeline: "text",
-          format: this.work?.format ?? undefined, chapterCount: this.chapterCount(), prefetchNext: true,
-        });
-        if (result?.body) return { body: result.body, source: result.source ?? "network", offline: Boolean(result.offline) };
-      } catch (error) {
-        // An uncached chapter while offline must keep the dedicated message; falling
-        // through to the network fetch would replace it with a generic error.
-        if (error instanceof TextCacheOfflineError) throw error;
-        console.info("[novel] text cache fallback:", error?.message ?? error);
-      }
-    }
-    return { body: await this.fetchChapterBody(chapterIdx), source: "network-uncached", offline: false };
-  }
-
   chapterCount() { return chapterCountOf(this.work); }
 
   chapterMeta(chapterIdx = this.chapterIdx) { return chapterMetaOf(this.work, chapterIdx); }
 
-  async loadChapter(chapterIdx, { restore = false } = {}) {
-    this.chapterIdx = clamp(Math.floor(chapterIdx), 1, this.chapterCount());
-    this.setStatus(`Loading chapter ${this.chapterIdx}…`);
-    const result = await this.fetchChapter(this.chapterIdx);
-    if (this.disposed) return;
-    this.html = result.body;
-    this.source = result.source;
-    this.offline = result.offline || !this.opts.isOnline();
-    this.chapter = tokenizeChapter(this.engine, this.chapterIdx, this.html);
-    this.pageIdx = 0;
-    this.renderProse();
-    this.applySessionMetrics();
-    if (this.backend === "wasm") this.session.loadChapter(this.chapterIdx, this.html);
-    this.pendingRestore = restore ? progressAnchorOf(this.opts.progress) : null;
-    this.updateChrome();
-    this.closeSearch();
-    this.onChapter?.(this.chapterIdx);
-    this.setStatus(this.offline ? "Showing cached chapter — you are offline." : "");
-  }
+  requestJson(path) { return requestReaderJson(this, path); }
 
-  renderProse() {
-    clearNode(this.prose);
-    this.wrappers = [];
-    this.blockNodes = [];
-    const html = this.html;
-    const offsets = [];
-    for (const block of this.chapter.blocks) offsets.push(block.html_start, block.html_end);
-    const units = byteOffsetsToUnits(html, offsets);
-    let cursor = 0;
-    for (const block of this.chapter.blocks) {
-      const start = units.get(block.html_start) ?? 0;
-      const end = Math.max(start, units.get(block.html_end) ?? html.length);
-      if (start > cursor) this.prose.append(this.gapNode(html.slice(cursor, start)));
-      const node = element("div", { class: "novel-block", dataset: { blockIdx: block.block_idx, blockTag: block.tag }, html: html.slice(start, end) });
-      this.prose.append(node);
-      this.wrappers.push(node);
-      this.blockNodes[block.block_idx] = node;
-      block.node = node;
-      cursor = Math.max(cursor, end);
-    }
-    if (cursor < html.length) this.prose.append(this.gapNode(html.slice(cursor)));
-    if (this.wrappers.length === 0) this.prose.append(this.gapNode(html));
-    if (this.backend !== "wasm") this.syncFallbackText();
-  }
+  loadWork() { return loadReaderWork(this); }
 
-  gapNode(html) {
-    return element("div", { class: "novel-block novel-block--gap", html });
-  }
-
-  syncFallbackText() {
-    const encoder = new TextEncoder();
-    let cumulative = 0;
-    let total = 0;
-    for (const block of this.chapter.blocks) {
-      const text = block.node?.textContent ?? "";
-      block.text = text;
-      block.text_bytes = encoder.encode(text).length;
-      block.chars = [...text].length;
-      total += block.chars;
-    }
-    for (const block of this.chapter.blocks) {
-      block.pct = total > 0 ? cumulative / total : 0;
-      cumulative += block.chars;
-    }
-    this.chapter.total_chars = total;
-    this.session.setMetrics(...this.metricsArgs());
-    if (typeof this.session.setBlocks === "function") this.session.setBlocks(this.chapter.blocks);
-    else this.session.loadChapter(this.chapterIdx, this.html);
-  }
+  async loadChapter(chapterIdx, options = {}) { return loadReaderChapter(this, chapterIdx, options); }
 
   metricsArgs() {
     const fontPx = Number.parseFloat(getComputedStyle(this.prose).fontSize) || this.typography.font_size;
-    const viewportHeight = this.mode === "paginated" ? Math.max(240, this.stage.clientHeight) : Math.max(240, window.innerHeight);
+    const viewportHeight = this.mode === "paginated"
+      ? Math.max(240, Math.round(this.pageHeight || this.stage.clientHeight || window.innerHeight))
+      : Math.max(240, window.innerHeight);
     return [viewportHeight, Math.max(160, this.prose.clientWidth || 720), fontPx, this.typography.line_height, this.typography.measure, 1];
   }
 
@@ -411,6 +334,7 @@ class NovelReader {
     await nextFrame();
     await nextFrame();
     if (this.disposed) return;
+    if (this.mode === "paginated") this.applyPageWindow();
     this.applySessionMetrics();
     const flat = new Float64Array(this.chapter.blocks.length * 2);
     for (let index = 0; index < this.chapter.blocks.length; index += 1) {
@@ -419,9 +343,104 @@ class NovelReader {
       flat[index * 2 + 1] = node ? node.offsetHeight : 0;
     }
     this.measured = Boolean(this.session.setMeasuredGeometry(flat));
+    if (this.mode === "paginated") this.measurePageMap();
     this.pageCount = this.session.pageCount;
     if (this.mode === "paginated") this.goToPage(Math.min(this.pageIdx, this.pageCount - 1), { save: false });
     this.updateHud();
+  }
+
+  /** Measures the line/atomic geometry and installs the line-snapped map. */
+  measurePageMap() {
+    if (!this.clip || !this.prose) return;
+    const previousTransform = this.prose.style.transform;
+    const previousClipHeight = this.clip.style.height;
+    this.prose.style.transform = "translate3d(0, 0, 0)";
+    this.clip.style.height = "auto";
+    try {
+      const geometry = measurePageGeometry({
+        prose: this.prose,
+        blockNodes: this.blockNodes,
+        blocks: this.chapter?.blocks ?? [],
+      });
+      this.pageGeometry = geometry;
+      this.pageMapped = Boolean(this.session.setPageGeometry(geometry.lines, geometry.atomics, geometry.contentHeight));
+    } catch (error) {
+      this.pageMapped = false;
+      console.info("[novel] line pagination unavailable, using block fallback:", error?.message ?? error);
+    } finally {
+      this.prose.style.transform = previousTransform;
+      this.clip.style.height = previousClipHeight;
+    }
+  }
+
+  /** Measures the visible reading band and applies the page-window height. */
+  applyPageWindow() {
+    const band = measureReadingBand({ shell: this.shell });
+    this.pageBand = band;
+    this.pageHeight = band.pageHeight;
+    this.shell.style.setProperty("--novel-page-height", `${band.pageHeight}px`);
+    return band;
+  }
+
+  /** Locks document scroll and parks the page window under the sticky appbar. */
+  pinPagedScroll({ force = false } = {}) {
+    if (this.mode !== "paginated" || !this.stage || !this.ready) return 0;
+    const band = this.pageBand ?? this.applyPageWindow();
+    setPagedDocument(document, true);
+    const pinned = pinStageToBand({ stage: this.stage, targetTop: band.stageTopTarget });
+    if (force) this.queueProgress();
+    return pinned;
+  }
+
+  /** Releases document scroll ownership when leaving paginated mode. */
+  unpinPagedScroll() {
+    setPagedDocument(document, false);
+  }
+
+  /** Keeps the page window parked while the reader owns the document. */
+  reconcilePagedScroll() {
+    if (this.mode !== "paginated" || !this.ready || this.restoring || this.disposed) return;
+    const band = this.pageBand ?? this.applyPageWindow();
+    const rect = this.stage?.getBoundingClientRect();
+    if (!rect) return;
+    const expected = Math.max(0, Math.round(band.stageTopTarget));
+    if (Math.abs(rect.top - expected) > 1.5) pinStageToBand({ stage: this.stage, targetTop: band.stageTopTarget });
+  }
+
+  /** Wheel page turns on the reading surface (desktop + trackpads). */
+  onPageWheel(event) {
+    if (this.mode !== "paginated" || !this.ready || this.disposed) return;
+    if (this.settingsRefs?.dialog.open || this.tocRefs?.dialog.open || this.search.open) return;
+    const delta = Math.abs(event.deltaY) >= Math.abs(event.deltaX) ? event.deltaY : event.deltaX;
+    if (Math.abs(delta) < 8) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const now = Date.now();
+    if (now - (this.lastWheelAt ?? 0) < 320) return;
+    this.lastWheelAt = now;
+    this.turnPage(delta > 0 ? 1 : -1);
+  }
+
+  /** Debounced relayout for resize/viewport/font/image/bfcache invalidations. */
+  scheduleRelayout() {
+    clearTimeout(this.timers.resize);
+    this.timers.resize = setTimeout(() => { this.timers.resize = 0; void this.refreshLayout(); }, TIMINGS.resize);
+  }
+
+  /** Content-space y of an anchor's exact line (transform-invariant). */
+  contentYForAnchor(blockIdx, charOffset) {
+    const block = this.chapter?.blocks?.[blockIdx];
+    const node = this.blockNodes[blockIdx];
+    const proseTop = this.prose.getBoundingClientRect().top;
+    if (!node) return 0;
+    if (block?.text && charOffset > 0) {
+      try {
+        const unit = utf8ByteToUnit(block.text, charOffset);
+        const rect = rangeBetween(node, unit, unit).getBoundingClientRect();
+        if (rect && (rect.height > 0 || rect.width > 0)) return rect.top - proseTop;
+      } catch { /* fall back to the block top */ }
+    }
+    return node.getBoundingClientRect().top - proseTop;
   }
 
   async whenFontsReady() {
@@ -430,7 +449,10 @@ class NovelReader {
   }
 
   readingOffset() {
-    return Math.round(Math.min(120, Math.max(12, window.innerHeight * 0.12)));
+    const viewport = this.mode === "paginated"
+      ? (this.pageBand?.viewportHeight ?? window.innerHeight)
+      : window.innerHeight;
+    return Math.round(Math.min(120, Math.max(12, viewport * 0.12)));
   }
 
   readingContentY() {
@@ -454,7 +476,12 @@ class NovelReader {
   restoreAnchor(anchor) {
     if (!anchor) return null;
     const resolved = this.session.resolve(anchor.block_idx, anchor.char_offset, anchor.pct);
-    if (this.mode === "paginated") { this.goToPage(resolved.pageIdx, { save: false }); return resolved; }
+    if (this.mode === "paginated") {
+      const contentY = this.contentYForAnchor(resolved.blockIdx, resolved.charOffset);
+      const page = this.pageCount > 0 ? this.session.pageAt(contentY) : resolved.pageIdx;
+      this.goToPage(page, { save: false });
+      return resolved;
+    }
     const node = this.blockNodes[resolved.blockIdx];
     let top = null;
     if (node) {
@@ -472,14 +499,23 @@ class NovelReader {
 
   scrollToAnchor(anchor) { return this.restoreAnchor(anchor); }
 
+  /** Restores an exact `(block, char)` anchor (shared links / annotations). */
+  restoreExactAnchor({ blockIdx, charOffset } = {}) {
+    const exact = this.session?.anchorAt(blockIdx ?? 0, charOffset ?? 0);
+    if (!exact) return null;
+    return this.restoreAnchor({ block_idx: exact.blockIdx, char_offset: exact.charOffset, pct: exact.pct });
+  }
+
   async refreshLayout() {
     if (this.disposed || !this.ready) return;
     const anchor = this.currentAnchor();
     this.restoring = true;
     try {
+      if (this.mode === "paginated") this.applyPageWindow();
       this.applySessionMetrics();
       await this.measure();
       if (anchor) this.restoreAnchor(anchor);
+      if (this.mode === "paginated") this.pinPagedScroll();
     } finally {
       requestAnimationFrame(() => { this.restoring = false; });
     }
@@ -488,26 +524,69 @@ class NovelReader {
   goToPage(page, { save = true } = {}) {
     if (this.mode !== "paginated") return this.pageIdx;
     this.pageIdx = clamp(Math.floor(Number(page) || 0), 0, Math.max(0, this.pageCount - 1));
-    this.prose.style.transform = `translate3d(0, ${-this.session.pageTop(this.pageIdx)}px, 0)`;
+    const start = this.session.pageTop(this.pageIdx);
+    const end = this.session.pageEnd(this.pageIdx);
+    this.prose.style.transform = `translate3d(0, ${-start}px, 0)`;
+    if (this.clip) this.clip.style.height = `${Math.max(0, end - start)}px`;
+    this.pinPagedScroll();
     this.updateHud();
     if (save) this.queueProgress();
     return this.pageIdx;
   }
 
-  async setMode(mode) {
+  /**
+   * Turns one page, crossing chapter boundaries in paginated mode. Returns the
+   * (possibly unchanged) page index; chapter transitions are async.
+   */
+  turnPage(delta = 1) {
+    if (this.mode !== "paginated") return this.scrollByViewport(delta);
+    const target = this.pageIdx + delta;
+    if (target >= 0 && target < this.pageCount) return this.goToPage(target);
+    if (delta > 0) {
+      if (this.chapterIdx < this.chapterCount()) {
+        void this.setChapter(this.chapterIdx + 1, { position: "start" });
+        return this.pageIdx;
+      }
+      this.setStatus("You have reached the end of this book.");
+      return this.pageIdx;
+    }
+    if (this.chapterIdx > 1) {
+      void this.setChapter(this.chapterIdx - 1, { position: "end" });
+      return this.pageIdx;
+    }
+    this.setStatus("You are at the start of this book.");
+    return this.pageIdx;
+  }
+
+  async setMode(mode, { persist = true } = {}) {
     if (!NOVEL_MODES.includes(mode) || mode === this.mode) return this.mode;
     const anchor = this.currentAnchor();
+    const wasPaged = this.mode === "paginated";
     this.mode = mode;
     this.shell.dataset.mode = mode;
+    this.shell.classList.toggle("novel-reader--paged", mode === "paginated");
     this.stage.classList.toggle("novel-stage--paged", mode === "paginated");
-    if (mode === "continuous") this.prose.style.transform = "";
+    this.prose.style.transform = "";
+    if (this.clip) this.clip.style.height = "";
+    if (wasPaged) this.unpinPagedScroll();
+    if (mode === "paginated") this.applyPageWindow();
     await nextFrame();
     this.applySessionMetrics();
     await this.measure();
-    if (anchor) this.restoreAnchor(anchor);
-    else if (mode === "paginated") this.goToPage(0, { save: false });
+    if (mode === "paginated") {
+      if (anchor) {
+        const contentY = this.contentYForAnchor(anchor.block_idx, anchor.char_offset);
+        this.goToPage(this.session.pageAt(contentY), { save: false });
+      } else {
+        this.goToPage(0, { save: false });
+      }
+      this.pinPagedScroll();
+    } else if (anchor) {
+      this.restoreAnchor(anchor);
+    }
     this.queueProgress();
     this.updateHud();
+    if (persist) this.persistPrefs();
     return this.mode;
   }
 
@@ -531,206 +610,36 @@ class NovelReader {
     };
   }
 
-  queueProgress() {
-    if (!this.ready || this.restoring || this.disposed) return;
-    clearTimeout(this.timers.progress);
-    this.timers.progress = setTimeout(() => { this.timers.progress = 0; void this.saveProgress(); }, TIMINGS.progress);
-  }
+  queueProgress() { return queueReaderProgress(this); }
 
-  async saveProgress() {
-    const payload = this.currentPayload();
-    if (!payload) return;
-    this.lastPayload = payload;
-    this.onProgress?.(payload);
-    try {
-      await this.putProgress(payload);
-      this.setStatus("");
-    } catch (error) {
-      if (this.cache && this.accountId) {
-        try {
-          await this.cache.enqueueProgress({ accountId: this.accountId, workId: this.opts.workId, payload });
-          this.setStatus("Offline — reading progress queued locally.");
-          return;
-        } catch { /* fall through */ }
-      }
-      console.info("[novel] progress save failed:", error?.message ?? error);
-      this.setStatus("Reading progress could not be saved.", { error: true });
-    }
-  }
+  saveProgress() { return saveReaderProgress(this); }
 
-  flushBeacon() {
-    const payload = this.currentPayload() ?? this.lastPayload;
-    if (!payload) return;
-    this.lastPayload = payload;
-    this.onProgress?.(payload);
-    this.sendBeacon(payload);
-  }
+  flushBeacon() { return flushReaderBeacon(this); }
 
-  async putProgress(payload, workId = this.opts.workId) {
-    if (!this.opts.fetch) throw new Error("fetch is unavailable");
-    const headers = { "Content-Type": "application/json", Accept: "application/json" };
-    if (this.opts.csrfToken) headers[CSRF_HEADER] = this.opts.csrfToken;
-    const response = await this.opts.fetch(`${this.apiBase}/progress/${encodeURIComponent(workId)}`, {
-      method: "PUT", headers, body: JSON.stringify(payload), credentials: "same-origin", keepalive: true,
-    });
-    if (!response || response.ok === false) throw new Error(`progress HTTP ${response?.status ?? "error"}`);
-    return response;
-  }
+  putProgress(payload, workId) { return putReaderProgress(this, payload, workId); }
 
-  sendBeacon(payload) {
-    if (!payload) return;
-    const token = this.opts.csrfToken;
-    // `navigator.sendBeacon` cannot set headers: the server's CSRF guard reads the
-    // `?csrf_token=` query parameter for this POST. The keepalive-fetch fallback
-    // below carries `X-Luthesca-CSRF` instead, so the JSON body stays clean.
-    const query = token ? `?csrf_token=${encodeURIComponent(token)}` : "";
-    const url = `${this.apiBase}/progress/${encodeURIComponent(this.opts.workId)}${query}`;
-    const body = JSON.stringify(payload);
-    try {
-      if (typeof navigator !== "undefined" && typeof navigator.sendBeacon === "function"
-        && navigator.sendBeacon(url, new Blob([body], { type: "application/json" }))) return;
-    } catch { /* fall through */ }
-    try {
-      const headers = { "Content-Type": "application/json" };
-      if (this.opts.csrfToken) headers[CSRF_HEADER] = this.opts.csrfToken;
-      void this.opts.fetch?.(url, { method: "PUT", headers, body, credentials: "same-origin", keepalive: true });
-    } catch { /* best effort on unload */ }
-  }
+  sendBeacon(payload) { return sendReaderBeacon(this, payload); }
 
-  openSearch() {
-    this.searchRefs.form.hidden = false;
-    this.search.open = true;
-    this.searchRefs.input.focus();
-    this.searchRefs.input.select();
-    this.setStatus("Type to search this chapter; Enter jumps to the next match, Escape closes.");
-  }
+  openSearch() { return openReaderSearch(this); }
 
-  closeSearch() {
-    if (!this.searchRefs) return;
-    this.searchRefs.form.hidden = true;
-    this.search.open = false;
-    this.search.query = "";
-    this.search.hits = [];
-    this.search.index = -1;
-    this.searchRefs.input.value = "";
-    this.searchRefs.count.textContent = "0/0";
-    this.clearHighlights();
-    this.setStatus("");
-  }
+  closeSearch() { return closeReaderSearch(this); }
 
-  scheduleSearch() {
-    clearTimeout(this.timers.search);
-    this.timers.search = setTimeout(() => { this.timers.search = 0; this.runSearch(this.searchRefs.input.value); }, TIMINGS.search);
-  }
+  scheduleSearch() { return scheduleReaderSearch(this); }
 
-  runSearch(query) {
-    this.search.query = String(query ?? "");
-    this.search.hits = [];
-    this.search.index = -1;
-    if (!this.search.query.trim() || !this.session) { this.updateSearchCount(); this.clearHighlights(); return 0; }
-    const hits = this.session.search(this.search.query, this.opts.searchLimit);
-    this.search.hits = Array.isArray(hits) ? [...hits] : [];
-    this.search.index = this.search.hits.length > 0 ? 0 : -1;
-    this.updateSearchCount();
-    this.applyHighlights(); if (this.search.index >= 0) this.jumpToHit(this.search.hits[this.search.index]);
-    return this.search.hits.length;
-  }
+  runSearch(query) { return runReaderSearch(this, query); }
 
-  updateSearchCount() {
-    const total = this.search.hits.length;
-    this.searchRefs.count.textContent = `${total === 0 ? 0 : this.search.index + 1}/${total}`;
-  }
+  jumpMatch(delta) { return jumpReaderMatch(this, delta); }
 
-  jumpMatch(delta) {
-    const total = this.search.hits.length;
-    if (total === 0) return;
-    this.search.index = (this.search.index + delta + total) % total;
-    this.updateSearchCount();
-    this.applyHighlights();
-    this.jumpToHit(this.search.hits[this.search.index]);
-  }
-
-  jumpToHit(hit) {
-    if (!hit) return;
-    if (this.mode === "paginated") {
-      const resolved = this.session.resolve(hit.blockIdx, hit.byteStart, hit.pct ?? 0);
-      this.goToPage(resolved.pageIdx, { save: false });
-      return;
-    }
-    const range = this.rangeForHit(hit);
-    if (!range) return;
-    const top = range.getBoundingClientRect().top + window.scrollY - this.readingOffset();
-    window.scrollTo({ top: Math.max(0, Math.round(top)), left: 0, behavior: "instant" });
-  }
-
-  rangeForHit(hit) {
-    const block = this.chapter?.blocks?.[hit.blockIdx];
-    const node = this.blockNodes[hit.blockIdx];
-    if (!block || !node) return null;
-    const from = this.backend === "wasm" ? scalarToUnit(block.text, hit.charStart) : hit.charStart;
-    const to = Math.max(from, this.backend === "wasm" ? scalarToUnit(block.text, hit.charEnd) : hit.charEnd);
-    return rangeBetween(node, from, to);
-  }
-
-  applyHighlights() {
-    const registry = globalThis.CSS?.highlights;
-    if (!registry || typeof globalThis.Highlight !== "function") return;
-    const ranges = this.search.hits.map((hit) => this.rangeForHit(hit)).filter(Boolean);
-    const current = this.search.index >= 0 ? this.rangeForHit(this.search.hits[this.search.index]) : null;
-    applySearchHighlights(registry, ranges, current);
-  }
-
-  clearHighlights() { clearSearchHighlights(globalThis.CSS?.highlights); }
+  clearHighlights() { return clearReaderHighlights(this); }
 
   /* ---------------------------- preferences ----------------------------- */
-  applyTypography() {
-    if (!this.shell) return;
-    applyReadingSurface(this.shell, this.typography);
-    syncSettingsControls(this.settingsRefs, this.typography);
-  }
+  applyTypography() { return applyReaderTypography(this); }
 
-  setReadingPreset(preset) {
-    if (!READING_PRESETS.some((entry) => entry.value === preset)) return this.typography.preset;
-    this.typography.preset = preset;
-    this.applyTypography();
-    this.persistPrefs();
-    return preset;
-  }
+  setReadingPreset(preset) { return setReaderPreset(this, preset); }
 
-  setTypography(patch = {}, { persist = true } = {}) {
-    if (patch.preset && READING_PRESETS.some((entry) => entry.value === patch.preset)) this.typography.preset = patch.preset;
-    if (patch.font_family && READING_FAMILIES.some((entry) => entry.value === patch.font_family)) this.typography.font_family = patch.font_family;
-    for (const key of ["font_size", "line_height", "measure"]) {
-      if (patch[key] !== undefined) this.typography[key] = clamp(Number(patch[key]), ...TYPOGRAPHY_LIMITS[key]);
-    }
-    this.applyTypography();
-    if (this.ready && !this.disposed) { clearTimeout(this.timers.resize); this.timers.resize = setTimeout(() => { this.timers.resize = 0; void this.refreshLayout(); }, TIMINGS.resize); }
-    if (persist) this.persistPrefs();
-    return { ...this.typography };
-  }
+  setTypography(patch = {}, options = {}) { return setReaderTypography(this, patch, options); }
 
-  persistPrefs() {
-    clearTimeout(this.timers.prefs);
-    this.timers.prefs = setTimeout(() => { this.timers.prefs = 0; void this.patchPrefs(); }, TIMINGS.prefs);
-  }
-
-  async patchPrefs() {
-    if (!this.opts.fetch) return;
-    const reader = {
-      preset: this.typography.preset, font_family: this.typography.font_family,
-      font_size: this.typography.font_size, line_height: this.typography.line_height, measure: this.typography.measure,
-    };
-    const body = { reading_preset: this.typography.preset, reader };
-    const headers = { "Content-Type": "application/json", Accept: "application/json" };
-    if (this.opts.csrfToken) headers[CSRF_HEADER] = this.opts.csrfToken;
-    try {
-      const response = await this.opts.fetch(`${this.apiBase}/prefs`, { method: "PATCH", headers, body: JSON.stringify(body), credentials: "same-origin" });
-      if (response && response.ok === false) throw new Error(`HTTP ${response.status}`);
-      this.onPrefs?.(body);
-    } catch (error) {
-      console.info("[novel] preferences were not saved:", error?.message ?? error);
-    }
-  }
+  persistPrefs() { return persistReaderPrefs(this); }
 
   openSettings() { if (!this.settingsRefs.dialog.open) this.settingsRefs.dialog.showModal(); }
 
@@ -739,16 +648,23 @@ class NovelReader {
     if (!this.tocRefs.dialog.open) this.tocRefs.dialog.showModal();
   }
 
-  async setChapter(chapterIdx) {
+  async setChapter(chapterIdx, { position = "start" } = {}) {
     const index = resolveChapterTarget(this.work, chapterIdx, chapterIdx < this.chapterIdx ? -1 : 1);
     if (index === null || index === this.chapterIdx) return this.chapterIdx;
     const previous = this.currentPayload();
     if (previous && !this.restoring) { this.lastPayload = previous; this.sendBeacon(previous); }
-    window.scrollTo({ top: 0, behavior: "instant" });
+    if (this.mode !== "paginated") window.scrollTo({ top: 0, behavior: "instant" });
     this.prose.style.transform = "";
+    if (this.clip) this.clip.style.height = "";
     this.pageIdx = 0;
     await this.loadChapter(index, { restore: false });
     await this.measure();
+    if (this.mode === "paginated") {
+      this.goToPage(position === "end" ? this.pageCount - 1 : 0, { save: false });
+      this.pinPagedScroll();
+    } else if (position === "end") {
+      this.scrollToBoundary("end");
+    }
     this.updateHud(); this.queueProgress();
     return this.chapterIdx;
   }
@@ -767,7 +683,10 @@ class NovelReader {
   updateHud() {
     if (!this.hudRefs) return;
     this.pageCount = this.session?.pageCount ?? this.pageCount ?? 1;
-    syncHud(this.hudRefs, { mode: this.mode, pageIdx: this.pageIdx, pageCount: this.pageCount, pct: clamp(this.currentAnchor()?.pct ?? 0, 0, 1) });
+    const anchor = this.currentAnchor();
+    const chapterPct = clamp(anchor?.pct ?? 0, 0, 1);
+    const workPct = workProgression(this.work?.chapters, this.chapterIdx, chapterPct);
+    syncHud(this.hudRefs, { mode: this.mode, pageIdx: this.pageIdx, pageCount: this.pageCount, pct: workPct });
     this.shell.dataset.page = String(this.pageIdx + 1);
   }
 

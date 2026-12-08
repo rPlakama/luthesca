@@ -115,6 +115,7 @@ class FallbackSession {
     this.contentHeight = 0;
     this.pageCount = 1;
     this.measured = false;
+    this.pageMap = null;
   }
 
   setMetrics(viewportHeight, viewportWidth, fontSize, lineHeight, measure, columns) {
@@ -155,6 +156,7 @@ class FallbackSession {
     });
     this.contentHeight = top;
     this.pageCount = Math.max(1, Math.ceil(top / this.metrics.viewportHeight));
+    this.pageMap = null;
   }
 
   setMeasuredGeometry(flat) {
@@ -166,13 +168,50 @@ class FallbackSession {
     this.contentHeight = this.geometry.reduce((height, entry) => Math.max(height, entry.top + entry.height), 0);
     this.pageCount = Math.max(1, Math.ceil(this.contentHeight / this.metrics.viewportHeight));
     this.measured = true;
+    this.pageMap = null;
     return true;
   }
 
+  /** Installs measured line/atomic geometry and builds the line-snapped map. */
+  setPageGeometry(lines, atomics, contentHeight) {
+    const decode = (flat) => {
+      if (!flat || flat.length % 3 !== 0) return null;
+      const boxes = [];
+      for (let index = 0; index < flat.length; index += 3) {
+        const top = Number(flat[index]);
+        const bottom = Number(flat[index + 1]);
+        if (!Number.isFinite(top) || !Number.isFinite(bottom) || bottom <= top) continue;
+        boxes.push({ top: Math.max(0, top), bottom: Math.max(0, bottom), block: Number(flat[index + 2]) || 0 });
+      }
+      return boxes;
+    };
+    const decodedLines = decode(lines);
+    const decodedAtomics = decode(atomics);
+    if (!decodedLines || !decodedAtomics) return false;
+    this.pageMap = buildFallbackPageMap(decodedLines, decodedAtomics, contentHeight, this.metrics.viewportHeight);
+    this.pageCount = this.pageMap.pages.length;
+    return true;
+  }
+
+  get pageMapped() { return this.pageMap !== null; }
+
   blockTop(index) { return this.geometry[index]?.top ?? 0; }
   blockHeight(index) { return this.geometry[index]?.height ?? 0; }
-  pageTop(page) { return clamp(page, 0, this.pageCount - 1) * this.metrics.viewportHeight; }
-  pageAt(y) { return clamp(Math.floor(Math.max(0, y) / this.metrics.viewportHeight), 0, this.pageCount - 1); }
+  pageTop(page) {
+    if (this.pageMap) return this.pageMap.pages[clamp(page, 0, this.pageMap.pages.length - 1)]?.start ?? 0;
+    return clamp(page, 0, this.pageCount - 1) * this.metrics.viewportHeight;
+  }
+
+  pageEnd(page) {
+    if (this.pageMap) return this.pageMap.pages[clamp(page, 0, this.pageMap.pages.length - 1)]?.end ?? 0;
+    const top = this.pageTop(page);
+    return Math.min(top + this.metrics.viewportHeight, Math.max(this.contentHeight, top));
+  }
+
+  pageAt(y) {
+    if (this.pageMap) return fallbackPageAt(this.pageMap, y);
+    return clamp(Math.floor(Math.max(0, y) / this.metrics.viewportHeight), 0, this.pageCount - 1);
+  }
 
   positionAt(contentY) {
     const y = Math.max(0, Number.isFinite(contentY) ? contentY : 0);
@@ -257,6 +296,62 @@ class FallbackSession {
     }
     return hits;
   }
+}
+
+/* --------------- line-boundary fallback page map (WASM parity) ------------ */
+
+/** JS mirror of `novel::page_map` (used only when WASM is unavailable). */
+function buildFallbackPageMap(lines, atomics, contentHeight, pageHeight) {
+  const viewport = clamp(Number(pageHeight) || 900, 120, 8192);
+  const sortedLines = [...lines].sort((left, right) => left.top - right.top || left.bottom - right.bottom);
+  const sortedAtomics = [...atomics].sort((left, right) => left.top - right.top || left.bottom - right.bottom);
+  const measured = [...sortedLines, ...sortedAtomics].reduce((height, entry) => Math.max(height, entry.bottom), 0);
+  const content = Math.max(0, Number(contentHeight) || 0, measured);
+  if (content <= 0) return { pages: [{ idx: 0, start: 0, end: 0 }], pageHeight: viewport, contentHeight: 0, clipped: false };
+  const pages = [];
+  const EPS = 0.5;
+  let cursor = 0;
+  let clipped = false;
+  while (cursor < content - EPS && pages.length < 100_000) {
+    const limit = cursor + viewport;
+    let end = cursor;
+    for (const line of sortedLines) {
+      if (line.bottom <= cursor + EPS) continue;
+      if (line.top >= limit - EPS && line.bottom > limit + EPS) break;
+      if (line.bottom <= limit + EPS) end = Math.max(end, line.bottom);
+      else break;
+    }
+    for (const atomic of sortedAtomics) {
+      if (atomic.bottom <= cursor + EPS || atomic.top >= limit - EPS) continue;
+      if (atomic.bottom <= limit + EPS) end = Math.max(end, atomic.bottom);
+    }
+    if (end <= cursor + EPS) {
+      const candidates = [...sortedLines, ...sortedAtomics].filter((entry) => entry.bottom > cursor + EPS);
+      candidates.sort((left, right) => left.top - right.top);
+      const next = candidates[0];
+      if (!next) end = content;
+      else if (next.top > limit) end = Math.min(limit, content);
+      else {
+        if (next.bottom - next.top > limit - cursor + EPS) clipped = true;
+        end = Math.min(next.bottom, content);
+      }
+    }
+    end = Math.min(content, Math.max(end, cursor + 0.5));
+    pages.push({ idx: pages.length, start: cursor, end });
+    cursor = end;
+  }
+  if (pages.length === 0) pages.push({ idx: 0, start: 0, end: content });
+  return { pages, pageHeight: viewport, contentHeight: content, clipped };
+}
+
+function fallbackPageAt(map, contentY) {
+  const y = Math.max(0, Number(contentY) || 0);
+  let page = 0;
+  for (let index = 0; index < map.pages.length; index += 1) {
+    if (map.pages[index].start <= y + 0.01) page = index;
+    else break;
+  }
+  return clamp(page, 0, map.pages.length - 1);
 }
 
 /* ---------------------- UTF-8 byte ↔ DOM UTF-16 mapping ------------------- */
