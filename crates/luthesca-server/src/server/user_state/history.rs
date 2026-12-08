@@ -16,7 +16,9 @@ use sqlx::AssertSqlSafe;
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
 
 use crate::server::auth::Authenticated;
-use crate::server::catalog::{ProgressView, cover_url, push_placeholders, readable_library_ids};
+use crate::server::catalog::{
+    ProgressView, cover_url, decode_progress, push_placeholders, readable_library_ids,
+};
 use crate::server::services::{decode, decode_opt};
 use crate::server::{ApiError, AppState};
 
@@ -24,6 +26,9 @@ use crate::server::{ApiError, AppState};
 const DEFAULT_HISTORY_LIMIT: i64 = 50;
 /// Hard ceiling on `?limit=` for one history request.
 const MAX_HISTORY_LIMIT: i64 = 200;
+/// A reading sitting: progress writes closer together than 30 minutes belong to
+/// the same `read_history` row; a longer gap starts a new visit.
+const SESSION_WINDOW_MS: i64 = 30 * 60 * 1000;
 
 /// The reading-history routes.
 pub(super) fn router() -> Router<AppState> {
@@ -75,9 +80,14 @@ struct HistoryWorkView {
     progress: Option<ProgressView>,
 }
 
-/// Records a reading event in `read_history`, coalescing consecutive updates
-/// for the same work into the latest row so rapid page/scroll saves do not
-/// bloat the table.
+/// Records a reading event in `read_history` as one *session* per sitting.
+///
+/// Progress writes for the same work inside [`SESSION_WINDOW_MS`] advance the
+/// most recent row (its `chapter_idx` and `opened_at` move, so Continue-reading
+/// ordering stays stable during a sitting); a write after the window — or a
+/// write for a work that has no recent row — starts a new visit. The
+/// per-request dedupe in [`super::progress`] already suppresses no-op writes, so
+/// this only runs for real position changes.
 pub(super) async fn record_open(
     conn: &mut SqliteConnection,
     account_id: &str,
@@ -86,19 +96,22 @@ pub(super) async fn record_open(
     opened_at: i64,
 ) -> Result<(), ApiError> {
     let latest = sqlx::query(
-        "SELECT id, work_id FROM read_history \
-         WHERE account_id = ?1 \
+        "SELECT id, opened_at FROM read_history \
+         WHERE account_id = ?1 AND work_id = ?2 \
          ORDER BY opened_at DESC, id DESC LIMIT 1",
     )
     .bind(account_id)
+    .bind(work_id)
     .fetch_optional(&mut *conn)
     .await
     .map_err(|error| ApiError::database("load latest read history", error))?;
 
     if let Some(row) = latest {
         let latest_id: i64 = decode(&row, "id")?;
-        let latest_work: String = decode(&row, "work_id")?;
-        if latest_work == work_id {
+        let latest_opened: i64 = decode(&row, "opened_at")?;
+        // A clock that moved backwards (negative age) is treated like a fresh
+        // tick inside the same sitting.
+        if opened_at.saturating_sub(latest_opened) < SESSION_WINDOW_MS {
             sqlx::query("UPDATE read_history SET chapter_idx = ?1, opened_at = ?2 WHERE id = ?3")
                 .bind(chapter_idx)
                 .bind(opened_at)
@@ -159,7 +172,8 @@ async fn list_history(
                 w.cover_id, w.added_at, w.updated_at, s.title AS series_title, \
                 p.chapter_idx AS p_chapter_idx, p.page_idx AS p_page_idx, \
                 p.block_idx AS p_block_idx, p.char_offset AS p_char_offset, \
-                p.pct AS p_pct, p.completed AS p_completed, p.updated_at AS p_updated_at \
+                p.pct AS p_pct, p.total_pct AS p_total_pct, p.completed AS p_completed, \
+                p.finished_at AS p_finished_at, p.updated_at AS p_updated_at \
          FROM latest l \
          JOIN works w ON w.id = l.work_id \
          LEFT JOIN series s ON s.id = w.series_id \
@@ -236,10 +250,18 @@ fn history_limit(raw: Option<i64>) -> i64 {
 fn entry_from_row(row: &SqliteRow) -> Result<HistoryEntryView, ApiError> {
     let work_id: String = decode(row, "work_id")?;
     let cover_id: Option<String> = decode_opt(row, "cover_id")?;
-    let progress = progress_from_row(row)?;
+    let progress = decode_progress(row)?;
     let chapter_idx: i64 = decode(row, "chapter_idx")?;
     let page_idx = progress.as_ref().map_or(0, |p| p.page_idx);
-    let pct = progress.as_ref().map_or(0.0, |p| p.pct);
+    // The History bar must show honest whole-work progression; only a row with
+    // no backfilled/loaded `total_pct` falls back to the chapter fraction.
+    let pct = progress.as_ref().map_or(0.0, |p| {
+        if p.total_pct > 0.0 {
+            p.total_pct
+        } else {
+            p.pct
+        }
+    });
     let completed = progress.as_ref().is_some_and(|p| p.completed);
     let work = HistoryWorkView {
         cover_url: cover_url(&work_id, cover_id.as_deref()),
@@ -270,19 +292,4 @@ fn entry_from_row(row: &SqliteRow) -> Result<HistoryEntryView, ApiError> {
         opened_at: decode(row, "opened_at")?,
         work,
     })
-}
-
-fn progress_from_row(row: &SqliteRow) -> Result<Option<ProgressView>, ApiError> {
-    let Some(pct) = decode_opt::<f64>(row, "p_pct")? else {
-        return Ok(None);
-    };
-    Ok(Some(ProgressView {
-        chapter_idx: decode_opt(row, "p_chapter_idx")?.unwrap_or(1),
-        page_idx: decode_opt(row, "p_page_idx")?.unwrap_or(0),
-        block_idx: decode_opt(row, "p_block_idx")?.unwrap_or(0),
-        char_offset: decode_opt(row, "p_char_offset")?.unwrap_or(0),
-        pct,
-        completed: decode_opt::<i64>(row, "p_completed")?.unwrap_or(0) != 0,
-        updated_at: decode_opt(row, "p_updated_at")?.unwrap_or(0),
-    }))
 }

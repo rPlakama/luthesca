@@ -40,8 +40,6 @@ mod keyset;
 mod search;
 mod series;
 
-pub(crate) use detail::load_progress;
-
 use keyset::{
     Bind, Sort, apply_binds, decode_cursor, encode_cursor, key_arity, keyset_clause, page_limit,
 };
@@ -321,6 +319,13 @@ struct WorkSummary {
     progress: Option<ProgressView>,
 }
 
+/// The calling account's progress on one work.
+///
+/// `pct` stays the *chapter-relative* progression (text pipeline) or the page
+/// fraction (pages pipeline) because the readers anchor with it. `total_pct`
+/// is the server-computed whole-work progression the UI renders in progress
+/// bars and history; `finished_at` is the Unix-ms stamp of the first
+/// completion (`0` = never finished).
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct ProgressView {
     pub chapter_idx: i64,
@@ -328,7 +333,9 @@ pub(crate) struct ProgressView {
     pub block_idx: i64,
     pub char_offset: i64,
     pub pct: f64,
+    pub total_pct: f64,
     pub completed: bool,
+    pub finished_at: i64,
     pub updated_at: i64,
 }
 
@@ -337,7 +344,8 @@ const LIST_SELECT: &str = "SELECT w.id, w.library_id, w.series_id, w.series_orde
      w.language, w.page_count, w.chapter_count, w.cover_id, w.added_at, w.updated_at, \
      s.title AS series_title, p.chapter_idx AS p_chapter_idx, p.page_idx AS p_page_idx, \
      p.block_idx AS p_block_idx, p.char_offset AS p_char_offset, p.pct AS p_pct, \
-     p.completed AS p_completed, p.updated_at AS p_updated_at \
+     p.total_pct AS p_total_pct, p.completed AS p_completed, p.finished_at AS p_finished_at, \
+     p.updated_at AS p_updated_at \
      FROM works w \
      LEFT JOIN series s ON s.id = w.series_id \
      LEFT JOIN reading_progress p ON p.work_id = w.id AND p.account_id = ?";
@@ -490,7 +498,7 @@ async fn build_summaries(
     for row in &rows {
         let id: String = decode(row, "id")?;
         ids.push(id.clone());
-        let progress = progress_from_list_row(row)?;
+        let progress = decode_progress(row)?;
         items.push(WorkSummary {
             cover_url: cover_url(&id, decode_opt::<String>(row, "cover_id")?.as_deref()),
             id,
@@ -523,7 +531,13 @@ async fn build_summaries(
     Ok(items)
 }
 
-fn progress_from_list_row(row: &SqliteRow) -> Result<Option<ProgressView>, ApiError> {
+/// Decodes the joined `p_*` progress columns; `None` when the account has no
+/// row for the work.
+///
+/// Shared by the catalog list, the work detail and the history join so every
+/// response exposes the same progress shape (`pct` = chapter/page progression,
+/// `total_pct` = whole work, `finished_at` = first completion stamp).
+pub(crate) fn decode_progress(row: &SqliteRow) -> Result<Option<ProgressView>, ApiError> {
     let Some(pct) = decode_opt::<f64>(row, "p_pct")? else {
         return Ok(None);
     };
@@ -533,7 +547,9 @@ fn progress_from_list_row(row: &SqliteRow) -> Result<Option<ProgressView>, ApiEr
         block_idx: decode_opt(row, "p_block_idx")?.unwrap_or(0),
         char_offset: decode_opt(row, "p_char_offset")?.unwrap_or(0),
         pct,
+        total_pct: decode_opt::<f64>(row, "p_total_pct")?.unwrap_or(0.0),
         completed: decode_opt::<i64>(row, "p_completed")?.unwrap_or(0) != 0,
+        finished_at: decode_opt::<i64>(row, "p_finished_at")?.unwrap_or(0),
         updated_at: decode_opt(row, "p_updated_at")?.unwrap_or(0),
     }))
 }

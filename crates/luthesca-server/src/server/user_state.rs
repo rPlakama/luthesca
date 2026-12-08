@@ -1,15 +1,16 @@
 //! Per-account user state: reading progress, preferences, bookmarks and
 //! collections (InitialIMPL.md §3.2, threat T5).
 //!
-//! * `PUT`/`POST /api/v1/progress/{work_id}` upserts
-//!   `(chapter_idx, page_idx, block_idx, char_offset, pct)` on the single
-//!   `reading_progress` row of the calling account. `POST` is the
-//!   `navigator.sendBeacon` path: the browser cannot set custom headers there,
-//!   so the body may be `application/json` **or** `text/plain` (the beacon
-//!   default for a string payload), and the CSRF token is accepted in the
-//!   `?csrf_token=` query by the T2.2 guard. The write is a plain WAL commit
-//!   (the 20 s `FsyncBatcher` owns the physical sync) and bumps the shared
-//!   write epoch so the checkpointer cannot idle-skip it.
+//! * [`progress`] handles `PUT`/`POST /api/v1/progress/{work_id}`: the current
+//!   anchor plus the server-computed whole-work `total_pct`, sticky
+//!   `completed`/`finished_at` semantics, the stale-write guard and the
+//!   identical-payload dedupe. `POST` is the `navigator.sendBeacon` path: the
+//!   browser cannot set custom headers there, so the body may be
+//!   `application/json` **or** `text/plain` (the beacon default for a string
+//!   payload), and the CSRF token is accepted in the `?csrf_token=` query by the
+//!   T2.2 guard. The write is a plain WAL commit (the 20 s `FsyncBatcher` owns
+//!   the physical sync) and bumps the shared write epoch so the checkpointer
+//!   cannot idle-skip it.
 //! * `PATCH /api/v1/prefs` deep-merges an object patch into the account's
 //!   `prefs_json` (theme, M3 color knobs, reader typography). A JSON `null`
 //!   removes one key. The patch is validated and size-capped before it reaches
@@ -21,27 +22,19 @@
 //! Every query binds the account id; no response can contain another
 //! account's rows.
 
-use std::collections::HashMap;
-
 use axum::Router;
-use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{delete, get, patch, put};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::auth::Authenticated;
-use super::catalog::{
-    ProgressView, ensure_works_readable, load_progress, load_work, push_placeholders,
-    readable_library_ids,
-};
+use super::catalog::{ensure_works_readable, push_placeholders, readable_library_ids};
 use super::services::{decode, now_ms};
 use super::{ApiError, AppState};
 
-/// Hard cap on a progress payload (beacon bodies are tiny).
-const MAX_PROGRESS_BYTES: usize = 4096;
 /// Hard cap on one prefs patch.
 const MAX_PREFS_BYTES: usize = 64 * 1024;
 /// Longest bookmark label.
@@ -51,13 +44,14 @@ const BOOKMARK_PAGE: i64 = 500;
 
 mod collections;
 mod history;
+mod progress;
 
 /// The user-state routes.
 pub fn router() -> Router<AppState> {
     Router::new()
         .route(
             "/api/v1/progress/{work_id}",
-            put(update_progress).post(update_progress),
+            put(progress::update_progress).post(progress::update_progress),
         )
         .route("/api/v1/prefs", patch(update_prefs))
         .route(
@@ -69,195 +63,6 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/bookmarks/{id}", delete(delete_bookmark))
         .merge(collections::router())
         .merge(history::router())
-}
-
-// ---------------------------------------------------------------------------
-// Progress
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Default, Deserialize)]
-struct ProgressUpdate {
-    chapter_idx: Option<i64>,
-    page_idx: Option<i64>,
-    block_idx: Option<i64>,
-    char_offset: Option<i64>,
-    pct: Option<f64>,
-    completed: Option<Value>,
-}
-
-#[derive(Debug, Serialize)]
-struct ProgressResponse {
-    progress: ProgressView,
-}
-
-/// `PUT`/`POST /api/v1/progress/{work_id}`.
-async fn update_progress(
-    State(state): State<AppState>,
-    Authenticated(session): Authenticated,
-    Path(work_id): Path<String>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Result<Response, ApiError> {
-    let account = &session.account;
-    load_work(&state, account, &work_id).await?;
-    let update = parse_progress_body(&headers, &body)?;
-    let existing = load_progress(&state, account, &work_id).await?;
-
-    let chapter_idx = update
-        .chapter_idx
-        .unwrap_or_else(|| existing.as_ref().map_or(1, |row| row.chapter_idx));
-    let page_idx = update
-        .page_idx
-        .unwrap_or_else(|| existing.as_ref().map_or(0, |row| row.page_idx));
-    let block_idx = update
-        .block_idx
-        .unwrap_or_else(|| existing.as_ref().map_or(0, |row| row.block_idx));
-    let char_offset = update
-        .char_offset
-        .unwrap_or_else(|| existing.as_ref().map_or(0, |row| row.char_offset));
-    if chapter_idx < 1 || page_idx < 0 || block_idx < 0 || char_offset < 0 {
-        return Err(ApiError::BadRequest(
-            "progress indices must not be negative",
-        ));
-    }
-    let pct = match update.pct {
-        Some(pct) => {
-            if !pct.is_finite() || !(0.0..=1.0).contains(&pct) {
-                return Err(ApiError::BadRequest("pct must be in 0.0..=1.0"));
-            }
-            pct
-        }
-        None => existing.as_ref().map_or(0.0, |row| row.pct),
-    };
-    let completed = match update.completed.as_ref() {
-        Some(value) => match boolean_value(value) {
-            Some(completed) => completed,
-            None => return Err(ApiError::BadRequest("completed must be a boolean")),
-        },
-        None => existing.as_ref().is_some_and(|row| row.completed),
-    };
-    let updated_at = now_ms();
-    let mut tx = state
-        .databases
-        .library_write
-        .begin()
-        .await
-        .map_err(|error| ApiError::database("begin progress transaction", error))?;
-    sqlx::query(
-        "INSERT INTO reading_progress \
-         (account_id, work_id, chapter_idx, page_idx, block_idx, char_offset, pct, completed, \
-          updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) \
-         ON CONFLICT(account_id, work_id) DO UPDATE SET \
-          chapter_idx = excluded.chapter_idx, page_idx = excluded.page_idx, \
-          block_idx = excluded.block_idx, char_offset = excluded.char_offset, \
-          pct = excluded.pct, completed = excluded.completed, updated_at = excluded.updated_at",
-    )
-    .bind(&account.id)
-    .bind(&work_id)
-    .bind(chapter_idx)
-    .bind(page_idx)
-    .bind(block_idx)
-    .bind(char_offset)
-    .bind(pct)
-    .bind(i64::from(completed))
-    .bind(updated_at)
-    .execute(&mut *tx)
-    .await
-    .map_err(|error| ApiError::database("upsert reading progress", error))?;
-    history::record_open(&mut tx, &account.id, &work_id, chapter_idx, updated_at).await?;
-    tx.commit()
-        .await
-        .map_err(|error| ApiError::database("commit reading progress", error))?;
-    state.databases.bump_write_epoch();
-    Ok(Json(ProgressResponse {
-        progress: ProgressView {
-            chapter_idx,
-            page_idx,
-            block_idx,
-            char_offset,
-            pct,
-            completed,
-            updated_at,
-        },
-    })
-    .into_response())
-}
-
-/// Parses a beacon/browser payload: JSON, `text/plain` JSON or urlencoded form.
-fn parse_progress_body(headers: &HeaderMap, body: &[u8]) -> Result<ProgressUpdate, ApiError> {
-    if body.is_empty() {
-        return Err(ApiError::BadRequest("progress payload must not be empty"));
-    }
-    if body.len() > MAX_PROGRESS_BYTES {
-        return Err(ApiError::BadRequest("progress payload is too large"));
-    }
-    let content_type = headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if content_type.starts_with("application/x-www-form-urlencoded") {
-        let text = std::str::from_utf8(body)
-            .map_err(|_| ApiError::BadRequest("progress payload must be valid UTF-8"))?;
-        return progress_from_form(text);
-    }
-    // `application/json` and `text/plain` both parse as JSON: a beacon with a
-    // string body sends `text/plain;charset=UTF-8`, a beacon with a JSON Blob
-    // sends `application/json`.
-    serde_json::from_slice::<ProgressUpdate>(body)
-        .map_err(|_| ApiError::BadRequest("progress payload must be valid JSON"))
-}
-
-/// Parses a urlencoded progress form (numeric fields only).
-fn progress_from_form(text: &str) -> Result<ProgressUpdate, ApiError> {
-    let mut fields: HashMap<&str, &str> = HashMap::new();
-    for pair in text.split('&') {
-        let Some((name, value)) = pair.split_once('=') else {
-            continue;
-        };
-        fields.insert(name, value);
-    }
-    let number = |name: &str| -> Result<Option<i64>, ApiError> {
-        fields
-            .get(name)
-            .map(|raw| {
-                raw.parse::<i64>()
-                    .map_err(|_| ApiError::BadRequest("progress indices must be integers"))
-            })
-            .transpose()
-    };
-    let pct = fields
-        .get("pct")
-        .map(|raw| {
-            raw.parse::<f64>()
-                .map_err(|_| ApiError::BadRequest("pct must be a number"))
-        })
-        .transpose()?;
-    let completed = fields
-        .get("completed")
-        .map(|raw| Value::Bool(matches!(raw.trim(), "1" | "true" | "yes" | "on")));
-    Ok(ProgressUpdate {
-        chapter_idx: number("chapter_idx")?,
-        page_idx: number("page_idx")?,
-        block_idx: number("block_idx")?,
-        char_offset: number("char_offset")?,
-        pct,
-        completed,
-    })
-}
-
-/// Interprets a JSON scalar as a boolean.
-fn boolean_value(value: &Value) -> Option<bool> {
-    match value {
-        Value::Bool(value) => Some(*value),
-        Value::Number(number) => number.as_i64().map(|number| number != 0),
-        Value::String(text) => match text.trim() {
-            "1" | "true" => Some(true),
-            "0" | "false" => Some(false),
-            _ => None,
-        },
-        Value::Null | Value::Array(_) | Value::Object(_) => None,
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -560,33 +365,6 @@ mod tests {
         assert_eq!(merged["reader"]["line_height"], 1.6);
         assert_eq!(merged["reader"]["family"], "serif");
         assert_eq!(merged["m3"]["spec"], "dms");
-    }
-
-    #[test]
-    fn progress_form_parses_beacon_fields() {
-        let update = progress_from_form(
-            "chapter_idx=3&page_idx=7&block_idx=2&char_offset=42&pct=0.25&completed=1\
-             &csrf_token=abc",
-        )
-        .expect("form parses");
-        assert_eq!(update.chapter_idx, Some(3));
-        assert_eq!(update.page_idx, Some(7));
-        assert_eq!(update.block_idx, Some(2));
-        assert_eq!(update.char_offset, Some(42));
-        assert_eq!(update.pct, Some(0.25));
-        assert_eq!(update.completed, Some(Value::Bool(true)));
-        assert!(progress_from_form("page_idx=not-a-number").is_err());
-    }
-
-    #[test]
-    fn progress_json_accepts_booleans_and_numbers() {
-        let headers = HeaderMap::new();
-        let json = br#"{"chapter_idx":2,"pct":0.5,"completed":true}"#;
-        let update = parse_progress_body(&headers, json).expect("json parses");
-        assert_eq!(update.completed, Some(Value::Bool(true)));
-        assert!(parse_progress_body(&headers, b"").is_err());
-        assert!(parse_progress_body(&headers, b"not json").is_err());
-        assert!(parse_progress_body(&headers, &[b'x'; MAX_PROGRESS_BYTES + 1]).is_err());
     }
 
     #[test]

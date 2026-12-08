@@ -490,14 +490,27 @@ pub async fn insert_work(app: &TestApp, work: &FixtureWork<'_>) {
 }
 
 pub async fn insert_chapter(app: &TestApp, work_id: &str, idx: i64, title: &str) {
+    insert_chapter_with_word_count(app, work_id, idx, title, 10).await;
+}
+
+/// Like [`insert_chapter`] but lets a test pick the `word_count` weight used by
+/// the server-side whole-work progress formula.
+pub async fn insert_chapter_with_word_count(
+    app: &TestApp,
+    work_id: &str,
+    idx: i64,
+    title: &str,
+    word_count: i64,
+) {
     sqlx::query(
         "INSERT INTO chapters (id, work_id, idx, title, href, page_count, word_count) \
-         VALUES (?1, ?2, ?3, ?4, '', 0, 10)",
+         VALUES (?1, ?2, ?3, ?4, '', 0, ?5)",
     )
     .bind(format!("{work_id}-chapter-{idx}"))
     .bind(work_id)
     .bind(idx)
     .bind(title)
+    .bind(word_count)
     .execute(&app.state.databases.library_write)
     .await
     .expect("insert fixture chapter");

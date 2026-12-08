@@ -114,10 +114,44 @@ async function loadFromWorks(ctx) {
       work,
       chapterIdx: work.progress?.chapterIdx ?? 1,
       pageIdx: work.progress?.pageIdx ?? 0,
+      // `pct()` returns 0..100; history rows carry a 0..1 fraction.
       pct: pct(work.progress) / 100,
       openedAt: work.progress?.updatedAt ?? work.updatedAt,
     }))
     .sort((left, right) => Number(right.openedAt ?? 0) - Number(left.openedAt ?? 0));
+}
+
+/**
+ * Whole-work reading percentage (0..100) for a history row.
+ *
+ * On the P2 contract `HistoryEntryView.pct` is the work-level `total_pct` (a
+ * 0..1 fraction even though the field keeps the legacy name), so it is scaled
+ * exactly once. Fallbacks: the nested normalized `work.progress.totalPct`, then
+ * the nested legacy chapter-relative `progress.pct` for pre-P2 servers.
+ */
+function historyPercent(entry) {
+  for (const candidate of [entry?.pct, entry?.work?.progress?.totalPct, entry?.work?.progress?.pct]) {
+    const percent = percentFromFraction(candidate);
+    if (percent > 0) return percent;
+  }
+  return 0;
+}
+
+/** 0..1 wire fraction → 0..100 percentage; tolerates an already-scaled payload. */
+function percentFromFraction(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number) || number <= 0) return 0;
+  return Math.max(0, Math.min(100, number <= 1 ? number * 100 : number));
+}
+
+/** `Continue Ch. N · X%` where X is whole-work progress; pages keep their label. */
+function continueLabelFor(work, entry, workPercent) {
+  if (work.renderPipeline === "pages") {
+    return `Continue Page ${Math.max(1, (Number(entry.pageIdx) || 0) + 1)}`;
+  }
+  const chapter = Math.max(1, Number(entry.chapterIdx) || 1);
+  const suffix = workPercent > 0 ? ` · ${Math.round(workPercent)}%` : "";
+  return `Continue Ch. ${chapter}${suffix}`;
 }
 
 function historyRow(entry, ctx, { canRemove = false, onRemoved = null } = {}) {
@@ -135,13 +169,11 @@ function historyRow(entry, ctx, { canRemove = false, onRemoved = null } = {}) {
   );
   row.append(head);
   if (work.author) row.append(h("p", { class: "field__hint", text: work.author }));
-  const value = entry.pct > 0 && entry.pct <= 1 ? entry.pct * 100 : entry.pct;
-  row.append(progressLinear(Math.max(0, Math.min(100, value || 0)), `${work.title} progress`));
+  const workPercent = historyPercent(entry);
+  row.append(progressLinear(workPercent, `${work.title} progress`));
   const actions = h("div", { class: "page-actions" });
   const isPages = work.renderPipeline === "pages";
-  const continueLabel = isPages
-    ? `Continue Page ${Math.max(1, (entry.pageIdx || 0) + 1)}`
-    : `Continue Ch. ${entry.chapterIdx}`;
+  const continueLabel = continueLabelFor(work, entry, workPercent);
   const continueHref = isPages
     ? `/reader/${encodeURIComponent(work.id)}`
     : `/reader/${encodeURIComponent(work.id)}?chapter=${entry.chapterIdx}`;

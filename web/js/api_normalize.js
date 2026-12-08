@@ -50,6 +50,20 @@ export function normalizeLibrary(raw) {
   };
 }
 
+/**
+ * Authoritative whole-work fraction (`ProgressView.total_pct`, 0..1).
+ *
+ * Returns `null` when the field is absent so callers can fall back to the
+ * legacy chapter-relative `pct` (older servers); malformed/out-of-range values
+ * are clamped rather than trusted.
+ */
+function unitFraction(value) {
+  if (value === undefined || value === null) return null;
+  const number = Number(value);
+  if (!Number.isFinite(number)) return null;
+  return Math.max(0, Math.min(1, number));
+}
+
 export function normalizeProgress(raw) {
   if (!raw || typeof raw !== "object") return null;
   return {
@@ -57,7 +71,11 @@ export function normalizeProgress(raw) {
     pageIdx: Number(raw.page_idx ?? raw.pageIdx ?? 0) || 0,
     blockIdx: Number(raw.block_idx ?? raw.blockIdx ?? 0) || 0,
     charOffset: Number(raw.char_offset ?? raw.charOffset ?? 0) || 0,
+    // `pct` stays chapter-relative (legacy contract); display code must use the
+    // whole-work `totalPct` through `views/ui.js`'s `pct()` helper.
     pct: Number(raw.pct ?? 0) || 0,
+    totalPct: unitFraction(raw.total_pct ?? raw.totalPct ?? null),
+    finishedAt: raw.finished_at ?? raw.finishedAt ?? null,
     completed: Boolean(raw.completed),
     updatedAt: raw.updated_at ?? raw.updatedAt ?? null,
   };

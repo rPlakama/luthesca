@@ -172,7 +172,10 @@ pub(crate) async fn load_progress(
     work_id: &str,
 ) -> Result<Option<ProgressView>, ApiError> {
     let row = sqlx::query(
-        "SELECT chapter_idx, page_idx, block_idx, char_offset, pct, completed, updated_at \
+        "SELECT chapter_idx AS p_chapter_idx, page_idx AS p_page_idx, \
+         block_idx AS p_block_idx, char_offset AS p_char_offset, pct AS p_pct, \
+         total_pct AS p_total_pct, completed AS p_completed, \
+         finished_at AS p_finished_at, updated_at AS p_updated_at \
          FROM reading_progress WHERE account_id = ?1 AND work_id = ?2",
     )
     .bind(&account.id)
@@ -183,15 +186,7 @@ pub(crate) async fn load_progress(
     let Some(row) = row else {
         return Ok(None);
     };
-    Ok(Some(ProgressView {
-        chapter_idx: decode(&row, "chapter_idx")?,
-        page_idx: decode(&row, "page_idx")?,
-        block_idx: decode(&row, "block_idx")?,
-        char_offset: decode(&row, "char_offset")?,
-        pct: decode(&row, "pct")?,
-        completed: decode::<i64>(&row, "completed")? != 0,
-        updated_at: decode(&row, "updated_at")?,
-    }))
+    super::decode_progress(&row)
 }
 
 /// Loads the persisted M3 dark/light palette for a cover.

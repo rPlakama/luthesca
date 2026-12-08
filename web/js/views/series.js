@@ -188,10 +188,15 @@ function buildHero(work, ctx) {
   heading.append(tags);
   hero.append(heading);
 
-  // Continue split button (§B.1.3 L filled): [ ▶ Continue Ch. N | ▾ ]
+  // Continue split button (§B.1.3 L filled): [ ▶ Continue Ch. N · X% | ▾ ]
+  // X is the server-computed whole-work progress (`pct()` prefers `totalPct`);
+  // the chapter number still comes from the saved anchor.
   const progress = work.progress;
   const startChapter = progress?.chapterIdx ?? 1;
-  const continueLabel = progress && pct(progress) > 0 ? `Continue Ch. ${startChapter}` : "Start reading";
+  const overallPct = pct(progress);
+  const continueLabel = progress && overallPct > 0
+    ? `Continue Ch. ${startChapter} · ${Math.round(overallPct)}%`
+    : "Start reading";
   const splitWrapper = h("div", {
     class: "split-button split-button--filled",
     attrs: { "data-size": "l", role: "group", "aria-label": "Reading actions" },
@@ -235,13 +240,13 @@ function buildHero(work, ctx) {
     addInfo("Source index", `${chapterInfo.raw} items (includes front/back matter)`);
   }
   if (progress) {
-    addInfo("Progress", `${Math.round(pct(progress))}%`);
+    addInfo("Progress", `${Math.round(overallPct)}%`);
     if (progress.updatedAt) addInfo("Last read", formatTime(progress.updatedAt));
   }
   hero.append(details);
 
-  if (progress && pct(progress) > 0) {
-    hero.append(progressLinear(pct(progress), "Overall reading progress"));
+  if (progress && overallPct > 0) {
+    hero.append(progressLinear(overallPct, "Overall reading progress"));
   }
   return hero;
 }

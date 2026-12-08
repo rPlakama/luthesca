@@ -366,11 +366,36 @@ export function formatLabel(format) {
   return labels[value] ?? (value ? value.toUpperCase() : "Unknown");
 }
 
+function clampPercent(value) {
+  return Math.max(0, Math.min(100, Number(value) || 0));
+}
+
+/**
+ * Whole-work reading progress as a 0..100 percentage.
+ *
+ * `totalPct` (the server-computed, chapter-length-weighted `total_pct`, 0..1)
+ * is authoritative for both reflowable text and fixed-page works. Servers from
+ * before the P2 contract omit it, so fall back to the legacy chapter-relative
+ * `pct` (also 0..1) — last resort only, because that value under-reports the
+ * whole book for text works.
+ */
 export function pct(progress) {
   if (!progress) return 0;
+  // Accept normalized (`totalPct`) and raw snake_case progress objects.
+  const rawTotal = progress.totalPct ?? progress.total_pct;
+  if (rawTotal !== null && rawTotal !== undefined) {
+    const total = Number(rawTotal);
+    if (Number.isFinite(total)) return clampPercent(total * 100);
+  }
+  return chapterPct(progress);
+}
+
+/** Chapter-relative progress from the legacy `pct` field, as 0..100. */
+export function chapterPct(progress) {
+  if (!progress) return 0;
   const value = Number(progress.pct);
-  if (Number.isFinite(value) && value > 0) return Math.max(0, Math.min(100, value * 100));
-  return 0;
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  return clampPercent(value * 100);
 }
 
 export function cap(value) {
