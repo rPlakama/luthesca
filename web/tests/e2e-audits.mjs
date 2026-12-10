@@ -28,6 +28,8 @@ const OWNED_SOURCE = [
   "web/js/views/virtual-grid.js",
   "web/js/views/normalize.js",
   "web/js/views/auth.js",
+  "web/js/views/home.js",
+  "web/js/views/shelf.js",
   "web/js/views/library.js",
   "web/js/views/series.js",
   "web/js/views/reader.js",
@@ -42,6 +44,7 @@ const OWNED_SOURCE = [
   "web/tests/e2e-phases.mjs",
   "web/tests/e2e-fixture.mjs",
   "web/tests/e2e-fixture-support.mjs",
+  "web/tests/e2e-home-phase.mjs",
   "web/tests/e2e-audits.mjs",
 ];
 

@@ -529,6 +529,68 @@
 }
 
 /* --------------------------------------------------------------------------
+   Home horizontal shelves (single-row scrolling carousels)
+   -------------------------------------------------------------------------- */
+.home-shelf { --shelf-card-width: 148px; --shelf-gap: 12px; min-inline-size: 0; }
+.home-shelf__header { align-items: center; gap: 12px; }
+.home-shelf__heading { flex: 1 1 220px; min-inline-size: 0; }
+.home-shelf__controls { display: none; flex: none; align-items: center; gap: 8px; }
+.home-shelf[data-scrollable="true"] .home-shelf__controls { display: inline-flex; }
+@media (max-width: 599.98px) {
+  .home-shelf[data-scrollable="true"] .home-shelf__controls { display: none; }
+}
+.home-shelf__nav {
+  border: 1px solid var(--md-sys-color-outline);
+  background: var(--md-sys-color-surface-container-low);
+  color: var(--md-sys-color-on-surface);
+}
+.home-shelf__nav::before { inset: -5px; }
+.home-shelf__nav:hover {
+  background: color-mix(in srgb, currentColor var(--md-sys-state-hover-opacity), var(--md-sys-color-surface-container-low));
+}
+.home-shelf__nav:active {
+  background: color-mix(in srgb, currentColor var(--md-sys-state-pressed-opacity), var(--md-sys-color-surface-container-low));
+}
+.home-shelf__nav:disabled,
+.home-shelf__nav[aria-disabled="true"] {
+  border-color: color-mix(in srgb, var(--md-sys-color-on-surface) var(--md-sys-state-disabled-container-opacity), transparent);
+  background: transparent;
+  color: color-mix(in srgb, var(--md-sys-color-on-surface) var(--md-sys-state-disabled-content-opacity), transparent);
+  opacity: 1; cursor: default; pointer-events: none;
+}
+[dir="rtl"] .home-shelf__nav .md-icon { transform: scaleX(-1); }
+.home-shelf__viewport { position: relative; inline-size: 100%; min-inline-size: 0; }
+.home-shelf__track {
+  display: grid; grid-auto-flow: column; grid-auto-columns: var(--shelf-card-width);
+  align-items: stretch; gap: var(--shelf-gap); margin: 0; padding: 4px 2px 10px;
+  list-style: none; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain;
+  scroll-snap-type: x proximity; scroll-padding-inline: 2px; -webkit-overflow-scrolling: touch;
+}
+.home-shelf__item { display: flex; min-inline-size: 0; scroll-snap-align: start; }
+.home-shelf__item > .work-card { inline-size: 100%; block-size: 100%; }
+.home-shelf__viewport::before,
+.home-shelf__viewport::after {
+  content: ""; position: absolute; inset-block: 0 10px; inline-size: 28px; z-index: 2;
+  pointer-events: none; opacity: 0;
+  transition: opacity var(--md-sys-motion-quick) var(--md-sys-motion-easing-quick);
+}
+.home-shelf__viewport::before { inset-inline-start: 0; background: linear-gradient(to right, var(--md-sys-color-background), transparent); }
+.home-shelf__viewport::after { inset-inline-end: 0; background: linear-gradient(to left, var(--md-sys-color-background), transparent); }
+[dir="rtl"] .home-shelf__viewport::before { background: linear-gradient(to left, var(--md-sys-color-background), transparent); }
+[dir="rtl"] .home-shelf__viewport::after { background: linear-gradient(to right, var(--md-sys-color-background), transparent); }
+.home-shelf[data-scrollable="true"][data-at-start="false"] .home-shelf__viewport::before,
+.home-shelf[data-scrollable="true"][data-at-end="false"] .home-shelf__viewport::after { opacity: 1; }
+.home-shelf__skeleton {
+  display: grid; grid-auto-flow: column; grid-auto-columns: var(--shelf-card-width);
+  gap: var(--shelf-gap); overflow: hidden; padding: 4px 2px 10px;
+}
+.home-shelf__skeleton .skeleton-card { inline-size: 100%; aspect-ratio: 2 / 3; }
+@media (max-width: 320px) { .home-shelf { --shelf-card-width: min(148px, calc(100% - 24px)); --shelf-gap: 10px; } }
+@media (min-width: 600px) { .home-shelf { --shelf-card-width: 158px; --shelf-gap: 14px; } }
+@media (min-width: 840px) { .home-shelf { --shelf-card-width: 168px; --shelf-gap: 16px; } }
+@media (min-width: 1200px) { .home-shelf { --shelf-card-width: 176px; --shelf-gap: 16px; } }
+
+/* --------------------------------------------------------------------------
    Boot splash + fatal error
    -------------------------------------------------------------------------- */
 .boot-splash {
@@ -593,7 +655,9 @@
    -------------------------------------------------------------------------- */
 @media (prefers-reduced-motion: reduce) {
   .account-pill__chevron,
-  .boot-splash {
+  .boot-splash,
+  .home-shelf__viewport::before,
+  .home-shelf__viewport::after {
     transition: none !important;
   }
 

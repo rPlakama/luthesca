@@ -35,7 +35,7 @@ export const ROUTES = [
     name: "home",
     path: "/",
     title: "Home",
-    view: lazy(() => import("../views/library.js"), "renderHome"),
+    view: lazy(() => import("../views/home.js"), "renderHome"),
   },
   {
     name: "library",

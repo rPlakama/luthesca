@@ -21,27 +21,13 @@
  *     progress PUT persistence;
  *   - admin console: accounts table + create/disable CRUD, live SSE wavy scan
  *     progress, diagnostics and "Checkpoint (fsync) Now";
- *   - config-gated self-service registration (REG-FE): "Create account" option,
- *     four-field register card, client validation, auto sign-in with safeNext,
- *     disabled-config gating, friendly 403 registration_disabled handling and
- *     the fixture contract (setup_required / username_taken / weak password /
- *     cross-origin rejection);
- *   - per-library separation: drawer Libraries group, ?library= switching,
- *     library-aware library view/selector and graceful unknown-library fallback;
- *   - collections, history, account menu keyboard, theme quick-toggle,
- *     Settings "Clear Text Cache" → TextCache.clearAll(), F3 account-gated
- *     offline progress replay;
+ *   - config-gated registration (REG-FE), per-library separation, home shelves,
+ *     admin library management, scan HUD, collections, history, account menu,
+ *     theme toggle, Settings TextCache clear and offline progress replay;
  *   - zero console errors / page errors / unexpected network failures.
  *
- * Usage (from the repo root):
- *   nix develop -c node web/tests/shell-e2e.mjs
- *   LUTHESCA_E2E_BASE_URL=http://127.0.0.1:3000 node web/tests/shell-e2e.mjs
- *
- * `LUTHESCA_E2E_BASE_URL` skips the fixture and targets a real server binary:
- * the server must expose an already-created admin account (E2E_ADMIN_USER /
- * E2E_ADMIN_PASSWORD) or a fresh instance where /setup is open. The
- * registration phase only runs against the local fixture (its config gate is
- * controlled by `fixture.state.registrationEnabled`).
+ * Usage: `nix develop -c node web/tests/shell-e2e.mjs` (or set
+ * `LUTHESCA_E2E_BASE_URL` to target a real server binary).
  */
 
 import { spawn } from "node:child_process";
@@ -63,6 +49,7 @@ import { runSeriesMetadataPhase } from "./e2e-series-phase.mjs";
 import { runSeriesBrowsePhase } from "./e2e-series-browse.mjs";
 import { DESKTOP, MOBILE, isExpectedHttp, runShellPhases } from "./e2e-phases.mjs";
 import { runAdminLibrariesPhase } from "./e2e-admin-libraries.mjs";
+import { runHomeShelvesPhase } from "./e2e-home-phase.mjs";
 import { runLibrarySeparationPhase } from "./e2e-library-separation.mjs";
 import { runScanHudPhase } from "./e2e-scan-hud.mjs";
 
@@ -733,6 +720,7 @@ async function main() {
     await runLibrarySeparationPhase({ page, client, check, fixture, targetBase });
     await runAdminLibrariesPhase({ page, client, check, fixture, targetBase });
     await runScanHudPhase({ page, client, check, fixture, targetBase });
+    await runHomeShelvesPhase({ page, client, check, fixture, targetBase });
   }
 
   if (fixture) {

@@ -11,14 +11,12 @@
 
 import { api } from "../api.js";
 import { initMenus, initSplitButtons } from "../components.js";
-import { normalizeHistory } from "./normalize.js";
 import {
   clear,
   button,
   emptyState,
   errorState,
   formatLabel,
-  formatTime,
   h,
   loadingSkeletonGrid,
   mediaTypeLabel,
@@ -28,6 +26,7 @@ import {
 } from "./ui.js";
 import { VirtualGrid } from "./virtual-grid.js";
 import { defaultGridConfig } from "./wasm-client.js";
+export { renderHome } from "./home.js";
 
 const PAGE_SIZE = 60;
 const SORT_KEYS = ["updated", "title", "added", "series"];
@@ -150,110 +149,6 @@ export function workCard(work, options = {}) {
   if (work.format) metaBits.push(formatLabel(work.format));
   card.append(h("p", { class: "work-card__meta", text: metaBits.join(" · ") }));
   return card;
-}
-
-/** Render the Home dashboard: continue reading + recent additions. */
-export async function renderHome(ctx) {
-  clear(ctx.root);
-  const view = h("div", { class: "view" });
-  const page = h("div", { class: "page" });
-  const header = h("header", { class: "page-header" });
-  const headerText = h("div", { class: "page-header__text" });
-  headerText.append(
-    h("h1", { class: "page-title", text: "Home" }),
-    h("p", { class: "page-subtitle", text: `Welcome back, ${ctx.account?.displayName || ctx.account?.username || "reader"}.` }),
-  );
-  const actions = h("div", { class: "page-actions" });
-  actions.append(
-    button("Browse library", {
-      variant: "tonal",
-      icon: "library",
-      onClick: () => ctx.navigate("/library"),
-    }),
-    button("Search", {
-      variant: "outlined",
-      icon: "search",
-      onClick: () => ctx.openSearch?.(""),
-    }),
-  );
-  header.append(headerText, actions);
-  page.append(header);
-  view.append(page);
-  ctx.root.append(view);
-  ctx.setTitle("Home");
-
-  const sections = h("div", { class: "view" });
-  page.append(sections);
-  const continueSection = section("Continue reading", "Pick up where you left off", "book");
-  const recentSection = section("Recently added", "Fresh scans from your libraries", "plus");
-  sections.append(continueSection.element, recentSection.element);
-
-  const skeletons = loadingSkeletonGrid(8, "Loading your catalog");
-  recentSection.body.append(skeletons);
-
-  try {
-    const [continueResult, recentResult] = await Promise.allSettled([
-      api.history.list({ limit: 24 }, { signal: ctx.signal }),
-      api.works.list({ sort: "added", limit: 12 }, { signal: ctx.signal }),
-    ]);
-    const recent = recentResult.status === "fulfilled" ? recentResult.value.works : [];
-    const inProgress = continueResult.status === "fulfilled"
-      ? normalizeHistory(continueResult.value)
-        .map((entry) => entry.work)
-        .filter((work) => work && !work.progress?.completed)
-      : [];
-    clear(skeletons);
-    if (inProgress.length > 0) {
-      continueSection.element.hidden = false;
-      const row = h("div", { class: "continue-row" });
-      for (const work of inProgress.slice(0, 8)) row.append(workCard(work));
-      continueSection.body.append(row);
-    } else {
-      continueSection.element.hidden = true;
-    }
-    recentSection.body.replaceChildren();
-    if (recent.length === 0) {
-      recentSection.body.append(
-        emptyState({
-          title: "Your library is empty",
-          text: "Add a library root in the admin console and run a scan, or ask an administrator for access.",
-          icon: "library",
-          action: ctx.account?.role === "admin"
-            ? button("Open admin console", { variant: "tonal", onClick: () => ctx.navigate("/admin") })
-            : null,
-        }),
-      );
-    } else {
-      const grid = h("div", { class: "continue-row" });
-      for (const work of recent.slice(0, 12)) grid.append(workCard(work));
-      recentSection.body.append(grid);
-    }
-  } catch (error) {
-    clear(skeletons);
-    recentSection.body.replaceChildren(
-      errorState({
-        title: "Could not load your catalog",
-        text: ctx.shell.reportError ? errorText(error) : String(error),
-        onRetry: () => renderHome(ctx),
-      }),
-    );
-  }
-
-  return () => {};
-}
-
-function section(title, subtitle, iconName) {
-  const element = h("section", { class: "section" });
-  const header = h("div", { class: "section__header" });
-  const wrapper = h("div", { class: "cluster" });
-  wrapper.append(svg(iconName));
-  const text = h("div", {});
-  text.append(h("h2", { class: "section__title", text: title }), h("p", { class: "section__subtitle", text: subtitle }));
-  wrapper.append(text);
-  header.append(wrapper);
-  const body = h("div", {});
-  element.append(header, body);
-  return { element, body };
 }
 
 /** Render the virtualized `/library` grid with M3 filter chips + keyset paging. */
