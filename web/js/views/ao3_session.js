@@ -55,7 +55,7 @@ export function normalizeSession(raw) {
     accountId: src.account_id ?? src.accountId ?? null,
     username: username ? String(username) : null,
     state,
-    usable: state === "active",
+    usable: state === "active" || (state === "imported" && Boolean(username)),
     pseuds,
     updatedAt: src.updated_at ?? src.updatedAt ?? null,
     verifiedAt: src.verified_at ?? src.verifiedAt ?? null,
@@ -378,7 +378,7 @@ export function renderSessionBanner(session, ctx) {
 function sessionStateBadge(state) {
   switch (state) {
     case "active": return badge("Active", "ok");
-    case "imported": return badge("Imported", "warn");
+    case "imported": return badge("Imported", "ok");
     case "session-incomplete": return badge("Incomplete", "warn");
     case "blocked": return badge("Blocked", "error");
     default: return badge("Signed out");

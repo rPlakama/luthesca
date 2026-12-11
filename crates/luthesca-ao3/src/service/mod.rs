@@ -757,8 +757,8 @@ impl Ao3Service {
             return Ok(());
         }
         let sess_arc = self.get_or_load_session(aid).await?;
-        let sess = sess_arc.lock().await;
-        if sess.state().is_usable() {
+        let mut sess = sess_arc.lock().await;
+        if sess.ensure_active().await?.is_usable() {
             Ok(())
         } else {
             Err(Ao3Error::RestrictedWork)
