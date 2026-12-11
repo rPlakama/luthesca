@@ -24,6 +24,7 @@ export function setReaderPreset(reader, preset) {
   if (!READING_PRESETS.some((entry) => entry.value === preset)) return reader.typography.preset;
   reader.typography.preset = preset;
   applyReaderTypography(reader);
+  if (reader.canvasActive) reader.repaintCanvasPage();
   persistReaderPrefs(reader);
   return preset;
 }

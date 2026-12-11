@@ -790,12 +790,65 @@ export class NovelEngine {
         return ret;
     }
     /**
+     * O(1) exact `(blockIdx, charOffset, pct)` anchor of canvas page `page_idx`.
+     * @param {number} page_idx
+     * @returns {any}
+     */
+    canvasPageAnchor(page_idx) {
+        const ret = wasm.novelengine_canvasPageAnchor(this.__wbg_ptr, page_idx);
+        return takeObject(ret);
+    }
+    /**
+     * Number of WASM-laid-out canvas pages (always `>= 1`).
+     * @returns {number}
+     */
+    get canvasPageCount() {
+        const ret = wasm.novelengine_canvasPageCount(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * O(log P) canvas page index containing `(blockIdx, charOffset)`.
+     * @param {number} block_idx
+     * @param {number} char_offset
+     * @returns {number}
+     */
+    canvasPageForAnchor(block_idx, char_offset) {
+        const ret = wasm.novelengine_canvasPageForAnchor(this.__wbg_ptr, block_idx, char_offset);
+        return ret >>> 0;
+    }
+    /**
      * Content height in CSS pixels for the current geometry.
      * @returns {number}
      */
     get contentHeight() {
         const ret = wasm.novelengine_contentHeight(this.__wbg_ptr);
         return ret;
+    }
+    /**
+     * Lays out and paginates the loaded chapter directly in WebAssembly for
+     * Canvas2D rendering. Returns the page count (`>= 1`).
+     * @param {CanvasRenderingContext2D} ctx
+     * @param {number} width
+     * @param {number} height
+     * @param {number} font_size
+     * @param {number} line_height
+     * @param {number} col_gap
+     * @param {number} columns
+     * @param {string} font_family
+     * @param {string} mono_family
+     * @returns {number}
+     */
+    layoutCanvasPages(ctx, width, height, font_size, line_height, col_gap, columns, font_family, mono_family) {
+        try {
+            const ptr0 = passStringToWasm0(font_family, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
+            const len0 = WASM_VECTOR_LEN;
+            const ptr1 = passStringToWasm0(mono_family, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
+            const len1 = WASM_VECTOR_LEN;
+            const ret = wasm.novelengine_layoutCanvasPages(this.__wbg_ptr, addBorrowedObject(ctx), width, height, font_size, line_height, col_gap, columns, ptr0, len0, ptr1, len1);
+            return ret >>> 0;
+        } finally {
+            heap[stack_pointer++] = undefined;
+        }
     }
     /**
      * Loads a sanitized chapter; resets measured geometry to the estimate.
@@ -876,6 +929,39 @@ export class NovelEngine {
     positionAt(content_y) {
         const ret = wasm.novelengine_positionAt(this.__wbg_ptr, content_y);
         return takeObject(ret);
+    }
+    /**
+     * Paints page `page_idx` directly from WebAssembly onto `ctx` (< 1 ms).
+     * @param {CanvasRenderingContext2D} ctx
+     * @param {number} page_idx
+     * @param {number} dpr
+     * @param {string} bg
+     * @param {string} fg
+     * @param {string} muted
+     * @param {string} accent
+     * @param {string} border
+     * @param {number} hl_block
+     * @param {number} hl_start
+     * @param {number} hl_end
+     * @returns {boolean}
+     */
+    renderCanvasPage(ctx, page_idx, dpr, bg, fg, muted, accent, border, hl_block, hl_start, hl_end) {
+        try {
+            const ptr0 = passStringToWasm0(bg, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
+            const len0 = WASM_VECTOR_LEN;
+            const ptr1 = passStringToWasm0(fg, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
+            const len1 = WASM_VECTOR_LEN;
+            const ptr2 = passStringToWasm0(muted, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
+            const len2 = WASM_VECTOR_LEN;
+            const ptr3 = passStringToWasm0(accent, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
+            const len3 = WASM_VECTOR_LEN;
+            const ptr4 = passStringToWasm0(border, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
+            const len4 = WASM_VECTOR_LEN;
+            const ret = wasm.novelengine_renderCanvasPage(this.__wbg_ptr, addBorrowedObject(ctx), page_idx, dpr, ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, hl_block, hl_start, hl_end);
+            return ret !== 0;
+        } finally {
+            heap[stack_pointer++] = undefined;
+        }
     }
     /**
      * Resolves a saved anchor into both reader modes (exact scroll + page).
@@ -1860,6 +1946,12 @@ function __wbg_get_imports() {
         __wbg___wbindgen_throw_bb96b2010945f0bc: function(arg0, arg1) {
             throw new Error(getStringFromWasm0(arg0, arg1));
         },
+        __wbg_fillRect_3077c0e38eb34cd1: function(arg0, arg1, arg2, arg3, arg4) {
+            getObject(arg0).fillRect(arg1, arg2, arg3, arg4);
+        },
+        __wbg_fillText_2ebd722b6f37129e: function() { return handleError(function (arg0, arg1, arg2, arg3, arg4) {
+            getObject(arg0).fillText(getStringFromWasm0(arg1, arg2), arg3, arg4);
+        }, arguments); },
         __wbg_getRandomValues_436a51d0629d84e1: function() { return handleError(function (arg0, arg1) {
             globalThis.crypto.getRandomValues(getArrayU8FromWasm0(arg0, arg1));
         }, arguments); },
@@ -1881,6 +1973,10 @@ function __wbg_get_imports() {
             const ret = getObject(arg0).matches;
             return ret;
         },
+        __wbg_measureText_13aedbb9b35a9a0a: function() { return handleError(function (arg0, arg1, arg2) {
+            const ret = getObject(arg0).measureText(getStringFromWasm0(arg1, arg2));
+            return addHeapObject(ret);
+        }, arguments); },
         __wbg_new_116be93542d39019: function() {
             const ret = new Array();
             return addHeapObject(ret);
@@ -1905,10 +2001,22 @@ function __wbg_get_imports() {
             const ret = getObject(arg0).push(getObject(arg1));
             return ret;
         },
+        __wbg_setTransform_af9c1fdc090e1259: function() { return handleError(function (arg0, arg1, arg2, arg3, arg4, arg5, arg6) {
+            getObject(arg0).setTransform(arg1, arg2, arg3, arg4, arg5, arg6);
+        }, arguments); },
         __wbg_set_8155bb79a948541b: function() { return handleError(function (arg0, arg1, arg2) {
             const ret = Reflect.set(getObject(arg0), getObject(arg1), getObject(arg2));
             return ret;
         }, arguments); },
+        __wbg_set_fillStyle_52e75a25be60a3ff: function(arg0, arg1, arg2) {
+            getObject(arg0).fillStyle = getStringFromWasm0(arg1, arg2);
+        },
+        __wbg_set_font_63f9cc44d4c6f102: function(arg0, arg1, arg2) {
+            getObject(arg0).font = getStringFromWasm0(arg1, arg2);
+        },
+        __wbg_set_globalAlpha_7990fab00eb6c8f2: function(arg0, arg1) {
+            getObject(arg0).globalAlpha = arg1;
+        },
         __wbg_static_accessor_GLOBAL_THIS_466428f93b4eaa76: function() {
             const ret = typeof globalThis === 'undefined' ? null : globalThis;
             return isLikeNone(ret) ? 0 : addHeapObject(ret);
@@ -1924,6 +2032,10 @@ function __wbg_get_imports() {
         __wbg_static_accessor_WINDOW_e0db14a0eba6a812: function() {
             const ret = typeof window === 'undefined' ? null : window;
             return isLikeNone(ret) ? 0 : addHeapObject(ret);
+        },
+        __wbg_width_64eb09b40bf1526e: function(arg0) {
+            const ret = getObject(arg0).width;
+            return ret;
         },
         __wbindgen_cast_0000000000000001: function(arg0) {
             // Cast intrinsic for `F64 -> Externref`.
@@ -1984,6 +2096,12 @@ function addHeapObject(obj) {
 
     heap[idx] = obj;
     return idx;
+}
+
+function addBorrowedObject(obj) {
+    if (stack_pointer == 1) throw new Error('out of js stack');
+    heap[--stack_pointer] = obj;
+    return stack_pointer;
 }
 
 function dropObject(idx) {
@@ -2129,6 +2247,8 @@ function passStringToWasm0(arg, malloc, realloc) {
     WASM_VECTOR_LEN = offset;
     return ptr;
 }
+
+let stack_pointer = 1024;
 
 function takeObject(idx) {
     const ret = getObject(idx);

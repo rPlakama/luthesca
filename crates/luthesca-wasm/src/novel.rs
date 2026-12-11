@@ -33,16 +33,24 @@
 //! `pct` and reports the clamp instead of jumping to a wrong paragraph.
 
 pub mod anchor;
+mod canvas_inline;
+pub mod canvas_pages;
 pub mod paginate;
 pub mod search;
 pub mod tokenizer;
 
+#[cfg(target_arch = "wasm32")]
+mod canvas_render;
 #[cfg(target_arch = "wasm32")]
 mod wasm;
 
 pub use anchor::{
     Anchor, AnchorClamp, PCT_TOLERANCE, ResolvedAnchor, anchor_at, anchor_at_char,
     anchor_at_fraction, byte_offset_to_char_index, char_index_to_byte_offset, resolve_anchor,
+};
+pub use canvas_pages::{
+    CanvasBookPages, CanvasLayoutConfig, LineRun, MAX_CANVAS_PAGES, RenderedLine, RenderedPage,
+    RunStyle, layout_canvas_pages,
 };
 pub use paginate::{
     BlockGeometry, ColumnLayout, FontMetrics, MAX_PAGES, PageBreak, ScrollTarget, content_offset,

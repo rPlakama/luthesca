@@ -25,9 +25,8 @@ import {
 } from "./reader_novel_config.js";
 import { createSession, loadNovelEngine } from "./reader_novel_engine.js";
 import { loadReaderChapter, loadReaderWork, requestReaderJson } from "./reader_novel_source.js";
-import {
-  locateAnchorPosition, measureColumnLayout, sampleVisibleAnchor, waitForImages,
-} from "./reader_novel_measure.js";
+import { locateAnchorPosition, sampleVisibleAnchor, waitForImages } from "./reader_novel_measure.js";
+import { measureReaderSurface, paintWasmCanvasPage, readCanvasPalette } from "./reader_novel_canvas.js";
 import { attachPointerPager, setImmersiveDocument } from "./reader_novel_pager.js";
 import {
   closeReaderSearch, clearReaderHighlights, jumpReaderMatch, openReaderSearch, runReaderSearch,
@@ -71,6 +70,10 @@ class NovelReader {
     this.pageIdx = 0;
     this.pageCount = 1;
     this.columnLayout = null;
+    this.canvas = null;
+    this.canvasCtx = null;
+    this.canvasLayout = null;
+    this.canvasActive = false;
     this.measured = false;
     this.phase = "booting";
     this.restoring = false;
@@ -243,7 +246,12 @@ class NovelReader {
       class: "novel-prose", id: "novel-prose",
       attrs: { tabindex: "0", role: "document", "aria-label": "Chapter text" },
     });
-    this.clip = element("div", { class: "novel-page-clip" }, this.prose);
+    this.canvas = element("canvas", {
+      class: "novel-canvas", id: "novel-canvas",
+      attrs: { "aria-label": "Chapter page" },
+    });
+    try { this.canvasCtx = this.canvas.getContext?.("2d") ?? null; } catch { this.canvasCtx = null; }
+    this.clip = element("div", { class: "novel-page-clip" }, this.canvas, this.prose);
     this.navRefs = createChapterNav({
       onPrevious: () => void this.setChapter(this.chapterIdx - 1),
       onNext: () => void this.setChapter(this.chapterIdx + 1),
@@ -435,31 +443,7 @@ class NovelReader {
     await nextFrame();
     if (this.disposed || !this.chapter) return;
     this.applySessionMetrics();
-    if (this.mode === "paginated") {
-      this.columnLayout = measureColumnLayout({
-        clip: this.clip,
-        prose: this.prose,
-        spread: this.typography.spread,
-      });
-      this.pageCount = this.columnLayout.pageCount;
-      this.pageIdx = clamp(this.pageIdx, 0, Math.max(0, this.pageCount - 1));
-      this.measured = true;
-    } else {
-      this.columnLayout = null;
-      this.prose.style.removeProperty("--novel-col-width");
-      this.prose.style.removeProperty("--novel-col-gap");
-      this.prose.style.removeProperty("--novel-page-x");
-      this.prose.style.transform = "";
-      const flat = new Float64Array(this.chapter.blocks.length * 2);
-      for (let index = 0; index < this.chapter.blocks.length; index += 1) {
-        const node = this.blockNodes[index];
-        flat[index * 2] = node ? node.offsetTop : 0;
-        flat[index * 2 + 1] = node ? node.offsetHeight : 0;
-      }
-      this.measured = Boolean(this.session.setMeasuredGeometry(flat));
-      this.pageCount = 1;
-      this.pageIdx = 0;
-    }
+    measureReaderSurface(this);
     this.lastStageSize = {
       width: Math.round(this.stage?.clientWidth || 0),
       height: Math.round(this.stage?.clientHeight || 0),
@@ -495,6 +479,10 @@ class NovelReader {
 
   currentAnchor() {
     if (!this.session || !this.chapter || this.chapter.blocks.length === 0) return null;
+    if (this.canvasActive && typeof this.session.canvasPageAnchor === "function") {
+      const anchor = this.session.canvasPageAnchor(this.pageIdx);
+      if (anchor) return { block_idx: anchor.blockIdx, char_offset: anchor.charOffset, pct: anchor.pct };
+    }
     if (this.mode === "continuous" && this.pinnedAnchor && this.stage
       && Math.abs(this.stage.scrollTop - this.pinnedAnchor.scrollTop) <= 2) {
       return this.pinnedAnchor.anchor;
@@ -519,17 +507,18 @@ class NovelReader {
     if (!anchor || !this.session) return null;
     const resolved = this.session.resolve(anchor.block_idx, anchor.char_offset, anchor.pct);
     const exactAnchor = { block_idx: resolved.blockIdx, char_offset: resolved.charOffset, pct: resolved.pct };
-    const located = locateAnchorPosition({
-      mode: this.mode,
-      stage: this.stage,
-      prose: this.prose,
-      blockNodes: this.blockNodes,
-      blocks: this.chapter?.blocks ?? [],
-      blockIdx: resolved.blockIdx,
-      charOffset: resolved.charOffset,
-      columnLayout: this.columnLayout,
-    });
     this.pinnedAnchor = null;
+    if (this.canvasActive && typeof this.session.canvasPageForAnchor === "function") {
+      const targetPage = this.session.canvasPageForAnchor(resolved.blockIdx, resolved.charOffset);
+      this.goToPage(targetPage, { save: false, instant: true });
+      this.lastAnchor = exactAnchor;
+      return resolved;
+    }
+    const located = locateAnchorPosition({
+      mode: this.mode, stage: this.stage, prose: this.prose,
+      blockNodes: this.blockNodes, blocks: this.chapter?.blocks ?? [],
+      blockIdx: resolved.blockIdx, charOffset: resolved.charOffset, columnLayout: this.columnLayout,
+    });
     if (this.mode === "paginated") {
       this.goToPage(located.pageIdx ?? 0, { save: false, instant });
     } else if (this.stage) {
@@ -593,21 +582,28 @@ class NovelReader {
     }, 120);
   }
 
+  repaintCanvasPage() {
+    if (!this.canvasActive || !this.canvasLayout) return false;
+    const hit = this.search.index >= 0 ? this.search.hits[this.search.index] : null;
+    return paintWasmCanvasPage({
+      session: this.session, ctx: this.canvasCtx, pageIdx: this.pageIdx,
+      layout: this.canvasLayout, palette: readCanvasPalette(this.shell), highlight: hit,
+    });
+  }
+
   goToPage(page, { save = true, instant = false } = {}) {
     if (this.mode !== "paginated") return this.pageIdx;
     this.pageIdx = clamp(Math.floor(Number(page) || 0), 0, Math.max(0, this.pageCount - 1));
-    const stride = this.columnLayout?.pageStride || 648;
-    const x = this.pageIdx * stride;
-    if (instant) this.prose.classList.add("novel-prose--instant");
-    this.prose.style.setProperty("--novel-page-x", `${x}px`);
-    this.prose.style.transform = `translate3d(${-x}px, 0, 0)`;
-    if (instant) { void this.prose.offsetWidth; this.prose.classList.remove("novel-prose--instant"); }
-    // Pure GPU flip: update only the page counter synchronously (zero reflow!).
-    this.syncPageHudFast();
-    if (save) {
-      this.dirty = true;
-      this.scheduleAnchorSync();
+    if (this.canvasActive) {
+      this.repaintCanvasPage();
+    } else {
+      const x = this.pageIdx * (this.columnLayout?.pageStride || 648);
+      if (instant) this.prose.classList.add("novel-prose--instant");
+      this.prose.style.transform = `translate3d(${-x}px, 0, 0)`;
+      if (instant) { void this.prose.offsetWidth; this.prose.classList.remove("novel-prose--instant"); }
     }
+    this.syncPageHudFast();
+    if (save) { this.dirty = true; this.scheduleAnchorSync(); }
     return this.pageIdx;
   }
 

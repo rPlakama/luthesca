@@ -30,8 +30,22 @@
   font-weight: var(--reading-weight, 400);
   letter-spacing: var(--reading-letter-spacing, 0.01em);
   overflow-wrap: break-word;
-  text-wrap: pretty;
   tab-size: 2;
+}
+
+.novel-canvas {
+  display: none;
+  inline-size: 100%;
+  block-size: 100%;
+  user-select: none;
+}
+
+.novel-reader--canvas .novel-stage--paged .novel-canvas {
+  display: block;
+}
+
+.novel-reader--canvas .novel-stage--paged .novel-prose {
+  display: none;
 }
 
 .novel-page-clip {
@@ -91,8 +105,6 @@
   column-fill: auto;
   widows: 2;
   orphans: 2;
-  transform: translate3d(calc(-1 * var(--novel-page-x, 0px)), 0, 0);
-  will-change: transform;
   transition: transform var(--md-sys-motion-standard, 160ms) var(--md-sys-motion-easing-standard, cubic-bezier(0.2, 0, 0, 1));
 }
 

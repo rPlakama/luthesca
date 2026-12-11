@@ -353,6 +353,7 @@ export function createReaderHandle(reader) {
       get state() {
         return {
           backend: reader.backend, mode: reader.mode, measured: reader.measured,
+          canvasRendered: Boolean(reader.canvasActive),
           chapterIdx: reader.chapterIdx, chapterCount: reader.chapterCount(),
           blockCount: reader.chapter?.blocks.length ?? 0,
           pageIdx: reader.pageIdx, pageCount: reader.pageCount,

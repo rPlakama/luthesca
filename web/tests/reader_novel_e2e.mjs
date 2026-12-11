@@ -496,8 +496,8 @@ async function phasePaginated() {
   const state = await stateOf();
   check("column paginated mode computes a real page count", state.pageCount > 1, `${state.pageCount} pages`);
   check("paginated stage is a fixed page window", await page.evaluate("document.querySelector('.novel-stage').classList.contains('novel-stage--paged')"));
-  const transform = await page.evaluate("document.getElementById('novel-prose').style.transform");
-  check("paginated prose is translated by the engine page offset", /translate3d\(-?\d*\.?\d+px,\s*0(px)?/.test(transform) || transform.includes("translate3d"), transform);
+  const canvasInfo = await page.evaluate(`(() => { const c = document.getElementById('novel-canvas'); return { w: c?.width ?? 0, h: c?.height ?? 0, rendered: Boolean(window.__novelHarness.state()?.canvasRendered) }; })()`);
+  check("paginated pages are rendered in client WebAssembly canvas", canvasInfo.rendered && canvasInfo.w > 0 && canvasInfo.h > 0, JSON.stringify(canvasInfo));
   await page.evaluate("window.__handle.goToPage(0)");
   await sleep(200);
   await pressKey("ArrowRight");

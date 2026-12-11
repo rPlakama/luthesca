@@ -23,7 +23,13 @@
 use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::*;
 
+use web_sys::CanvasRenderingContext2d;
+
 use super::anchor::{Anchor, AnchorClamp, anchor_at, anchor_at_fraction, resolve_anchor};
+use super::canvas_pages::{CanvasBookPages, CanvasLayoutConfig, RunStyle};
+use super::canvas_render::{
+    CanvasHighlight, CanvasPalette, build_font_strings, layout_on_canvas, paint_page,
+};
 use super::paginate::{
     BlockGeometry, ColumnLayout, FontMetrics, paginate, position_at, scroll_target,
 };
@@ -175,10 +181,13 @@ impl NovelChapter {
 #[wasm_bindgen(js_name = "NovelEngine")]
 pub struct NovelEngine {
     chapter: Option<ChapterBlocks>,
+    html: String,
     metrics: FontMetrics,
     geometry: Vec<BlockGeometry>,
     layout: ColumnLayout,
     measured: bool,
+    canvas_pages: Option<CanvasBookPages>,
+    canvas_fonts: [String; RunStyle::COUNT],
 }
 
 impl Default for NovelEngine {
@@ -196,10 +205,13 @@ impl NovelEngine {
         let metrics = FontMetrics::default();
         Self {
             chapter: None,
+            html: String::new(),
             geometry: Vec::new(),
             layout: paginate(&[], metrics.viewport_height),
             metrics,
             measured: false,
+            canvas_pages: None,
+            canvas_fonts: build_font_strings(18.0, "Georgia, serif", "ui-monospace, monospace"),
         }
     }
 
@@ -230,8 +242,127 @@ impl NovelEngine {
     #[wasm_bindgen(js_name = "loadChapter")]
     pub fn load_chapter(&mut self, chapter_idx: u32, html: &str) {
         self.chapter = Some(tokenize(chapter_idx, html));
+        self.html = html.to_owned();
         self.measured = false;
+        self.canvas_pages = None;
         self.recompute_estimated();
+    }
+
+    /// Lays out and paginates the loaded chapter directly in WebAssembly for
+    /// Canvas2D rendering. Returns the page count (`>= 1`).
+    #[wasm_bindgen(js_name = "layoutCanvasPages")]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "wasm-bindgen JS ABI passes scalar layout metrics directly without JS object reflection"
+    )]
+    pub fn layout_canvas_pages(
+        &mut self,
+        ctx: &CanvasRenderingContext2d,
+        width: f64,
+        height: f64,
+        font_size: f64,
+        line_height: f64,
+        col_gap: f64,
+        columns: u8,
+        font_family: &str,
+        mono_family: &str,
+    ) -> u32 {
+        let Some(chapter) = &self.chapter else {
+            self.canvas_pages = None;
+            return 1;
+        };
+        let cfg = CanvasLayoutConfig {
+            width,
+            height,
+            font_size,
+            line_height,
+            col_gap,
+            columns,
+        }
+        .sanitized();
+        self.canvas_fonts = build_font_strings(cfg.font_size, font_family, mono_family);
+        let laid = layout_on_canvas(ctx, chapter, &self.html, cfg, &self.canvas_fonts);
+        let count = laid.page_count();
+        self.canvas_pages = Some(laid);
+        self.measured = true;
+        count
+    }
+
+    /// Paints page `page_idx` directly from WebAssembly onto `ctx` (< 1 ms).
+    #[wasm_bindgen(js_name = "renderCanvasPage")]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "wasm-bindgen JS ABI passes palette and highlight scalars directly for zero-allocation page paints"
+    )]
+    pub fn render_canvas_page(
+        &self,
+        ctx: &CanvasRenderingContext2d,
+        page_idx: u32,
+        dpr: f64,
+        bg: &str,
+        fg: &str,
+        muted: &str,
+        accent: &str,
+        border: &str,
+        hl_block: i32,
+        hl_start: u32,
+        hl_end: u32,
+    ) -> bool {
+        let Some(pages) = &self.canvas_pages else {
+            return false;
+        };
+        let palette = CanvasPalette {
+            bg,
+            fg,
+            muted,
+            accent,
+            border,
+        };
+        let highlight = u32::try_from(hl_block).ok().and_then(|block_idx| {
+            (hl_end > hl_start).then_some(CanvasHighlight {
+                block_idx,
+                byte_start: hl_start,
+                byte_end: hl_end,
+            })
+        });
+        paint_page(
+            ctx,
+            pages,
+            &self.canvas_fonts,
+            page_idx,
+            dpr,
+            &palette,
+            highlight,
+        )
+    }
+
+    /// Number of WASM-laid-out canvas pages (always `>= 1`).
+    #[wasm_bindgen(getter, js_name = "canvasPageCount")]
+    #[must_use]
+    pub fn canvas_page_count(&self) -> u32 {
+        self.canvas_pages
+            .as_ref()
+            .map_or(1, CanvasBookPages::page_count)
+    }
+
+    /// O(1) exact `(blockIdx, charOffset, pct)` anchor of canvas page `page_idx`.
+    #[wasm_bindgen(js_name = "canvasPageAnchor")]
+    #[must_use]
+    pub fn canvas_page_anchor(&self, page_idx: u32) -> JsValue {
+        let (Some(chapter), Some(pages)) = (&self.chapter, &self.canvas_pages) else {
+            return JsValue::NULL;
+        };
+        let (block_idx, char_offset) = pages.page_anchor(page_idx);
+        anchor_at(chapter, block_idx, char_offset).map_or(JsValue::NULL, anchor_object)
+    }
+
+    /// O(log P) canvas page index containing `(blockIdx, charOffset)`.
+    #[wasm_bindgen(js_name = "canvasPageForAnchor")]
+    #[must_use]
+    pub fn canvas_page_for_anchor(&self, block_idx: u32, char_offset: u32) -> u32 {
+        self.canvas_pages
+            .as_ref()
+            .map_or(0, |pages| pages.page_for_anchor(block_idx, char_offset))
     }
 
     /// Installs browser-measured block boxes (`[top0, height0, top1, …]`).
