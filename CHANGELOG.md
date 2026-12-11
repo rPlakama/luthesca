@@ -5,6 +5,42 @@ semantic versioning once it leaves 0.x.
 
 ## Unreleased
 
+## 0.0.3
+
+### Optional AO3 integration (`luthesca-ao3`)
+
+- Merged AO3Instance technologies into a dedicated `luthesca-ao3` workspace
+  crate with a lazy-opened `ao3.db` (zero runtime or file overhead when
+  disabled), multi-account AES-256-GCM encrypted cookie jars, request-spacing
+  governor, HTML parsers, SSRF-guarded author-image cache, opt-in reader writes
+  (kudos, comments post/reply/edit/delete, bookmarks create/edit/delete,
+  subscribe, mark for later/read) with rate budgets and append-only audit log,
+  and an enhanced in-reader translation engine (sliding-window context,
+  metadata glossary injection, strict inline HTML tag preservation, preset
+  tuning for hosted LLMs and local MT models, 429 backoff, refusal detection,
+  and SSE progress streaming).
+- Added the **Admin → External** tab with the master **Enable AO3** toggle
+  (live activation via SSE without restart), Reader Writes toggle, upstream &
+  safety controls, translation policy & optional Admin default engine, and live
+  AO3 diagnostics.
+- Added the dynamic **AO3** sidebar entry (Archiver icon), AO3 Hub (Cached
+  Library, live Search & Sort/Filter, Fandoms & Tags, My Lists, Session login,
+  Audit Log), AO3 Work Detail, and Luthesca novel reader AO3 overlay (author
+  notes, comments drawer, gated writes, and translation).
+- Added a dedicated horizontal **Continue reading (AO3)** shelf on Home,
+  **Series / Individual Works / AO3** scope filter chips in Global Search
+  (local cached AO3 FTS5 only), and AO3 badges/routing in History and
+  Collections.
+
+### Novel reader, Home shelves & Reading history
+
+- Client WebAssembly Canvas2D paginated novel reader with scan-time zstd
+  chapter cache (`media.db`), line-snapped pagination, leaf-block progress
+  anchoring, sticky completion, and reader navigation fixes.
+- Replaced Home vertical grids with single-row horizontal scrolling shelves
+  (**Continue reading** and **Recently added**).
+- Added full reading history API, recording, and UI (`/history`).
+
 ### Scanner: re-home works when their library/media type changes
 
 - Incremental scans now re-inspect already-catalogued files whose owning
