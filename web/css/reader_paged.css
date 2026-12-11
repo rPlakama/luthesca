@@ -1,62 +1,27 @@
 /* ==========================================================================
-   Luthesca — paginated reading surface (reflowable reader, §A.1.7).
+   Luthesca — CSS Multi-Column paginated reading surface (reflowable reader).
    --------------------------------------------------------------------------
-   Extracted from `reader.css` to keep every source file under the project's
-   800-line modularity ceiling. These rules belong to the line-boundary pager:
-   the fixed page window (sized from live shell-chrome measurement), the
-   one-page clip wrapper and the paged-mode document ownership hooks.
+   Load order matters: this file comes *after* `reader.css` so paginated-mode
+   rules cleanly override continuous-scroll defaults.
 
-   Load order matters: this file must come *after* `reader.css` because it
-   carries the responsive stage-height override for the compact breakpoint.
+   Architecture:
+     - `.novel-reader` is a locked `100dvh` fixed full-viewport flex shell.
+     - `.novel-stage--paged` fills the remaining height (`flex: 1; min-height: 0`)
+       with no document or vertical scrolling.
+     - `.novel-page-clip` is the centered page viewport (1 column bounded by
+       `--reading-measure`, or 2-column spread on wide viewports when enabled).
+     - `.novel-prose` inside `.novel-stage--paged` uses native CSS Multi-Column
+       (`column-width` + `column-gap` + `column-fill: auto`) so the browser's
+       own layout engine handles line breaks, widows/orphans and media cleanly.
+     - Turning a page translates `.novel-prose` horizontally by
+       `--novel-page-x` (`pageIdx * stride`).
    ========================================================================== */
-.novel-stage--paged {
-  /* `--novel-page-height` is measured live from the shell chrome (appbar,
-     floating HUD, fixed bottom navigation, safe areas) by
-     reader_novel_measure.js; the fallbacks are only used before the first
-     measurement (e.g. server-rendered preview or harness mount). */
-  block-size: var(--novel-page-height, min(calc(100dvh - 264px), 720px));
-  max-block-size: var(--novel-page-height, min(calc(100dvh - 264px), 720px));
-  min-block-size: 240px;
-  overflow: hidden;
-  contain: content;
-  overscroll-behavior: contain;
-  /* The pointer pager owns touch gestures: no browser panning inside a page
-     window, so a vertical drag cannot peel the window off the appbar. */
-  touch-action: none;
-}
-
-/* Page clip: keeps one measured page (`page.end - page.start`) visible so the
-   next page's lines can never bleed into the blank strip below the last line.
-   Continuous mode leaves the clip at natural height (no clipping). */
-.novel-page-clip {
-  position: relative;
-  inline-size: 100%;
-  min-inline-size: 0;
-  overflow: visible;
-}
-
-.novel-stage--paged .novel-page-clip {
-  overflow: hidden;
-}
-
-/* The paged reader owns the document scroll while a page window is shown; the
-   shell keeps a tall spacer so the page can always be parked under the appbar. */
-.novel-reader--paged {
-  padding-block-end: max(120dvh, 1024px);
-}
-
-/* Paged reading mode: the reader keeps the document parked itself (sticky
-   appbar/HUD must keep working), so only scroll chaining is suppressed here. */
-html.novel-paged,
-html.novel-paged body {
-  overscroll-behavior: none;
-}
 
 .novel-prose {
   position: relative;
   margin-inline: auto;
   max-inline-size: var(--reading-measure, 68ch);
-  padding: clamp(20px, 4vw, 56px) clamp(18px, 5vw, 56px) 72px;
+  padding: clamp(20px, 3vw, 44px) clamp(16px, 4vw, 48px) 96px;
   background: var(--reading-bg, #faf8f5);
   color: var(--reading-fg, #2a241d);
   font-family: var(--reading-font-family, "Literata", Georgia, serif);
@@ -69,16 +34,173 @@ html.novel-paged body {
   tab-size: 2;
 }
 
+.novel-page-clip {
+  position: relative;
+  inline-size: 100%;
+  min-inline-size: 0;
+  overflow: visible;
+}
+
+/* Continuous mode: keep chapter navigation below the prose inside the stage. */
+.novel-reader[data-mode="continuous"] .novel-chapter-nav {
+  padding-block: 0 calc(var(--novel-hud-height, 64px) + var(--novel-hud-bottom, 16px) + 28px);
+}
+
+/* Paginated mode: locked viewport, zero scroll-fighting, CSS Multi-Column. */
+.novel-stage--paged {
+  display: flex;
+  justify-content: center;
+  align-items: stretch;
+  overflow: hidden;
+  overscroll-behavior: none;
+  touch-action: none;
+  padding:
+    clamp(12px, 2vh, 28px)
+    clamp(16px, 4vw, 48px)
+    calc(var(--novel-hud-height, 64px) + var(--novel-hud-bottom, 16px) + 16px);
+}
+
+.novel-reader--focus .novel-stage--paged {
+  padding-block: max(16px, env(safe-area-inset-top, 0px)) max(16px, env(safe-area-inset-bottom, 0px));
+}
+
+.novel-stage--paged .novel-page-clip {
+  inline-size: 100%;
+  max-inline-size: var(--reading-measure, 68ch);
+  block-size: 100%;
+  min-block-size: 0;
+  overflow: hidden;
+}
+
+/* Optional 2-column spread on wide screens (when user enables spread). */
+@media (min-width: 960px) {
+  .novel-reader[data-spread="2"] .novel-stage--paged .novel-page-clip {
+    max-inline-size: min(calc(var(--reading-measure, 68ch) * 2 + var(--novel-col-gap, 48px)), 100%);
+  }
+}
+
 .novel-stage--paged .novel-prose {
-  transform: translate3d(0, 0, 0);
+  box-sizing: border-box;
+  inline-size: 100%;
+  max-inline-size: none;
+  block-size: 100%;
+  margin: 0;
+  padding: 0;
+  column-width: var(--novel-col-width, 600px);
+  column-gap: var(--novel-col-gap, 48px);
+  column-fill: auto;
+  widows: 2;
+  orphans: 2;
+  transform: translate3d(calc(-1 * var(--novel-page-x, 0px)), 0, 0);
   will-change: transform;
   transition: transform var(--md-sys-motion-standard, 160ms) var(--md-sys-motion-easing-standard, cubic-bezier(0.2, 0, 0, 1));
 }
 
+.novel-stage--paged .novel-prose.novel-prose--instant {
+  transition: none;
+}
+
+/* Keep headings attached to following text and media contained inside a column. */
+.novel-stage--paged .novel-prose :is(h1, h2, h3, h4, h5, h6) {
+  break-after: avoid;
+}
+
+.novel-stage--paged .novel-prose :is(img, svg, figure) {
+  max-block-size: calc(100% - 1.5rem);
+  max-inline-size: 100%;
+  object-fit: contain;
+  break-inside: avoid;
+}
+
+.novel-stage--paged .novel-prose :is(pre, table) {
+  max-inline-size: 100%;
+  overflow-x: auto;
+}
 
 @media (max-width: 599.98px) {
   .novel-stage--paged {
-    block-size: var(--novel-page-height, min(calc(100dvh - 240px), 720px));
-    max-block-size: var(--novel-page-height, min(calc(100dvh - 240px), 720px));
+    padding-inline: 14px;
   }
+}
+
+/* ==========================================================================
+   Slim immersive top bar (Back + title/chapter metadata)
+   ========================================================================== */
+.novel-reader__chrome {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-block-size: 56px;
+  padding: max(4px, env(safe-area-inset-top, 0px)) clamp(8px, 2vw, 20px) 4px;
+  background: var(--md-sys-color-surface-container, #211f26);
+  color: var(--md-sys-color-on-surface, #e6e0e9);
+  border-block-end: 1px solid var(--md-sys-color-outline-variant, #49454f);
+  inline-size: 100%;
+  min-inline-size: 0;
+}
+
+.novel-topbar__back {
+  flex: 0 0 auto;
+  display: inline-grid;
+  place-items: center;
+  inline-size: 48px;
+  block-size: 48px;
+  min-inline-size: 48px;
+  min-block-size: 48px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--md-sys-shape-full, 9999px);
+  background: transparent;
+  color: var(--md-sys-color-on-surface, #e6e0e9);
+  cursor: pointer;
+  transition: background-color var(--md-sys-motion-quick, 120ms) var(--md-sys-motion-easing-standard, cubic-bezier(0.2, 0, 0, 1));
+}
+
+.novel-topbar__back:hover {
+  background: color-mix(in srgb, var(--md-sys-color-on-surface, #e6e0e9) 10%, transparent);
+}
+
+.novel-topbar__back svg {
+  inline-size: 24px;
+  block-size: 24px;
+}
+
+.novel-topbar__meta {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.novel-reader__kicker {
+  margin: 0;
+  font: var(--md-sys-typescale-label-small, 500 11px/16px system-ui, sans-serif);
+  letter-spacing: var(--md-sys-typescale-label-small-tracking, 0.03125rem);
+  text-transform: uppercase;
+  color: var(--md-sys-color-on-surface-variant, #cac4d0);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.novel-reader__title {
+  margin: 0;
+  font: var(--md-sys-typescale-title-medium, 500 16px/22px system-ui, sans-serif);
+  letter-spacing: var(--md-sys-typescale-title-medium-tracking, 0.009375rem);
+  color: var(--md-sys-color-on-surface, #e6e0e9);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.novel-reader__chapter {
+  margin: 0;
+  font: var(--md-sys-typescale-label-medium, 500 12px/16px system-ui, sans-serif);
+  letter-spacing: var(--md-sys-typescale-label-medium-tracking, 0.03125rem);
+  color: var(--md-sys-color-primary, #d0bcff);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }

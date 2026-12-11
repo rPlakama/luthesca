@@ -111,7 +111,10 @@ function renderReaderProse(reader) {
   for (const block of reader.chapter.blocks) {
     const start = units.get(block.html_start) ?? 0;
     const end = Math.max(start, units.get(block.html_end) ?? html.length);
-    if (start > cursor) node.append(gapNode(reader, html.slice(cursor, start)));
+    if (start > cursor) {
+      const gap = gapNode(html.slice(cursor, start));
+      if (gap) node.append(gap);
+    }
     const wrapper = element("div", { class: "novel-block", dataset: { blockIdx: block.block_idx, blockTag: block.tag }, html: html.slice(start, end) });
     node.append(wrapper);
     reader.wrappers.push(wrapper);
@@ -119,13 +122,25 @@ function renderReaderProse(reader) {
     block.node = wrapper;
     cursor = Math.max(cursor, end);
   }
-  if (cursor < html.length) node.append(gapNode(reader, html.slice(cursor)));
-  if (reader.wrappers.length === 0) node.append(gapNode(reader, html));
+  if (cursor < html.length) {
+    const gap = gapNode(html.slice(cursor));
+    if (gap) node.append(gap);
+  }
+  if (reader.wrappers.length === 0) {
+    const fallback = gapNode(html);
+    if (fallback) node.append(fallback);
+  }
   if (reader.backend !== "wasm") syncFallbackText(reader);
 }
 
-function gapNode(reader, html) {
-  return element("div", { class: "novel-block novel-block--gap", html });
+/** Only emits a gap node when the slice has visible text or replaced elements. */
+function gapNode(html) {
+  if (!html || !html.trim()) return null;
+  const wrapper = element("div", { class: "novel-block novel-block--gap", html });
+  const hasText = Boolean(wrapper.textContent && wrapper.textContent.trim());
+  const hasMedia = typeof wrapper.querySelector === "function"
+    && wrapper.querySelector("img, svg, hr, video, iframe, table, pre, figure") !== null;
+  return (hasText || hasMedia) ? wrapper : null;
 }
 
 function syncFallbackText(reader) {

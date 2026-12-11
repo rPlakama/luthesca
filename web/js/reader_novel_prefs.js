@@ -35,6 +35,7 @@ export function setReaderTypography(reader, patch = {}, { persist = true } = {})
   for (const key of ["font_size", "line_height", "measure"]) {
     if (patch[key] !== undefined) reader.typography[key] = clamp(Number(patch[key]), ...TYPOGRAPHY_LIMITS[key]);
   }
+  if (patch.spread !== undefined) reader.typography.spread = Number(patch.spread) === 2 ? 2 : 1;
   applyReaderTypography(reader);
   if (reader.ready && !reader.disposed) {
     clearTimeout(reader.timers.resize);
@@ -64,6 +65,7 @@ async function patchReaderPrefs(reader) {
     font_size: reader.typography.font_size,
     line_height: reader.typography.line_height,
     measure: reader.typography.measure,
+    spread: reader.typography.spread === 2 ? 2 : 1,
     mode: reader.mode,
   };
   const body = { reading_preset: reader.typography.preset, reader: readerPrefs };

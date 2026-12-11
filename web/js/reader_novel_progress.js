@@ -12,6 +12,60 @@
 
 import { CSRF_HEADER, TIMINGS } from "./reader_novel_config.js";
 
+const LOCAL_PROGRESS_PREFIX = "luthesca:novel-progress:v1:";
+
+function localProgressKey(accountId, workId) {
+  if (!workId) return null;
+  const acct = accountId ? String(accountId) : "anon";
+  return `${LOCAL_PROGRESS_PREFIX}${acct}:${String(workId)}`;
+}
+
+/** Write-ahead local snapshot so hard refreshes or failed beacons never lose position. */
+export function writeLocalProgress(accountId, workId, payload) {
+  const key = localProgressKey(accountId, workId);
+  if (!key || !payload || typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(key, JSON.stringify({
+      chapter_idx: Number(payload.chapter_idx) || 1,
+      page_idx: Number(payload.page_idx) || 0,
+      block_idx: Number(payload.block_idx) || 0,
+      char_offset: Number(payload.char_offset) || 0,
+      pct: Number(payload.pct) || 0,
+      completed: Boolean(payload.completed),
+      updated_at: Number(payload.updated_at) || Date.now(),
+    }));
+  } catch { /* storage full or restricted */ }
+}
+
+/** Reads the local progress snapshot for `(accountId, workId)`, or `null`. */
+export function readLocalProgress(accountId, workId) {
+  const key = localProgressKey(accountId, workId);
+  if (!key || typeof localStorage === "undefined") return null;
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return null;
+    const chapterIdx = Number(parsed.chapter_idx);
+    if (!Number.isFinite(chapterIdx) || chapterIdx < 1) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Picks the freshest progress between server and local snapshot using
+ * `updated_at` timestamps (server wins ties or missing timestamps).
+ */
+export function reconcileProgress(serverProgress, localProgress) {
+  if (!localProgress) return serverProgress ?? null;
+  if (!serverProgress) return localProgress;
+  const serverTs = Number(serverProgress.updated_at ?? serverProgress.updatedAt ?? 0) || 0;
+  const localTs = Number(localProgress.updated_at ?? localProgress.updatedAt ?? 0) || 0;
+  return localTs > serverTs ? localProgress : serverProgress;
+}
+
 /** Stable content key used to skip duplicate writes. */
 export function progressKey(payload) {
   if (!payload) return "";
@@ -30,7 +84,12 @@ const SAVE_MIN_INTERVAL_MS = 3000;
  * flush immediately through `flushReaderBeacon`/`saveReaderProgress`.
  */
 export function queueReaderProgress(reader) {
-  if (!reader.ready || reader.restoring || reader.disposed) return;
+  if (!reader.ready || reader.phase !== "ready" || reader.restoring || reader.disposed) return;
+  const immediate = reader.currentPayload();
+  if (immediate) {
+    reader.lastPayload = immediate;
+    writeLocalProgress(reader.accountId, reader.opts.workId, immediate);
+  }
   clearTimeout(reader.timers.progress);
   const elapsed = Date.now() - (reader.lastSaveAt ?? 0);
   const delay = Math.max(TIMINGS.progress, SAVE_MIN_INTERVAL_MS - elapsed);
@@ -42,10 +101,12 @@ export function queueReaderProgress(reader) {
 
 /** Persists the current anchor once (deduped), falling back to the offline queue. */
 export async function saveReaderProgress(reader) {
+  if (!reader.ready || reader.phase !== "ready" || reader.restoring || reader.disposed) return;
   const payload = reader.currentPayload();
   if (!payload) return;
   const key = progressKey(payload);
   reader.lastPayload = payload;
+  writeLocalProgress(reader.accountId, reader.opts.workId, payload);
   if (key === reader.lastSavedKey) return;
   reader.lastSavedKey = key;
   reader.lastSaveAt = Date.now();
@@ -68,9 +129,11 @@ export async function saveReaderProgress(reader) {
 
 /** Flushes the latest anchor through `sendBeacon` (pagehide/route destroy). */
 export function flushReaderBeacon(reader) {
-  const payload = reader.currentPayload() ?? reader.lastPayload;
+  if (!reader.dirty && !reader.lastPayload) return;
+  const payload = (reader.phase === "ready" ? reader.currentPayload() : null) ?? reader.lastPayload;
   if (!payload) return;
   reader.lastPayload = payload;
+  writeLocalProgress(reader.accountId, reader.opts.workId, payload);
   reader.onProgress?.(payload);
   sendReaderBeacon(reader, payload);
 }

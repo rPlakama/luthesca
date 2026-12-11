@@ -37,13 +37,19 @@ fn sanitizer_denies_relative_and_data_urls_but_keeps_http_links() {
 }
 
 #[test]
-fn block_refs_are_deterministic_byte_offsets_of_top_level_blocks() {
+fn block_refs_are_deterministic_byte_offsets_of_leaf_blocks() {
     let html = "<p>one</p><div><p>two</p></div><h2>three</h2>";
     let refs = block_refs(html);
     assert_eq!(refs.len(), 3);
     assert_eq!(refs[0], BlockRef::new(0, 0));
-    assert_eq!(refs[1], BlockRef::new(1, 10)); // after "<p>one</p>"
+    assert_eq!(refs[1], BlockRef::new(1, 15)); // unwrapped <p>two</p> after "<p>one</p><div>"
     assert_eq!(refs[2], BlockRef::new(2, 31));
+    // Wrapper containers unwrap down to individual paragraphs; leaf divs stay blocks.
+    let wrapped = block_refs("<section><div><p>a</p><p>b</p></div><div>c</div></section>");
+    assert_eq!(wrapped.len(), 3);
+    assert_eq!(wrapped[0], BlockRef::new(0, 14)); // <p>a</p>
+    assert_eq!(wrapped[1], BlockRef::new(1, 22)); // <p>b</p>
+    assert_eq!(wrapped[2], BlockRef::new(2, 36)); // <div>c</div>
     // Byte offsets: "é" is two bytes, so paragraph two starts at byte 9.
     let unicode = block_refs("<p>é</p><p>x</p>");
     assert_eq!(unicode[1], BlockRef::new(1, 9));

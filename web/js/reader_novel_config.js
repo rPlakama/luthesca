@@ -22,7 +22,7 @@ export const READING_FAMILIES = Object.freeze([
   { value: "dyslexic", label: "Dyslexic" },
 ]);
 export const DEFAULT_TYPOGRAPHY = Object.freeze({
-  preset: "warm-paper", font_family: "serif", font_size: 18, line_height: 1.6, measure: 68,
+  preset: "warm-paper", font_family: "serif", font_size: 18, line_height: 1.6, measure: 68, spread: 1,
 });
 export const TYPOGRAPHY_LIMITS = Object.freeze({
   font_size: Object.freeze([14, 28]),
@@ -87,12 +87,14 @@ export function typographyFromPrefs(prefs) {
     ? (reading.reading_preset ?? reader.preset) : DEFAULT_TYPOGRAPHY.preset;
   const family = READING_FAMILIES.some((entry) => entry.value === (reader.font_family ?? reading.reader_font_family))
     ? (reader.font_family ?? reading.reader_font_family) : DEFAULT_TYPOGRAPHY.font_family;
+  const rawSpread = Number(reader.spread ?? reading.reader_spread ?? DEFAULT_TYPOGRAPHY.spread);
   return {
     preset,
     font_family: family,
     font_size: clamp(Number(reader.font_size ?? reading.reader_font_size ?? DEFAULT_TYPOGRAPHY.font_size), ...TYPOGRAPHY_LIMITS.font_size),
     line_height: clamp(Number(reader.line_height ?? reading.reader_line_height ?? DEFAULT_TYPOGRAPHY.line_height), ...TYPOGRAPHY_LIMITS.line_height),
     measure: clamp(Number(reader.measure ?? reading.reader_measure ?? DEFAULT_TYPOGRAPHY.measure), ...TYPOGRAPHY_LIMITS.measure),
+    spread: rawSpread === 2 ? 2 : 1,
   };
 }
 
@@ -312,6 +314,7 @@ export function normalizeOptions(options) {
     onStatus: typeof options.onStatus === "function" ? options.onStatus : null,
     onChapter: typeof options.onChapter === "function" ? options.onChapter : null,
     onPrefs: typeof options.onPrefs === "function" ? options.onPrefs : null,
+    onBack: typeof options.onBack === "function" ? options.onBack : null,
     isOnline: typeof options.isOnline === "function" ? options.isOnline : () => (typeof navigator === "undefined" ? true : navigator.onLine !== false),
   };
 }

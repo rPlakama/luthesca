@@ -348,8 +348,31 @@ pub(crate) fn count_words(text: &str) -> u32 {
     u32::try_from(text.split_whitespace().count()).unwrap_or(u32::MAX)
 }
 
-/// Block-level tags that start a new anchor in sanitized chapter HTML.
-const BLOCK_TAGS: &[&str] = &[
+/// Semantic leaf block tags that always form a single anchorable block (their
+/// nested children are not split into separate blocks).
+const LEAF_BLOCK_TAGS: &[&str] = &[
+    "address",
+    "blockquote",
+    "dl",
+    "figcaption",
+    "figure",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "ol",
+    "p",
+    "pre",
+    "summary",
+    "table",
+    "ul",
+];
+
+/// Full block-level tag set (used by `html.rs` to detect whether a fragment
+/// already contains block markup).
+pub(super) const BLOCK_TAGS: &[&str] = &[
     "address",
     "article",
     "aside",
@@ -387,31 +410,55 @@ const BLOCK_TAGS: &[&str] = &[
     "ul",
 ];
 
+/// Structural container tags that unwrap when they hold child blocks (e.g. an
+/// EPUB chapter wrapped in `<div class="chapter">` or `<section>`), and only
+/// emit as a leaf block when they contain no nested block elements.
+const CONTAINER_TAGS: &[&str] = &[
+    "article", "aside", "details", "div", "fieldset", "footer", "form", "header", "hgroup", "main",
+    "nav", "section",
+];
+
 /// Void HTML elements that never increase the block nesting depth.
 const VOID_TAGS: &[&str] = &[
     "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source",
     "track", "wbr",
 ];
 
-fn is_block_tag(name: &str) -> bool {
-    BLOCK_TAGS.contains(&name)
+fn is_leaf_block_tag(name: &str) -> bool {
+    LEAF_BLOCK_TAGS.contains(&name)
+}
+
+fn is_container_tag(name: &str) -> bool {
+    CONTAINER_TAGS.contains(&name)
+}
+
+fn is_any_block_tag(name: &str) -> bool {
+    is_leaf_block_tag(name) || is_container_tag(name)
 }
 
 fn is_void_tag(name: &str) -> bool {
     VOID_TAGS.contains(&name)
 }
 
-/// Computes deterministic block anchors over sanitized chapter HTML.
+struct OpenContainer {
+    start: usize,
+    has_child_block: bool,
+}
+
+/// Computes deterministic leaf-block anchors over sanitized chapter HTML.
 ///
-/// `block_idx` numbers the block-level elements that are not nested inside a
-/// block-level ancestor (the paragraph/heading list a reader tokenizes);
-/// `char_offset` is the UTF-8 **byte** offset of the block's opening tag inside
-/// `html` (0 for the first block), matching `BlockRef`'s contract. Text-only
-/// fragments yield a single block at offset 0.
+/// Structural wrapper containers (`<div>`, `<section>`, `<article>`, `<main>`,
+/// …) unwrap down to their semantic child blocks (`<p>`, `<h1>`–`<h6>`,
+/// `<blockquote>`, `<ul>`, `<pre>`, `<table>`, `<figure>`, …) so an EPUB that
+/// wraps an entire chapter in one `<div>` still produces per-paragraph anchors.
+/// A container with no nested blocks (e.g. `<div>Paragraph</div>`) is emitted
+/// as a single leaf block. `char_offset` is the UTF-8 **byte** offset of each
+/// block's opening tag inside `html`. Text-only fragments yield one block at 0.
 pub(crate) fn block_refs(html: &str) -> Vec<BlockRef> {
     let bytes = html.as_bytes();
-    let mut refs = Vec::new();
-    let mut depth: u32 = 0;
+    let mut starts: Vec<usize> = Vec::new();
+    let mut leaf_depth: u32 = 0;
+    let mut containers: Vec<OpenContainer> = Vec::new();
     let mut i = 0usize;
     while i < bytes.len() {
         if bytes[i] == b'<' {
@@ -437,28 +484,60 @@ pub(crate) fn block_refs(html: &str) -> Vec<BlockRef> {
                 .trim_end_matches('>')
                 .trim_end()
                 .ends_with('/');
-            if closing {
-                if depth > 0 && is_block_tag(&name) {
-                    depth -= 1;
+            if leaf_depth > 0 {
+                if closing {
+                    if is_any_block_tag(&name) {
+                        leaf_depth -= 1;
+                    }
+                } else if !self_closing && !is_void_tag(&name) && is_any_block_tag(&name) {
+                    leaf_depth += 1;
                 }
-            } else if is_block_tag(&name) {
-                if depth == 0 {
-                    let Ok(block_idx) = u32::try_from(refs.len()) else {
-                        break;
-                    };
-                    let Ok(char_offset) = u32::try_from(i) else {
-                        break;
-                    };
-                    refs.push(BlockRef::new(block_idx, char_offset));
+            } else if closing {
+                if is_container_tag(&name)
+                    && let Some(container) = containers.pop()
+                    && !container.has_child_block
+                {
+                    for parent in &mut containers {
+                        parent.has_child_block = true;
+                    }
+                    starts.push(container.start);
                 }
+            } else if is_leaf_block_tag(&name) {
+                for parent in &mut containers {
+                    parent.has_child_block = true;
+                }
+                starts.push(i);
                 if !self_closing && !is_void_tag(&name) {
-                    depth += 1;
+                    leaf_depth = 1;
                 }
+            } else if is_container_tag(&name) && !self_closing && !is_void_tag(&name) {
+                containers.push(OpenContainer {
+                    start: i,
+                    has_child_block: false,
+                });
             }
             i = tag_end + 1;
         } else {
             i += utf8_char_len(bytes[i]);
         }
+    }
+    while let Some(container) = containers.pop() {
+        if !container.has_child_block {
+            for parent in &mut containers {
+                parent.has_child_block = true;
+            }
+            starts.push(container.start);
+        }
+    }
+    let mut refs = Vec::with_capacity(starts.len());
+    for start in starts {
+        let Ok(block_idx) = u32::try_from(refs.len()) else {
+            break;
+        };
+        let Ok(char_offset) = u32::try_from(start) else {
+            break;
+        };
+        refs.push(BlockRef::new(block_idx, char_offset));
     }
     if refs.is_empty() && !html.trim().is_empty() {
         refs.push(BlockRef::new(0, 0));

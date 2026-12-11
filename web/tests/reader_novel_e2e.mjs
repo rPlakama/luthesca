@@ -272,6 +272,7 @@ const HARNESS_HTML = `<!doctype html>
 <title>T5.3 novel reader harness</title>
 <link rel="stylesheet" href="/css/tokens.css" />
 <link rel="stylesheet" href="/css/reader.css" />
+<link rel="stylesheet" href="/css/reader_paged.css" />
 <style>html,body{margin:0;min-height:100%;background:#141218;color:#e6e0e9}#root{min-height:100dvh}</style>
 </head><body><div id="root"></div>
 <script type="module">
@@ -415,7 +416,7 @@ const blockRectTop = (blockIdx) => page.evaluate(`(() => {
   const node = document.querySelector('.novel-block[data-block-idx="${blockIdx}"]');
   return node ? node.getBoundingClientRect().top : null;
 })()`);
-const scrollY = () => page.evaluate("window.scrollY");
+const scrollY = () => page.evaluate("document.querySelector('.novel-stage')?.scrollTop ?? window.scrollY");
 const $click = (selector) => page.evaluate(`(() => { const node = document.querySelector(${JSON.stringify(selector)}); if (!node) return false; node.click(); return true; })()`);
 const $text = (selector) => page.evaluate(`(() => { const node = document.querySelector(${JSON.stringify(selector)}); return node ? node.textContent.trim() : null; })()`);
 function anchorFor(meta, blockIdx, charOffset = 0) {
@@ -476,14 +477,14 @@ async function phaseContinuous() {
   check("pagehide flushes progress via sendBeacon (POST + ?csrf_token= query)", beacon.method === "POST" && beacon.csrfQuery === "e2e-csrf", `${beacon.method} csrfQuery=${beacon.csrfQuery}`);
   check("beacon payload keeps the same block anchor", beacon.body.block_idx === savedAnchor.block_idx, `${beacon.body.block_idx}`);
   // Reopen: clear client-side fallback so the server's saved progress is the source.
-  await page.evaluate("localStorage.removeItem('novel-e2e-progress'); true");
+  await page.evaluate("localStorage.removeItem('novel-e2e-progress'); localStorage.removeItem('luthesca:novel-progress:v1:acct-e2e:novel-1'); true");
   await reloadHarness();
   await sleep(600);
   const reopened = await stateOf();
   check("reopen restores the saved block from server progress", reopened.anchor?.block_idx === savedAnchor.block_idx, `${reopened.anchor?.block_idx}`);
   const reopenedScroll = await scrollY();
   const reopenedTop = await blockRectTop(savedAnchor.block_idx);
-  const expectedTop = await page.evaluate("Math.round(Math.min(120, Math.max(12, window.innerHeight * 0.12)))");
+  const expectedTop = await page.evaluate("(() => { const s = document.querySelector('.novel-stage'); const r = s.getBoundingClientRect(); return Math.round(r.top + Math.min(72, Math.max(12, s.clientHeight * 0.08))); })()");
   check("reopen restores the exact scroll position (<=8px drift)", Math.abs(reopenedScroll - savedScrollY) <= 8, `${Math.round(reopenedScroll)}px vs ${Math.round(savedScrollY)}px`);
   check("reopened block is aligned to the reading line (<=8px drift)", reopenedTop !== null && Math.abs(reopenedTop - expectedTop) <= 8, `block top ${Math.round(reopenedTop ?? -1)}px vs ${expectedTop}px`);
   await page.screenshot("novel-t53-continuous-desktop");
@@ -496,7 +497,7 @@ async function phasePaginated() {
   check("column paginated mode computes a real page count", state.pageCount > 1, `${state.pageCount} pages`);
   check("paginated stage is a fixed page window", await page.evaluate("document.querySelector('.novel-stage').classList.contains('novel-stage--paged')"));
   const transform = await page.evaluate("document.getElementById('novel-prose').style.transform");
-  check("paginated prose is translated by the engine page offset", /translate3d\(0(px)?, -?\d*\.?\d+px/.test(transform) || transform.includes("translate3d"), transform);
+  check("paginated prose is translated by the engine page offset", /translate3d\(-?\d*\.?\d+px,\s*0(px)?/.test(transform) || transform.includes("translate3d"), transform);
   await page.evaluate("window.__handle.goToPage(0)");
   await sleep(200);
   await pressKey("ArrowRight");
@@ -558,7 +559,7 @@ async function phasePaginated() {
 }
 
 async function phaseSearch() {
-  await page.evaluate("window.scrollTo(0, 0); window.__handle.setMode('continuous')");
+  await page.evaluate("document.querySelector('.novel-stage')?.scrollTo(0, 0); window.__handle.setMode('continuous')");
   await sleep(250);
   await pressKey("/");
   const focused = await page.evaluate("document.activeElement === document.querySelector('.novel-search__input')");
@@ -595,7 +596,7 @@ async function phaseSearch() {
   await page.evaluate("window.__handle.goToPage(0)");
   const hitCount = await page.evaluate("window.__handle.search('lantern')");
   check("paginated in-chapter search finds the same hits", hitCount === EXPECTED_LANTERN_HITS, String(hitCount));
-  await page.evaluate("window.__handle.goToPage(0); window.__handle.nextMatch()");
+  await page.evaluate("window.__handle.goToPage(0); window.__handle.nextMatch(); window.__handle.nextMatch()");
   await sleep(300);
   check("paginated match navigation flips to the hit page", (await stateOf()).pageIdx > 0, String((await stateOf()).pageIdx));
   await page.evaluate("window.__handle.setMode('continuous')");
@@ -703,6 +704,7 @@ async function phaseOfflineCache() {
   const mountedWork = fixture.state.progressPuts.filter((entry) => entry.workId === WORK_ID);
   check("multi-work offline replay targets each queued row's work (+ CSRF)", otherWork.length === 1 && otherWork[0].body.chapter_idx === 3 && otherWork[0].body.pct === 0.42 && otherWork[0].csrfHeader === "e2e-csrf" && !mountedWork.some((entry) => entry.body.chapter_idx === 3 && entry.body.pct === 0.42), JSON.stringify(otherWork.map((entry) => ({ work: entry.workId, chapter: entry.body.chapter_idx, csrf: entry.csrfHeader }))));
   // Uncached chapter while offline keeps the dedicated T5.1 message, not a generic network error.
+  await page.evaluate(`window.__cache()?.clearAll().then(() => window.__cache()?.putWorkMetadata({ accountId: "acct-e2e", workId: "${WORK_ID}", metadata: { id: "${WORK_ID}", title: "The Lantern Sea", format: "epub", chapter_count: 4, chapters: [1,2,3,4].map((idx) => ({ idx, title: "Chapter " + idx })) } }))`);
   await page.evaluate("window.__netOnline = false; true");
   await page.evaluate("window.__novelHarness.init({ chapterIdx: 4 }).catch(() => true)");
   const offlineMiss = await page.evaluate(`(() => ({ status: document.querySelector('.novel-status')?.textContent ?? '', error: window.__novelHarness.error ?? '' }))()`);

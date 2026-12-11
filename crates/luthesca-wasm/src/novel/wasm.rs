@@ -24,7 +24,6 @@ use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::*;
 
 use super::anchor::{Anchor, AnchorClamp, anchor_at, anchor_at_fraction, resolve_anchor};
-use super::page_map::{AtomicGeometry, LineGeometry, PageMap, build_page_map};
 use super::paginate::{
     BlockGeometry, ColumnLayout, FontMetrics, paginate, position_at, scroll_target,
 };
@@ -180,14 +179,6 @@ pub struct NovelEngine {
     geometry: Vec<BlockGeometry>,
     layout: ColumnLayout,
     measured: bool,
-    /// Measured line boxes for paginated mode (empty until the reader installs
-    /// page geometry or when only the coarse block fallback is available).
-    lines: Vec<LineGeometry>,
-    /// Measured atomic boxes (`img`/`table`/`pre`/…) for paginated mode.
-    atomics: Vec<AtomicGeometry>,
-    /// Line-snapped page map; `None` falls back to the legacy fixed-slice
-    /// `ColumnLayout` pagination.
-    page_map: Option<PageMap>,
 }
 
 impl Default for NovelEngine {
@@ -209,9 +200,6 @@ impl NovelEngine {
             layout: paginate(&[], metrics.viewport_height),
             metrics,
             measured: false,
-            lines: Vec::new(),
-            atomics: Vec::new(),
-            page_map: None,
         }
     }
 
@@ -236,9 +224,6 @@ impl NovelEngine {
         }
         .sanitized();
         self.recompute_estimated();
-        // The page map is geometry-dependent (page height may have changed);
-        // the reader re-installs it after the next measure.
-        self.page_map = None;
     }
 
     /// Loads a sanitized chapter; resets measured geometry to the estimate.
@@ -246,9 +231,6 @@ impl NovelEngine {
     pub fn load_chapter(&mut self, chapter_idx: u32, html: &str) {
         self.chapter = Some(tokenize(chapter_idx, html));
         self.measured = false;
-        self.lines.clear();
-        self.atomics.clear();
-        self.page_map = None;
         self.recompute_estimated();
     }
 
@@ -274,68 +256,7 @@ impl NovelEngine {
             .collect();
         self.layout = paginate(&self.geometry, self.metrics.viewport_height);
         self.measured = true;
-        // Block geometry changed; the line map is stale until re-installed.
-        self.page_map = None;
-        self.lines.clear();
-        self.atomics.clear();
         true
-    }
-
-    /// Installs browser-measured line/atomic geometry and builds the
-    /// line-snapped page map for paginated mode.
-    ///
-    /// `lines_flat` / `atomics_flat` are stride-3 arrays `[top, bottom,
-    /// block_idx, …]` in content-space CSS pixels. Returns `false` when the
-    /// arrays are malformed (then the coarse block fallback stays active) or no
-    /// chapter is loaded.
-    #[wasm_bindgen(js_name = "setPageGeometry")]
-    pub fn set_page_geometry(
-        &mut self,
-        lines_flat: &[f64],
-        atomics_flat: &[f64],
-        content_height: f64,
-    ) -> bool {
-        if self.chapter.is_none() {
-            return false;
-        }
-        let Some(lines) = decode_boxes(lines_flat) else {
-            return false;
-        };
-        let Some(atomics) = decode_boxes(atomics_flat) else {
-            return false;
-        };
-        let lines = lines
-            .into_iter()
-            .map(|(top, bottom, block_idx)| LineGeometry {
-                top,
-                bottom,
-                block_idx,
-            })
-            .collect::<Vec<_>>();
-        let atomics = atomics
-            .into_iter()
-            .map(|(top, bottom, block_idx)| AtomicGeometry {
-                top,
-                bottom,
-                block_idx,
-            })
-            .collect::<Vec<_>>();
-        self.page_map = Some(build_page_map(
-            &lines,
-            &atomics,
-            content_height,
-            self.metrics.viewport_height,
-        ));
-        self.lines = lines;
-        self.atomics = atomics;
-        true
-    }
-
-    /// `true` when a line-snapped page map is active (vs the coarse fallback).
-    #[wasm_bindgen(getter, js_name = "pageMapped")]
-    #[must_use]
-    pub fn page_mapped(&self) -> bool {
-        self.page_map.is_some()
     }
 
     /// `true` once real DOM measurements replaced the typography estimate.
@@ -358,18 +279,14 @@ impl NovelEngine {
     #[wasm_bindgen(getter, js_name = "pageCount")]
     #[must_use]
     pub fn page_count(&self) -> u32 {
-        self.page_map
-            .as_ref()
-            .map_or_else(|| self.layout.page_count(), PageMap::page_count)
+        self.layout.page_count()
     }
 
     /// Content height in CSS pixels for the current geometry.
     #[wasm_bindgen(getter, js_name = "contentHeight")]
     #[must_use]
     pub fn content_height(&self) -> f64 {
-        self.page_map
-            .as_ref()
-            .map_or(self.layout.content_height, |map| map.content_height)
+        self.layout.content_height
     }
 
     /// Current page height in CSS pixels.
@@ -401,35 +318,22 @@ impl NovelEngine {
     #[wasm_bindgen(js_name = "pageTop")]
     #[must_use]
     pub fn page_top(&self, page: u32) -> f64 {
-        self.page_map
-            .as_ref()
-            .map_or_else(|| self.layout.page_top(page), |map| map.page_top(page))
+        self.layout.page_top(page)
     }
 
     /// Bottom of flipped page `page` in content space (clamped into range).
-    ///
-    /// With a line map this is the bottom of the page's last line; without one
-    /// it is `pageTop + viewportHeight`.
     #[wasm_bindgen(js_name = "pageEnd")]
     #[must_use]
     pub fn page_end(&self, page: u32) -> f64 {
-        match &self.page_map {
-            Some(map) => map.page_end(page),
-            None => {
-                let top = self.layout.page_top(page);
-                (top + self.layout.viewport_height).min(self.layout.content_height.max(top))
-            }
-        }
+        let top = self.layout.page_top(page);
+        (top + self.layout.viewport_height).min(self.layout.content_height.max(top))
     }
 
     /// Page containing a content-space offset.
     #[wasm_bindgen(js_name = "pageAt")]
     #[must_use]
     pub fn page_at(&self, content_y: f64) -> u32 {
-        self.page_map.as_ref().map_or_else(
-            || self.layout.page_at(content_y),
-            |map| map.page_at(content_y),
-        )
+        self.layout.page_at(content_y)
     }
 
     /// Builds the progress anchor for `(blockIdx, intra-block byte offset)`.
@@ -548,31 +452,6 @@ impl NovelEngine {
         self.layout = paginate(&self.geometry, self.metrics.viewport_height);
         self.measured = false;
     }
-}
-
-/// Decodes a stride-3 `[top, bottom, block_idx, …]` geometry array.
-fn decode_boxes(flat: &[f64]) -> Option<Vec<(f64, f64, u32)>> {
-    if flat.len() % 3 != 0 {
-        return None;
-    }
-    let mut boxes = Vec::with_capacity(flat.len() / 3);
-    for record in flat.chunks_exact(3) {
-        let top = record[0];
-        let bottom = record[1];
-        if !top.is_finite() || !bottom.is_finite() {
-            continue;
-        }
-        if bottom <= top {
-            continue;
-        }
-        let block_idx = if record[2].is_finite() && record[2] >= 0.0 {
-            u32::try_from(record[2] as u64).unwrap_or(u32::MAX)
-        } else {
-            0
-        };
-        boxes.push((top.max(0.0), bottom.max(0.0), block_idx));
-    }
-    Some(boxes)
 }
 
 fn anchor_object(anchor: Anchor) -> JsValue {

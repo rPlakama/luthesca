@@ -1,33 +1,22 @@
 /**
- * Luthesca — paginated-reader input + document-scroll ownership
- * (`reader_novel`, §A.1.7).
+ * Luthesca — immersive reader document lock & pointer/touch pager.
  *
- * The paged reader owns the document scroll while it shows a page window: the
- * shell appbar and the fixed compact navigation stay put, the window is locked
- * (`html.novel-paged-lock { overflow: hidden }`) and the page window is scrolled
- * under the appbar so that no part of a page is hidden behind chrome. This
- * module also implements the mobile page-turn gestures (tap zones + horizontal
- * swipe) on the reading surface; desktop keeps native text selection and uses
- * the HUD/keyboard.
- *
- * Pure DOM add-on: no framework, no inline handlers, no bundler.
+ * Manages:
+ *  - `setImmersiveDocument(doc, active)` — locks underlying document scroll
+ *    while the `100dvh` fixed novel reader overlay is mounted.
+ *  - `attachPointerPager()` — left/right tap zones, center tap (Focus mode),
+ *    and horizontal swipe page turns on coarse/touch pointers while preserving
+ *    native text selection on desktop.
  */
 
-/** Minimum horizontal travel (CSS px) for a swipe page turn. */
 const SWIPE_THRESHOLD = 36;
-/** Movement above which a pointer sequence is no longer a tap. */
 const TAP_SLOP = 10;
-/** A press longer than this is a text selection / long-press, not a tap. */
 const LONG_PRESS_MS = 500;
-/** Left/right tap-zone fractions of the reading surface. */
 const TAP_ZONE = 0.3;
 
 /**
- * Attaches the pointer pager to the reading surface.
- *
- * `isActive()` gates it (paginated mode + reader ready), `onTurn(delta)` flips a
- * page (`+1` forward) and `onCenterTap()` toggles the reader chrome. Returns an
- * idempotent detach function.
+ * Attaches touch/pointer tap-zone and horizontal-swipe page turns to `surface`.
+ * Returns an idempotent detach function.
  */
 export function attachPointerPager({ surface, isActive, onTurn, onCenterTap = null }) {
   if (!surface || typeof surface.addEventListener !== "function") return () => {};
@@ -84,13 +73,13 @@ export function attachPointerPager({ surface, isActive, onTurn, onCenterTap = nu
     const dy = event.clientY - current.y;
     const moved = current.moved || Math.abs(dx) > TAP_SLOP || Math.abs(dy) > TAP_SLOP;
 
-    if (!isCoarse()) return; // desktop: HUD/keyboard, native selection
+    if (!isCoarse()) return;
     if (moved) {
       const horizontal = Math.abs(dx) >= SWIPE_THRESHOLD && Math.abs(dx) > Math.abs(dy) * 1.4;
       if (horizontal) onTurn(dx < 0 ? 1 : -1);
       return;
     }
-    if (Date.now() - current.startedAt > LONG_PRESS_MS) return; // long-press selection
+    if (Date.now() - current.startedAt > LONG_PRESS_MS) return;
     const rect = surface.getBoundingClientRect();
     const ratio = rect.width > 0 ? (event.clientX - rect.left) / rect.width : 0.5;
     if (ratio <= TAP_ZONE) onTurn(-1);
@@ -118,37 +107,9 @@ export function attachPointerPager({ surface, isActive, onTurn, onCenterTap = nu
   };
 }
 
-/**
- * Marks the document as owned by the paged reader.
- *
- * The class is used for CSS (`overscroll-behavior`) and diagnostics; it does
- * NOT set `overflow: hidden` because that turns the document into a scroll
- * container and breaks `position: sticky` for the appbar/HUD. The reader keeps
- * the document parked itself: `pinStageToBand()` on layout changes and a
- * snap-back in the scroll handler, with touch/wheel page turns intercepted on
- * the reading surface.
- */
-export function setPagedDocument(doc, active) {
+/** Locks/unlocks underlying document scroll while the immersive reader is mounted. */
+export function setImmersiveDocument(doc, active) {
   const html = doc?.documentElement;
   if (!html) return;
-  html.classList.toggle("novel-paged", Boolean(active));
-}
-
-/** `true` while the paged reader owns the document scroll. */
-export function isPagedDocument(doc) {
-  return Boolean(doc?.documentElement?.classList?.contains("novel-paged"));
-}
-
-/**
- * Scrolls the document so the page window starts exactly `targetTop` px below
- * the viewport top (under the sticky appbar). Returns the applied scrollTop.
- */
-export function pinStageToBand({ stage, targetTop = 0 }) {
-  const win = stage?.ownerDocument?.defaultView ?? null;
-  if (!stage || !win) return 0;
-  const rect = stage.getBoundingClientRect();
-  const top = Number(win.scrollY) || 0;
-  const target = Math.max(0, Math.round(top + rect.top - Math.max(0, Math.round(targetTop))));
-  if (Math.abs(top - target) > 1) win.scrollTo({ top: target, left: 0, behavior: "instant" });
-  return target;
+  html.classList.toggle("novel-reader-open", Boolean(active));
 }

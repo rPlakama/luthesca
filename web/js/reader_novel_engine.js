@@ -14,13 +14,17 @@
 import { clamp, nextFrame } from "./reader_novel_config.js";
 
 const WASM_URL = "/wasm/luthesca_wasm.js";
-const BLOCK_TAGS = new Set([
-  "address", "article", "aside", "blockquote", "details", "div", "dl", "fieldset", "figcaption",
-  "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hgroup", "main", "nav",
-  "ol", "p", "pre", "section", "summary", "table", "tbody", "td", "tfoot", "th", "thead", "tr", "ul",
+const LEAF_BLOCK_TAGS = new Set([
+  "address", "blockquote", "dl", "figcaption", "figure", "h1", "h2", "h3", "h4", "h5", "h6",
+  "ol", "p", "pre", "summary", "table", "ul",
+]);
+const CONTAINER_TAGS = new Set([
+  "article", "aside", "details", "div", "fieldset", "footer", "form", "header", "hgroup",
+  "main", "nav", "section",
 ]);
 const VOID_TAGS = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]);
 const BLOCK_RE = /<\/?([a-z][a-z0-9]*)\b[^>]*>?/gi;
+const isAnyBlockTag = (name) => LEAF_BLOCK_TAGS.has(name) || CONTAINER_TAGS.has(name);
 
 /** Loads the deployed WASM package, or returns the JS fallback adapter. */
 export async function loadNovelEngine(options = {}) {
@@ -73,33 +77,65 @@ function normalizeWasmChapter(tokenized) {
   }
 }
 
-/* Server-parity span scanner (same algorithm as the Rust tokenizer) used only
- * when the WASM package is unavailable; block text is filled from the DOM
+/* Server-parity leaf-block scanner (same algorithm as the Rust tokenizer) used
+ * only when the WASM package is unavailable; block text is filled from the DOM
  * (wrapper.textContent) after render, in `syncFallbackText()`. */
 function jsTokenize(chapterIdx, html) {
-  const stack = [];
-  const blocks = [];
-  let depth = 0;
+  const raw = [];
+  const containers = [];
+  let leafDepth = 0;
+  let openLeaf = null;
   BLOCK_RE.lastIndex = 0;
   let match;
   while ((match = BLOCK_RE.exec(html)) !== null) {
     const name = match[1].toLowerCase();
     const closing = match[0].startsWith("</");
     const selfClosing = /\/\s*>$/.test(match[0]);
-    if (closing) {
-      if (depth > 0 && BLOCK_TAGS.has(name)) {
-        depth -= 1;
-        if (depth === 0 && stack.length > 0) stack.pop().end = BLOCK_RE.lastIndex;
+    if (leafDepth > 0) {
+      if (closing) {
+        if (isAnyBlockTag(name)) {
+          leafDepth -= 1;
+          if (leafDepth === 0 && openLeaf) {
+            openLeaf.end = BLOCK_RE.lastIndex;
+            raw.push(openLeaf);
+            openLeaf = null;
+          }
+        }
+      } else if (!selfClosing && !VOID_TAGS.has(name) && isAnyBlockTag(name)) {
+        leafDepth += 1;
       }
-    } else if (BLOCK_TAGS.has(name)) {
-      if (depth === 0) stack.push({ start: match.index, end: html.length, tag: name });
-      if (selfClosing) { if (stack.length > 0) stack.pop().end = BLOCK_RE.lastIndex; }
-      else if (!VOID_TAGS.has(name)) depth += 1;
+    } else if (closing) {
+      if (CONTAINER_TAGS.has(name) && containers.length > 0) {
+        const container = containers.pop();
+        if (!container.hasChildBlock) {
+          for (const parent of containers) parent.hasChildBlock = true;
+          raw.push({ start: container.start, end: BLOCK_RE.lastIndex, tag: "div" });
+        }
+      }
+    } else if (LEAF_BLOCK_TAGS.has(name)) {
+      for (const parent of containers) parent.hasChildBlock = true;
+      if (selfClosing || VOID_TAGS.has(name)) {
+        raw.push({ start: match.index, end: BLOCK_RE.lastIndex, tag: name });
+      } else {
+        openLeaf = { start: match.index, end: html.length, tag: name };
+        leafDepth = 1;
+      }
+    } else if (CONTAINER_TAGS.has(name) && !selfClosing && !VOID_TAGS.has(name)) {
+      containers.push({ start: match.index, hasChildBlock: false });
     }
   }
-  for (const raw of stack) {
-    blocks.push({ block_idx: blocks.length, html_start: raw.start, html_end: raw.end, char_offset: raw.start, text: "", text_bytes: 0, chars: 0, pct: 0, tag: raw.tag });
+  if (openLeaf) raw.push(openLeaf);
+  while (containers.length > 0) {
+    const container = containers.pop();
+    if (!container.hasChildBlock) {
+      for (const parent of containers) parent.hasChildBlock = true;
+      raw.push({ start: container.start, end: html.length, tag: "div" });
+    }
   }
+  const blocks = raw.map((entry, idx) => ({
+    block_idx: idx, html_start: entry.start, html_end: entry.end, char_offset: entry.start,
+    text: "", text_bytes: 0, chars: 0, pct: 0, tag: entry.tag,
+  }));
   if (blocks.length === 0 && html.trim() !== "") {
     blocks.push({ block_idx: 0, html_start: 0, html_end: html.length, char_offset: 0, text: "", text_bytes: 0, chars: 0, pct: 0, tag: "p" });
   }
@@ -115,7 +151,6 @@ class FallbackSession {
     this.contentHeight = 0;
     this.pageCount = 1;
     this.measured = false;
-    this.pageMap = null;
   }
 
   setMetrics(viewportHeight, viewportWidth, fontSize, lineHeight, measure, columns) {
@@ -156,7 +191,6 @@ class FallbackSession {
     });
     this.contentHeight = top;
     this.pageCount = Math.max(1, Math.ceil(top / this.metrics.viewportHeight));
-    this.pageMap = null;
   }
 
   setMeasuredGeometry(flat) {
@@ -168,48 +202,21 @@ class FallbackSession {
     this.contentHeight = this.geometry.reduce((height, entry) => Math.max(height, entry.top + entry.height), 0);
     this.pageCount = Math.max(1, Math.ceil(this.contentHeight / this.metrics.viewportHeight));
     this.measured = true;
-    this.pageMap = null;
     return true;
   }
-
-  /** Installs measured line/atomic geometry and builds the line-snapped map. */
-  setPageGeometry(lines, atomics, contentHeight) {
-    const decode = (flat) => {
-      if (!flat || flat.length % 3 !== 0) return null;
-      const boxes = [];
-      for (let index = 0; index < flat.length; index += 3) {
-        const top = Number(flat[index]);
-        const bottom = Number(flat[index + 1]);
-        if (!Number.isFinite(top) || !Number.isFinite(bottom) || bottom <= top) continue;
-        boxes.push({ top: Math.max(0, top), bottom: Math.max(0, bottom), block: Number(flat[index + 2]) || 0 });
-      }
-      return boxes;
-    };
-    const decodedLines = decode(lines);
-    const decodedAtomics = decode(atomics);
-    if (!decodedLines || !decodedAtomics) return false;
-    this.pageMap = buildFallbackPageMap(decodedLines, decodedAtomics, contentHeight, this.metrics.viewportHeight);
-    this.pageCount = this.pageMap.pages.length;
-    return true;
-  }
-
-  get pageMapped() { return this.pageMap !== null; }
 
   blockTop(index) { return this.geometry[index]?.top ?? 0; }
   blockHeight(index) { return this.geometry[index]?.height ?? 0; }
   pageTop(page) {
-    if (this.pageMap) return this.pageMap.pages[clamp(page, 0, this.pageMap.pages.length - 1)]?.start ?? 0;
     return clamp(page, 0, this.pageCount - 1) * this.metrics.viewportHeight;
   }
 
   pageEnd(page) {
-    if (this.pageMap) return this.pageMap.pages[clamp(page, 0, this.pageMap.pages.length - 1)]?.end ?? 0;
     const top = this.pageTop(page);
     return Math.min(top + this.metrics.viewportHeight, Math.max(this.contentHeight, top));
   }
 
   pageAt(y) {
-    if (this.pageMap) return fallbackPageAt(this.pageMap, y);
     return clamp(Math.floor(Math.max(0, y) / this.metrics.viewportHeight), 0, this.pageCount - 1);
   }
 
@@ -298,62 +305,6 @@ class FallbackSession {
   }
 }
 
-/* --------------- line-boundary fallback page map (WASM parity) ------------ */
-
-/** JS mirror of `novel::page_map` (used only when WASM is unavailable). */
-function buildFallbackPageMap(lines, atomics, contentHeight, pageHeight) {
-  const viewport = clamp(Number(pageHeight) || 900, 120, 8192);
-  const sortedLines = [...lines].sort((left, right) => left.top - right.top || left.bottom - right.bottom);
-  const sortedAtomics = [...atomics].sort((left, right) => left.top - right.top || left.bottom - right.bottom);
-  const measured = [...sortedLines, ...sortedAtomics].reduce((height, entry) => Math.max(height, entry.bottom), 0);
-  const content = Math.max(0, Number(contentHeight) || 0, measured);
-  if (content <= 0) return { pages: [{ idx: 0, start: 0, end: 0 }], pageHeight: viewport, contentHeight: 0, clipped: false };
-  const pages = [];
-  const EPS = 0.5;
-  let cursor = 0;
-  let clipped = false;
-  while (cursor < content - EPS && pages.length < 100_000) {
-    const limit = cursor + viewport;
-    let end = cursor;
-    for (const line of sortedLines) {
-      if (line.bottom <= cursor + EPS) continue;
-      if (line.top >= limit - EPS && line.bottom > limit + EPS) break;
-      if (line.bottom <= limit + EPS) end = Math.max(end, line.bottom);
-      else break;
-    }
-    for (const atomic of sortedAtomics) {
-      if (atomic.bottom <= cursor + EPS || atomic.top >= limit - EPS) continue;
-      if (atomic.bottom <= limit + EPS) end = Math.max(end, atomic.bottom);
-    }
-    if (end <= cursor + EPS) {
-      const candidates = [...sortedLines, ...sortedAtomics].filter((entry) => entry.bottom > cursor + EPS);
-      candidates.sort((left, right) => left.top - right.top);
-      const next = candidates[0];
-      if (!next) end = content;
-      else if (next.top > limit) end = Math.min(limit, content);
-      else {
-        if (next.bottom - next.top > limit - cursor + EPS) clipped = true;
-        end = Math.min(next.bottom, content);
-      }
-    }
-    end = Math.min(content, Math.max(end, cursor + 0.5));
-    pages.push({ idx: pages.length, start: cursor, end });
-    cursor = end;
-  }
-  if (pages.length === 0) pages.push({ idx: 0, start: 0, end: content });
-  return { pages, pageHeight: viewport, contentHeight: content, clipped };
-}
-
-function fallbackPageAt(map, contentY) {
-  const y = Math.max(0, Number(contentY) || 0);
-  let page = 0;
-  for (let index = 0; index < map.pages.length; index += 1) {
-    if (map.pages[index].start <= y + 0.01) page = index;
-    else break;
-  }
-  return clamp(page, 0, map.pages.length - 1);
-}
-
 /* ---------------------- UTF-8 byte ↔ DOM UTF-16 mapping ------------------- */
 function utf8Length(codePoint) {
   if (codePoint < 0x80) return 1;
@@ -390,6 +341,19 @@ export function utf8ByteToUnit(text, byteOffset) {
     units += char.length;
   }
   return units;
+}
+
+/** Intra-block UTF-16 index → UTF-8 byte offset inside the block text. */
+export function utf16UnitToUtf8Byte(text, unitOffset) {
+  if (!(unitOffset > 0) || !text) return 0;
+  let bytes = 0;
+  let units = 0;
+  for (const char of text) {
+    if (units >= unitOffset) break;
+    bytes += utf8Length(char.codePointAt(0));
+    units += char.length;
+  }
+  return bytes;
 }
 
 /** Unicode scalar index (WASM search hits) → UTF-16 index. */

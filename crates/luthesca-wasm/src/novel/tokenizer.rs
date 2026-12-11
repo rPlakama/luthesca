@@ -19,46 +19,38 @@
 //! parser: parity matters more than tolerance for malformed input, and the
 //! input has already passed the strict `ammonia` allowlist.
 
-/// Block-level tags that start a new top-level anchor.
+/// Semantic leaf block tags that always form a single anchorable block (their
+/// nested children are not split into separate blocks).
 ///
-/// Kept identical to `luthesca-server`'s `formats::markup::BLOCK_TAGS`; the
-/// cross-check test pins a few offsets so drift is caught in review.
-const BLOCK_TAGS: &[&str] = &[
+/// Kept identical to `luthesca-server`'s `formats::markup::LEAF_BLOCK_TAGS`.
+const LEAF_BLOCK_TAGS: &[&str] = &[
     "address",
-    "article",
-    "aside",
     "blockquote",
-    "details",
-    "div",
     "dl",
-    "fieldset",
     "figcaption",
     "figure",
-    "footer",
-    "form",
     "h1",
     "h2",
     "h3",
     "h4",
     "h5",
     "h6",
-    "header",
-    "hgroup",
-    "main",
-    "nav",
     "ol",
     "p",
     "pre",
-    "section",
     "summary",
     "table",
-    "tbody",
-    "td",
-    "tfoot",
-    "th",
-    "thead",
-    "tr",
     "ul",
+];
+
+/// Structural container tags that unwrap when they hold child blocks (e.g. an
+/// EPUB chapter wrapped in `<div class="chapter">` or `<section>`), and only
+/// emit as a leaf block when they contain no nested block elements.
+///
+/// Kept identical to `luthesca-server`'s `formats::markup::CONTAINER_TAGS`.
+const CONTAINER_TAGS: &[&str] = &[
+    "article", "aside", "details", "div", "fieldset", "footer", "form", "header", "hgroup", "main",
+    "nav", "section",
 ];
 
 /// Void HTML elements that never increase the block nesting depth.
@@ -212,17 +204,23 @@ impl ChapterBlocks {
     }
 }
 
-/// Tokenizes sanitized chapter HTML into deterministic top-level blocks.
+/// Tokenizes sanitized chapter HTML into deterministic leaf blocks.
 ///
-/// Never fails: malformed fragments degrade to a single text-only block and
-/// unbalanced tags are closed at the end of the fragment.
+/// Structural wrapper containers (`<div>`, `<section>`, `<article>`, `<main>`,
+/// …) unwrap down to their semantic child blocks (`<p>`, `<h1>`–`<h6>`,
+/// `<blockquote>`, `<ul>`, `<pre>`, `<table>`, `<figure>`, …) so an EPUB that
+/// wraps an entire chapter in one `<div>` still produces per-paragraph anchors.
+/// A container with no nested blocks (e.g. `<div>Paragraph</div>`) is emitted
+/// as a single leaf block. Never fails: malformed fragments degrade to a single
+/// text-only block and unbalanced tags are closed at the end of the fragment.
 #[must_use]
 pub fn tokenize(chapter_idx: u32, html: &str) -> ChapterBlocks {
     let html_len = u32::try_from(html.len()).unwrap_or(u32::MAX);
     let mut raw: Vec<RawBlock> = Vec::new();
     let bytes = html.as_bytes();
-    let mut depth: u32 = 0;
-    let mut open: Option<usize> = None;
+    let mut leaf_depth: u32 = 0;
+    let mut open_leaf: Option<RawBlock> = None;
+    let mut containers: Vec<OpenContainer> = Vec::new();
     let mut cursor = 0usize;
     while cursor < bytes.len() {
         if bytes[cursor] != b'<' {
@@ -251,36 +249,76 @@ pub fn tokenize(chapter_idx: u32, html: &str) -> ChapterBlocks {
             .trim_end_matches('>')
             .trim_end()
             .ends_with('/');
-        if closing {
-            if depth > 0 && is_block_tag(&name) {
-                depth -= 1;
-                if depth == 0
-                    && let Some(index) = open.take()
-                {
-                    raw[index].end = u32::try_from(tag_end + 1).unwrap_or(html_len);
+        if leaf_depth > 0 {
+            if closing {
+                if is_any_block_tag(&name) {
+                    leaf_depth -= 1;
+                    if leaf_depth == 0
+                        && let Some(mut block) = open_leaf.take()
+                    {
+                        block.end = u32::try_from(tag_end + 1).unwrap_or(html_len);
+                        raw.push(block);
+                    }
                 }
+            } else if !self_closing && !is_void_tag(&name) && is_any_block_tag(&name) {
+                leaf_depth += 1;
             }
-        } else if is_block_tag(&name) {
-            if depth == 0 {
+        } else if closing {
+            if is_container_tag(&name)
+                && let Some(container) = containers.pop()
+                && !container.has_child_block
+            {
+                for parent in &mut containers {
+                    parent.has_child_block = true;
+                }
                 raw.push(RawBlock {
-                    start: u32::try_from(cursor).unwrap_or(html_len),
-                    end: html_len,
-                    kind: BlockKind::from_tag(&name),
+                    start: container.start,
+                    end: u32::try_from(tag_end + 1).unwrap_or(html_len),
+                    kind: BlockKind::Other,
                 });
-                open = Some(raw.len() - 1);
             }
-            if self_closing {
-                if let Some(index) = open.take() {
-                    raw[index].end = u32::try_from(tag_end + 1).unwrap_or(html_len);
-                }
-            } else if !is_void_tag(&name) {
-                depth += 1;
+        } else if is_leaf_block_tag(&name) {
+            for parent in &mut containers {
+                parent.has_child_block = true;
             }
+            let start = u32::try_from(cursor).unwrap_or(html_len);
+            let kind = BlockKind::from_tag(&name);
+            if self_closing || is_void_tag(&name) {
+                raw.push(RawBlock {
+                    start,
+                    end: u32::try_from(tag_end + 1).unwrap_or(html_len),
+                    kind,
+                });
+            } else {
+                open_leaf = Some(RawBlock {
+                    start,
+                    end: html_len,
+                    kind,
+                });
+                leaf_depth = 1;
+            }
+        } else if is_container_tag(&name) && !self_closing && !is_void_tag(&name) {
+            containers.push(OpenContainer {
+                start: u32::try_from(cursor).unwrap_or(html_len),
+                has_child_block: false,
+            });
         }
         cursor = tag_end + 1;
     }
-    if let Some(index) = open {
-        raw[index].end = html_len;
+    if let Some(block) = open_leaf.take() {
+        raw.push(block);
+    }
+    while let Some(container) = containers.pop() {
+        if !container.has_child_block {
+            for parent in &mut containers {
+                parent.has_child_block = true;
+            }
+            raw.push(RawBlock {
+                start: container.start,
+                end: html_len,
+                kind: BlockKind::Other,
+            });
+        }
     }
     if raw.is_empty() && !html.trim().is_empty() {
         raw.push(RawBlock {
@@ -331,8 +369,21 @@ struct RawBlock {
     kind: BlockKind,
 }
 
-fn is_block_tag(name: &str) -> bool {
-    BLOCK_TAGS.contains(&name)
+struct OpenContainer {
+    start: u32,
+    has_child_block: bool,
+}
+
+fn is_leaf_block_tag(name: &str) -> bool {
+    LEAF_BLOCK_TAGS.contains(&name)
+}
+
+fn is_container_tag(name: &str) -> bool {
+    CONTAINER_TAGS.contains(&name)
+}
+
+fn is_any_block_tag(name: &str) -> bool {
+    is_leaf_block_tag(name) || is_container_tag(name)
 }
 
 fn is_void_tag(name: &str) -> bool {
@@ -485,7 +536,7 @@ mod tests {
             .iter()
             .map(|block| block.html_start)
             .collect();
-        assert_eq!(starts, [0, 10, 31]);
+        assert_eq!(starts, [0, 15, 31]);
         assert_eq!(
             chapter
                 .blocks
@@ -509,14 +560,21 @@ mod tests {
     }
 
     #[test]
-    fn top_level_only_and_nested_text_is_aggregated() {
+    fn container_wrappers_unwrap_into_leaf_blocks() {
         let chapter = tokenize(1, "<div><h1>a</h1><p>b</p></div><p>c</p>");
-        assert_eq!(chapter.blocks.len(), 2);
-        assert_eq!(chapter.blocks[0].kind, BlockKind::Other);
-        // DOM textContent semantics: nested text nodes concatenate without a
-        // separator (search and highlight mapping depend on exact equality).
-        assert_eq!(chapter.blocks[0].text, "ab");
-        assert_eq!(chapter.blocks[1].text, "c");
+        assert_eq!(chapter.blocks.len(), 3);
+        assert_eq!(chapter.blocks[0].kind, BlockKind::Heading(1));
+        assert_eq!(chapter.blocks[0].text, "a");
+        assert_eq!(chapter.blocks[1].kind, BlockKind::Paragraph);
+        assert_eq!(chapter.blocks[1].text, "b");
+        assert_eq!(chapter.blocks[2].kind, BlockKind::Paragraph);
+        assert_eq!(chapter.blocks[2].text, "c");
+        // Leaf containers without nested blocks stay single blocks.
+        let leaf_divs = tokenize(2, "<section><div>first</div><div>second</div></section>");
+        assert_eq!(leaf_divs.blocks.len(), 2);
+        assert_eq!(leaf_divs.blocks[0].kind, BlockKind::Other);
+        assert_eq!(leaf_divs.blocks[0].text, "first");
+        assert_eq!(leaf_divs.blocks[1].text, "second");
     }
 
     #[test]

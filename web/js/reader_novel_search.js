@@ -97,17 +97,11 @@ function updateSearchCount(reader) {
 
 function jumpToHit(reader, hit) {
   if (!hit) return;
-  if (reader.mode === "paginated") {
-    const resolved = reader.session.resolve(hit.blockIdx, hit.byteStart, hit.pct ?? 0);
-    const contentY = reader.contentYForAnchor(resolved.blockIdx, resolved.charOffset);
-    const page = reader.session.pageAt(contentY);
-    reader.goToPage(page, { save: false });
-    return;
-  }
-  const range = rangeForHit(reader, hit);
-  if (!range) return;
-  const top = range.getBoundingClientRect().top + window.scrollY - reader.readingOffset();
-  window.scrollTo({ top: Math.max(0, Math.round(top)), left: 0, behavior: "instant" });
+  reader.restoreAnchor({
+    block_idx: hit.blockIdx,
+    char_offset: hit.byteStart ?? 0,
+    pct: hit.pct ?? 0,
+  });
 }
 
 function applyReaderHighlights(reader) {

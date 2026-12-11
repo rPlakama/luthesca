@@ -21,6 +21,7 @@ const ICON_PATHS = {
   settings: ["M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7z", "M4 12h2.2M17.8 12H20M12 4v2.2M12 17.8V20"],
   previous: ["M15 5l-7 7 7 7"],
   next: ["M9 5l7 7-7 7"],
+  back: ["M19 12H5", "M12 19l-7-7 7-7"],
   close: ["M6 6l12 12M18 6L6 18"],
   toc: ["M4 6h16", "M4 12h10", "M4 18h16"],
 };
@@ -86,6 +87,21 @@ export function createHud(handlers) {
   hud.append(refs.modeButton, refs.prevPageButton, refs.pageLabel, refs.nextPageButton,
     refs.percentLabel, refs.searchButton, refs.settingsButton, refs.tocButton);
   return { hud, ...refs };
+}
+
+/** Slim immersive top bar: Back button + title/chapter metadata. */
+export function createTopBar({ onBack } = {}) {
+  const backButton = element("button", {
+    class: "novel-topbar__back", type: "button",
+    attrs: { "aria-label": "Back to library", "data-tooltip": "Back" },
+    on: { click: () => onBack?.() },
+  }, icon("back"));
+  const kicker = element("p", { class: "novel-reader__kicker" });
+  const title = element("h1", { class: "novel-reader__title" });
+  const chapterTitle = element("p", { class: "novel-reader__chapter" });
+  const meta = element("div", { class: "novel-topbar__meta" }, kicker, title, chapterTitle);
+  const header = element("header", { class: "novel-reader__chrome" }, backButton, meta);
+  return { header, backButton, kicker, title, chapterTitle };
 }
 
 /** Previous/next chapter bar rendered below the prose. */
@@ -161,14 +177,22 @@ export function createSettingsDialog({ presets, families, typography, limits }, 
   lineHeightRow.input.addEventListener("change", () => handlers.onTypography({ line_height: Number(lineHeightRow.input.value) }));
   measureRow.input.addEventListener("input", () => handlers.onLiveTypography({ measure: Number(measureRow.input.value) }));
   measureRow.input.addEventListener("change", () => handlers.onTypography({ measure: Number(measureRow.input.value) }));
+  const spreadInput = element("input", {
+    class: "novel-settings__checkbox", id: "novel-spread-toggle", type: "checkbox",
+    attrs: { "aria-label": "Two-column spread on wide screens" },
+    on: { change: () => handlers.onTypography({ spread: spreadInput.checked ? 2 : 1 }) },
+  });
+  spreadInput.checked = typography.spread === 2;
+  const spreadRow = element("label", { class: "novel-settings__toggle", attrs: { for: "novel-spread-toggle" } },
+    element("span", { text: "Two-column spread (wide screens)" }), spreadInput);
   const closeButton = element("button", { class: "novel-settings__close", type: "button", attrs: { "aria-label": "Close settings", "data-tooltip": "Close settings" }, on: { click: handlers.onClose } }, icon("close"));
   const dialog = element("dialog", { class: "novel-settings", id: "novel-settings", attrs: { "aria-labelledby": "novel-settings-title" } },
     element("div", { class: "novel-settings__header" }, element("h2", { id: "novel-settings-title", text: "Reading settings" }), closeButton),
     presetGrid,
     element("div", { class: "novel-settings__controls" },
       element("label", { class: "novel-settings__row", attrs: { for: "novel-font-family" } }, element("span", { text: "Font family" }), familySelect),
-      fontSizeRow, lineHeightRow, measureRow));
-  return { dialog, presetButtons, familySelect, fontSizeRow, lineHeightRow, measureRow, closeButton };
+      fontSizeRow, lineHeightRow, measureRow, spreadRow));
+  return { dialog, presetButtons, familySelect, fontSizeRow, lineHeightRow, measureRow, spreadInput, closeButton };
 }
 
 /** Chapter picker sheet. */
@@ -218,6 +242,7 @@ export function applyReadingSurface(shell, typography) {
   const family = typography.font_family;
   const familyVar = family === "sans" ? "sans" : family === "mono" ? "mono" : family === "dyslexic" ? "dyslexic" : "serif";
   shell.dataset.readingPreset = typography.preset;
+  shell.dataset.spread = String(typography.spread === 2 ? 2 : 1);
   shell.style.setProperty("--reading-font-size", `${typography.font_size}px`);
   shell.style.setProperty("--reading-line-height", String(typography.line_height));
   shell.style.setProperty("--reading-measure", `${typography.measure}ch`);
@@ -232,6 +257,7 @@ export function syncSettingsControls(settings, typography) {
     row.input.value = typography[key];
     row.output.textContent = `${key === "line_height" ? Number(typography[key]).toFixed(2) : typography[key]}${unit}`;
   }
+  if (settings.spreadInput) settings.spreadInput.checked = typography.spread === 2;
 }
 
 /** Reflects reader state into the floating HUD (mode/page/percent). */
