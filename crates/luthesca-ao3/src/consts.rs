@@ -45,6 +45,21 @@ pub const TAG_MAX_CHARS: usize = 100;
 /// Freshness window for cached search / list pages (30 minutes).
 pub const PAGE_CACHE_TTL_SECS: i64 = 30 * 60;
 
+/// Default FlareSolverr loopback origin.
+pub const FLARESOLVERR_DEFAULT_URL: &str = "http://127.0.0.1:8191";
+/// FlareSolverr probe timeout.
+pub const FLARESOLVERR_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+/// FlareSolverr solve HTTP timeout.
+pub const FLARESOLVERR_SOLVE_TIMEOUT: Duration = Duration::from_secs(90);
+/// Default maxTimeout passed to FlareSolverr in milliseconds.
+pub const FLARESOLVERR_MAX_TIMEOUT_MS: u64 = 60_000;
+/// Maximum FlareSolverr solves permitted per rolling hour.
+pub const FLARESOLVERR_HOURLY_BUDGET: usize = 20;
+/// Minimum cooldown between FlareSolverr solves.
+pub const FLARESOLVERR_MIN_COOLDOWN: Duration = Duration::from_secs(15);
+/// Cooldown after a failed FlareSolverr attempt.
+pub const FLARESOLVERR_FAILURE_COOLDOWN: Duration = Duration::from_secs(60);
+
 /// Image cache timeouts and caps.
 pub const IMAGE_REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 pub const IMAGE_MAX_BYTES: usize = 8 * 1024 * 1024;

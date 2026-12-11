@@ -5,6 +5,7 @@ use std::sync::Arc;
 use axum::Router;
 use axum::extract::{Extension, Json};
 use axum::routing::get;
+use luthesca_ao3::{SolverDiagnostics, SolverMode};
 use serde::Serialize;
 
 use super::runtime::{Ao3ConfigPatch, Ao3ConfigView};
@@ -33,6 +34,7 @@ struct AdminAo3Diagnostics {
     recent_error_count: usize,
     recent_errors: Vec<luthesca_ao3::HttpErrorEvent>,
     audit_entries: i64,
+    solver: SolverDiagnostics,
 }
 
 #[derive(Debug, Serialize)]
@@ -80,6 +82,17 @@ async fn collect_diagnostics(services: &Services, config: &Ao3ConfigView) -> Adm
             recent_error_count: 0,
             recent_errors: Vec::new(),
             audit_entries: 0,
+            solver: SolverDiagnostics {
+                mode: SolverMode::parse_str(&config.flaresolverr_mode),
+                configured_url: config.flaresolverr_url.clone(),
+                allow_remote: config.flaresolverr_allow_remote,
+                reachable: false,
+                version: None,
+                solves_last_hour: 0,
+                hourly_budget: luthesca_ao3::consts::FLARESOLVERR_HOURLY_BUDGET,
+                cooldown_remaining_secs: 0,
+                last_error: None,
+            },
         };
     };
 
@@ -96,7 +109,10 @@ async fn collect_diagnostics(services: &Services, config: &Ao3ConfigView) -> Adm
         .fetch_one(pool)
         .await
         .unwrap_or(0);
-    let recent_errors = svc.diagnostics(25).await.unwrap_or_default();
+    let (recent_errors, solver) = match svc.full_diagnostics(25).await {
+        Ok(diag) => (diag.recent_errors, diag.solver),
+        Err(_) => (Vec::new(), svc.solver_diagnostics().await),
+    };
 
     AdminAo3Diagnostics {
         governor: GovernorDiag {
@@ -108,5 +124,6 @@ async fn collect_diagnostics(services: &Services, config: &Ao3ConfigView) -> Adm
         recent_error_count: recent_errors.len(),
         recent_errors,
         audit_entries,
+        solver,
     }
 }

@@ -37,7 +37,7 @@ pub struct CommentEditGuard {
 }
 
 impl Ao3Service {
-    fn ensure_writes_enabled(&self) -> Result<()> {
+    pub(crate) fn ensure_writes_enabled(&self) -> Result<()> {
         let cfg = self.ensure_enabled()?;
         if !cfg.writes_enabled {
             return Err(Ao3Error::WritesDisabled);

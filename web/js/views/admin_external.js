@@ -23,6 +23,12 @@ const ENGINE_OPTIONS = [
   { value: "libretranslate", label: "LibreTranslate" },
 ];
 
+const SOLVER_MODE_OPTIONS = [
+  { value: "off", label: "Off" },
+  { value: "auto", label: "Auto (fallback on Cloudflare)" },
+  { value: "on", label: "On (always use for reads)" },
+];
+
 function errorText(error) {
   if (!error) return "Unknown error";
   if (error.status === 401) return "Your session expired — sign in again.";
@@ -48,6 +54,9 @@ function normalizeConfig(raw) {
     hasDefaultApiKey: Boolean(
       src.has_default_api_key ?? src.hasDefaultApiKey ?? src.default_translation_api_key_set,
     ),
+    flaresolverrMode: String(src.flaresolverr_mode ?? src.flaresolverrMode ?? "off") || "off",
+    flaresolverrUrl: String(src.flaresolverr_url ?? src.flaresolverrUrl ?? "http://127.0.0.1:8191") || "http://127.0.0.1:8191",
+    flaresolverrAllowRemote: Boolean(src.flaresolverr_allow_remote ?? src.flaresolverrAllowRemote),
   };
 }
 
@@ -59,6 +68,7 @@ function normalizeDiagnostics(raw) {
   const recentErrors = Array.isArray(diag.recent_errors ?? diag.recentErrors)
     ? (diag.recent_errors ?? diag.recentErrors)
     : [];
+  const solver = diag.solver && typeof diag.solver === "object" ? diag.solver : {};
   return {
     governorState: String(gov.state ?? diag.governor_state ?? diag.governorState ?? "idle"),
     spacingMs: Number(gov.min_spacing_ms ?? diag.min_spacing_ms ?? raw?.config?.min_spacing_ms ?? raw?.min_spacing_ms ?? 2000) || 2000,
@@ -67,6 +77,15 @@ function normalizeDiagnostics(raw) {
     errorCount: Number(diag.recent_error_count ?? diag.recentErrorCount ?? recentErrors.length) || 0,
     recentErrors,
     auditEntries: Number(diag.audit_entries ?? diag.auditEntries ?? diag.audit_count ?? 0) || 0,
+    solver: {
+      mode: String(solver.mode ?? raw?.config?.flaresolverr_mode ?? "off"),
+      reachable: Boolean(solver.reachable),
+      version: solver.version ? String(solver.version) : "",
+      solvesLastHour: Number(solver.solves_last_hour ?? solver.solvesLastHour ?? 0) || 0,
+      hourlyBudget: Number(solver.hourly_budget ?? solver.hourlyBudget ?? 20) || 20,
+      cooldownRemainingSecs: Number(solver.cooldown_remaining_secs ?? solver.cooldownRemainingSecs ?? 0) || 0,
+      lastError: solver.last_error ? String(solver.last_error) : "",
+    },
   };
 }
 
@@ -183,8 +202,43 @@ export async function renderAdminExternal({ panel, ctx }) {
     hint: "Optional custom User-Agent sent to AO3.",
   });
 
+  const solverModeSelect = h("select", { class: "select-field", id: "ao3-flaresolverr-mode" },
+    ...SOLVER_MODE_OPTIONS.map((opt) => h("option", { value: opt.value, text: opt.label })),
+  );
+  solverModeSelect.value = SOLVER_MODE_OPTIONS.some((opt) => opt.value === cfg.flaresolverrMode)
+    ? cfg.flaresolverrMode
+    : "off";
+  const solverModeField = h("div", { class: "field" },
+    h("label", { class: "field__label", attrs: { for: "ao3-flaresolverr-mode" }, text: "FlareSolverr mode" }),
+    solverModeSelect,
+    h("p", { class: "field__hint", text: "Optional read-only Cloudflare challenge solver (never used for writes)." }),
+  );
+  const solverUrlField = textField({
+    id: "ao3-flaresolverr-url",
+    label: "FlareSolverr URL",
+    type: "url",
+    value: cfg.flaresolverrUrl,
+    placeholder: "http://127.0.0.1:8191",
+    hint: "Loopback-only by default unless remote FlareSolverr is explicitly allowed.",
+  });
+  const solverRemoteCheckbox = h("input", { type: "checkbox", id: "ao3-flaresolverr-allow-remote" });
+  solverRemoteCheckbox.checked = Boolean(cfg.flaresolverrAllowRemote);
+  const solverRemoteRow = h("label", { class: "checkbox-field", attrs: { for: "ao3-flaresolverr-allow-remote" } },
+    solverRemoteCheckbox,
+    h("span", { text: "Allow remote FlareSolverr" }),
+  );
+  const solverGrid = h("div", { class: "ao3-form-grid" }, solverModeField, solverUrlField.wrapper);
+
   const upstreamGrid = h("div", { class: "ao3-form-grid" }, baseUrlField.wrapper, spacingField.wrapper);
-  ao3Card.append(enabledSwitch.row, writesSwitch.row, upstreamGrid, uaField.wrapper, cacheImagesSwitch.row);
+  ao3Card.append(
+    enabledSwitch.row,
+    writesSwitch.row,
+    upstreamGrid,
+    uaField.wrapper,
+    cacheImagesSwitch.row,
+    solverGrid,
+    solverRemoteRow,
+  );
 
   // 2. Translation Policy & Default Engine Card
   const trCard = h("section", { class: "settings-card", attrs: { "aria-label": "Translation policy and default engine" } });
@@ -279,10 +333,26 @@ export async function renderAdminExternal({ panel, ctx }) {
     errorsHost,
   );
 
+  function formatSolverSummary(solver) {
+    if (!solver || solver.mode === "off") return "off";
+    const reach = solver.reachable
+      ? (solver.version ? `reachable (${solver.version})` : "reachable")
+      : "unreachable";
+    const parts = [
+      solver.mode,
+      reach,
+      `${formatCount(solver.solvesLastHour)}/${formatCount(solver.hourlyBudget)} hr`,
+    ];
+    if (solver.cooldownRemainingSecs > 0) parts.push(`cooldown ${solver.cooldownRemainingSecs}s`);
+    if (solver.lastError) parts.push(`err: ${solver.lastError}`);
+    return parts.join(" · ");
+  }
+
   function renderDiagnostics() {
     clear(diagGrid);
     const stats = [
       ["Governor", `${diag.governorState} · ${formatCount(diag.spacingMs)} ms`],
+      ["FlareSolverr", formatSolverSummary(diag.solver)],
       ["Cached works", formatCount(diag.cachedWorks)],
       ["Cached images", formatCount(diag.cachedImages)],
       ["Recent HTTP errors", formatCount(diag.errorCount)],
@@ -349,6 +419,9 @@ export async function renderAdminExternal({ panel, ctx }) {
       default_translation_engine: engineSelect.value,
       default_translation_endpoint: String(endpointField.input.value ?? "").trim(),
       default_translation_model: String(modelField.input.value ?? "").trim(),
+      flaresolverr_mode: solverModeSelect.value,
+      flaresolverr_url: String(solverUrlField.input.value ?? "").trim() || "http://127.0.0.1:8191",
+      flaresolverr_allow_remote: solverRemoteCheckbox.checked,
     };
     const typedKey = String(apiKeyField.input.value ?? "").trim();
     if (typedKey !== "") {

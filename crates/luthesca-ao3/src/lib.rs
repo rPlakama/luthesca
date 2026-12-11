@@ -15,32 +15,45 @@ pub mod jar;
 pub mod parser;
 pub mod service;
 pub mod session;
+pub mod solver;
 pub mod time;
 pub mod translate;
 pub mod writes;
+pub mod writes_author;
 
 pub use config::{AdminTranslationDefault, Ao3Config};
 pub use crypto::{SecretCipher, SecretString, wipe_string};
 pub use db::{Ao3Db, CheckpointMode};
-pub use diag::{HttpDirection, HttpErrorEvent};
+pub use diag::{Ao3Diagnostics, HttpDirection, HttpErrorEvent};
 pub use error::{Ao3Error, Result};
+pub use governor::WriteAction;
 pub use images::CachedImage;
+pub use parser::chapters::{
+    ChapterEditPrefill, ChapterInput, ManageChapterRow, ManageChaptersPage,
+};
 pub use parser::comments::{Comment, ParsedComments};
+pub use parser::compose::{Choice, WorkDraftInput, WorkEditPrefill, WorkFormOptions};
+pub use parser::home::{HomeMessage, HomeModules, HomeNewsPost, HomeReading};
 pub use parser::lists::{
     BookmarkEditFields, LiveBookmark, LiveBookmarksPage, LiveFandom, LiveMedium, LiveMediumFandoms,
     LiveReadingItem, LiveReadingsPage, LiveSubscription, LiveSubscriptionsPage, LiveTagHit,
     LiveTagSearchResults,
 };
+pub use parser::my_works::{MyWorkItem, MyWorksPage};
 pub use parser::pseuds::Pseud;
 pub use parser::search::{
     LiveSearchQuery, LiveSearchResults, LiveSeries, LiveTagFacets, LiveWork, TagFacet,
 };
+pub use parser::skins::LiveSkin;
 pub use parser::work::{Chapter, WorkPage};
 pub use service::{
-    Ao3Service, AutocompleteHit, BookmarkCreateRequest, CachedWorkSummary, CommentEditGuard,
-    ContinueReadingItem, LiveListKind, LiveListPayload, ReadingProgress,
+    Ao3Service, AutocompleteHit, BookmarkCreateRequest, CachedFacets, CachedWorkSummary,
+    CachedWorksFilter, CommentEditGuard, ContinueReadingItem, LiveListKind, LiveListPayload,
+    ReadingProgress, TagWorksResult, unescape_ao3_tag_param,
 };
 pub use session::{SessionState, SessionStatus};
+pub use solver::{Solver, SolverDiagnostics, SolverMode, SolverStatus, validate_solver_url};
 pub use translate::jobs::{TranslationJobState, TranslationProgress};
 pub use translate::prefs::{TranslationPrefsUpdate, TranslationPrefsView};
 pub use writes::{AuditEntry, CommentOutcome, KudosOutcome, SubscribeOutcome};
+pub use writes_author::{ChapterSave, PostMode, PostedWork, SavedChapter};

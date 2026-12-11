@@ -1,0 +1,481 @@
+/* ==========================================================================
+   Luthesca — AO3 Tag Browse, Sort/Filter Sidebar & Autocomplete Styles
+   --------------------------------------------------------------------------
+   Uses M3 system tokens exclusively; strict CSP compliant (no inline styles).
+   ========================================================================== */
+
+/* --------------------------------------------------------------------------
+   2-column browse layout (main work list + 310px right filter sidebar)
+   -------------------------------------------------------------------------- */
+.ao3-browse-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 310px;
+  gap: 20px;
+  align-items: start;
+}
+
+.ao3-browse-main {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-inline-size: 0;
+}
+
+.ao3-filter-sidebar {
+  position: sticky;
+  inset-block-start: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--md-sys-shape-lg);
+  background: var(--md-sys-color-surface-container-low);
+  min-inline-size: 0;
+}
+
+.ao3-filter-drawer-toggle {
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  inline-size: 100%;
+  min-block-size: 44px;
+  padding: 8px 14px;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--md-sys-shape-md);
+  background: var(--md-sys-color-surface-container);
+  color: var(--md-sys-color-on-surface);
+  font: var(--md-sys-typescale-label-large);
+  cursor: pointer;
+}
+
+.ao3-filter-drawer-toggle__left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ao3-filter-drawer-toggle__chevron {
+  transition: transform var(--md-sys-motion-quick) var(--md-sys-motion-easing-quick);
+}
+
+.ao3-filter-drawer-toggle[aria-expanded="true"] .ao3-filter-drawer-toggle__chevron {
+  transform: rotate(180deg);
+}
+
+.ao3-filter-drawer-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-inline-size: 0;
+}
+
+@media (max-width: 959px) {
+  .ao3-browse-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ao3-filter-sidebar {
+    position: static;
+    order: -1;
+  }
+
+  .ao3-filter-drawer-toggle {
+    display: flex;
+  }
+
+  .ao3-filter-drawer-body[data-open="false"] {
+    display: none;
+  }
+}
+
+/* --------------------------------------------------------------------------
+   Filter sections, <details> facet accordions & facet rows
+   -------------------------------------------------------------------------- */
+.ao3-filter-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-inline-size: 0;
+}
+
+.ao3-filter-heading {
+  margin: 0;
+  color: var(--md-sys-color-on-surface);
+  font: var(--md-sys-typescale-title-small);
+}
+
+.ao3-filter-section-label {
+  margin: 4px 0 0;
+  padding-block-start: 10px;
+  border-block-start: 1px solid var(--md-sys-color-outline-variant);
+  color: var(--md-sys-color-primary);
+  font: var(--md-sys-typescale-label-large);
+  letter-spacing: 0.02em;
+}
+
+.ao3-filter-group {
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--md-sys-shape-md);
+  background: var(--md-sys-color-surface-container);
+  overflow: hidden;
+}
+
+.ao3-filter-group__summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 12px;
+  list-style: none;
+  cursor: pointer;
+  color: var(--md-sys-color-on-surface);
+  font: var(--md-sys-typescale-label-large);
+  user-select: none;
+}
+
+.ao3-filter-group__summary::-webkit-details-marker {
+  display: none;
+}
+
+.ao3-filter-group__summary:hover {
+  background: var(--md-sys-color-surface-container-high);
+}
+
+.ao3-filter-group__meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--md-sys-color-on-surface-variant);
+  font: var(--md-sys-typescale-label-small);
+}
+
+.ao3-filter-group__body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 12px 10px;
+  border-block-start: 1px solid var(--md-sys-color-outline-variant);
+  background: var(--md-sys-color-surface-container-low);
+}
+
+.ao3-facet-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-block-size: 240px;
+  overflow-y: auto;
+}
+
+.ao3-facet-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 4px 2px;
+  border-radius: var(--md-sys-shape-xs);
+  cursor: pointer;
+  color: var(--md-sys-color-on-surface);
+  font: var(--md-sys-typescale-body-small);
+}
+
+.ao3-facet-row:hover {
+  background: var(--md-sys-color-surface-container);
+}
+
+.ao3-facet-row input[type="checkbox"] {
+  flex: none;
+  margin-block-start: 2px;
+  accent-color: var(--md-sys-color-primary);
+}
+
+.ao3-facet-row__name {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.ao3-facet-row__count {
+  flex: none;
+  color: var(--md-sys-color-on-surface-variant);
+  font: var(--md-sys-typescale-label-small);
+  font-variant-numeric: tabular-nums;
+}
+
+.ao3-range-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+}
+
+.ao3-filter-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-block-start: 8px;
+  border-block-start: 1px solid var(--md-sys-color-outline-variant);
+}
+
+.ao3-filter-actions .button--filled {
+  flex: 1 1 auto;
+}
+
+/* --------------------------------------------------------------------------
+   Live tag autocomplete chip input (`.ao3-ac`)
+   -------------------------------------------------------------------------- */
+.ao3-ac {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-inline-size: 0;
+}
+
+.ao3-ac__box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-block-size: 40px;
+  padding: 5px 8px;
+  border: 1px solid var(--md-sys-color-outline);
+  border-radius: var(--md-sys-shape-sm);
+  background: var(--md-sys-color-surface);
+  cursor: text;
+}
+
+.ao3-ac__box:focus-within {
+  border-color: var(--md-sys-color-primary);
+  outline: 1px solid var(--md-sys-color-primary);
+}
+
+.ao3-ac__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-inline-size: 100%;
+  padding: 2px 6px 2px 9px;
+  border-radius: var(--md-sys-shape-full);
+  background: var(--md-sys-color-secondary-container);
+  color: var(--md-sys-color-on-secondary-container);
+  font: var(--md-sys-typescale-label-medium);
+}
+
+.ao3-ac__chip-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ao3-ac__chip-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 18px;
+  block-size: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--md-sys-shape-full);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.ao3-ac__chip-remove:hover {
+  background: color-mix(in srgb, var(--md-sys-color-on-secondary-container) 14%, transparent);
+}
+
+.ao3-ac__chip-remove .md-icon {
+  inline-size: 12px;
+  block-size: 12px;
+}
+
+.ao3-ac__input {
+  flex: 1 1 110px;
+  min-inline-size: 80px;
+  padding: 3px 2px;
+  border: 0;
+  background: transparent;
+  color: var(--md-sys-color-on-surface);
+  font: var(--md-sys-typescale-body-medium);
+  outline: none;
+}
+
+.ao3-ac__menu {
+  position: absolute;
+  inset-inline: 0;
+  inset-block-start: calc(100% + 4px);
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  max-block-size: 240px;
+  overflow-y: auto;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--md-sys-shape-md);
+  background: var(--md-sys-color-surface-container-high);
+  box-shadow: var(--md-sys-elevation-2, 0 4px 12px rgb(0 0 0 / 0.2));
+}
+
+.ao3-ac__menu[hidden] {
+  display: none;
+}
+
+.ao3-ac__option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: var(--md-sys-shape-xs);
+  color: var(--md-sys-color-on-surface);
+  font: var(--md-sys-typescale-body-small);
+  cursor: pointer;
+}
+
+.ao3-ac__option:hover,
+.ao3-ac__option.is-active {
+  background: var(--md-sys-color-secondary-container);
+  color: var(--md-sys-color-on-secondary-container);
+}
+
+.ao3-ac__status {
+  padding: 6px 10px;
+  color: var(--md-sys-color-on-surface-variant);
+  font: var(--md-sys-typescale-body-small);
+}
+
+/* --------------------------------------------------------------------------
+   Clickable tag flow, color-coded chips, author links & "+N more" button
+   -------------------------------------------------------------------------- */
+.ao3-tag-flow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.ao3-tag-chip--rating {
+  background: var(--md-sys-color-surface-container-highest);
+  color: var(--md-sys-color-on-surface-variant);
+  border-color: transparent;
+  cursor: pointer;
+}
+
+.ao3-tag-chip--rating:hover {
+  border-color: var(--md-sys-color-primary);
+  background: var(--md-sys-color-secondary-container);
+  color: var(--md-sys-color-on-secondary-container);
+}
+
+.ao3-chip-row .ao3-tag-chip--rating {
+  padding: 2px 10px;
+  font: var(--md-sys-typescale-label-small);
+  white-space: nowrap;
+}
+
+.ao3-tag-chip--character {
+  background: color-mix(in srgb, var(--md-sys-color-primary-container) 60%, var(--md-sys-color-surface-container));
+  color: var(--md-sys-color-on-primary-container);
+  border-color: transparent;
+}
+
+.ao3-tag-chip--freeform {
+  background: var(--md-sys-color-surface-container);
+  color: var(--md-sys-color-on-surface-variant);
+  border-color: var(--md-sys-color-outline-variant);
+}
+
+.ao3-tag-chip--hidden {
+  display: none;
+}
+
+.ao3-tag-more-btn {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border: 1px dashed var(--md-sys-color-outline);
+  border-radius: var(--md-sys-shape-full);
+  background: transparent;
+  color: var(--md-sys-color-primary);
+  font: var(--md-sys-typescale-label-medium);
+  cursor: pointer;
+}
+
+.ao3-tag-more-btn:hover {
+  background: var(--md-sys-color-surface-container-high);
+}
+
+.ao3-author-link {
+  color: var(--md-sys-color-on-surface-variant);
+  text-decoration: none;
+}
+
+.ao3-author-link:hover {
+  color: var(--md-sys-color-primary);
+  text-decoration: underline;
+}
+
+.ao3-fandom-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+/* --------------------------------------------------------------------------
+   Full Work Search form grid & Tag Browse header helpers
+   -------------------------------------------------------------------------- */
+.ao3-work-search-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: 12px 16px;
+  min-inline-size: 0;
+}
+
+.ao3-canonical-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  padding: 10px 14px;
+  border: 1px solid var(--md-sys-color-primary);
+  border-radius: var(--md-sys-shape-md);
+  background: color-mix(in srgb, var(--md-sys-color-primary-container) 35%, var(--md-sys-color-surface-container-low));
+  color: var(--md-sys-color-on-surface);
+  font: var(--md-sys-typescale-body-medium);
+}
+
+.ao3-tag-header-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+}
+
+.ao3-inline-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  color: var(--md-sys-color-on-surface);
+  font: var(--md-sys-typescale-label-large);
+}
+
+.ao3-reader-work-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-block-end: 10px;
+  border-block-end: 1px solid var(--md-sys-color-outline-variant);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ao3-filter-drawer-toggle__chevron {
+    transition: none;
+  }
+}

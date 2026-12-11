@@ -19,6 +19,14 @@ pub struct AdminTranslationDefault {
     pub api_key: Option<String>,
 }
 
+fn default_flaresolverr_mode() -> String {
+    "off".to_string()
+}
+
+fn default_flaresolverr_url() -> String {
+    consts::FLARESOLVERR_DEFAULT_URL.to_string()
+}
+
 /// Runtime configuration for `Ao3Service`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ao3Config {
@@ -31,6 +39,12 @@ pub struct Ao3Config {
     pub translation_enabled: bool,
     pub translation_allow_remote: bool,
     pub default_translation: Option<AdminTranslationDefault>,
+    #[serde(default = "default_flaresolverr_mode")]
+    pub flaresolverr_mode: String,
+    #[serde(default = "default_flaresolverr_url")]
+    pub flaresolverr_url: String,
+    #[serde(default)]
+    pub flaresolverr_allow_remote: bool,
 }
 
 impl Default for Ao3Config {
@@ -45,6 +59,9 @@ impl Default for Ao3Config {
             translation_enabled: true,
             translation_allow_remote: false,
             default_translation: None,
+            flaresolverr_mode: default_flaresolverr_mode(),
+            flaresolverr_url: default_flaresolverr_url(),
+            flaresolverr_allow_remote: false,
         }
     }
 }

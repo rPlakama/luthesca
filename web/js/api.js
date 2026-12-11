@@ -89,7 +89,10 @@ export function apiUrl(path, query) {
     for (const [key, value] of Object.entries(query)) {
       if (value === undefined || value === null || value === "") continue;
       if (Array.isArray(value)) {
-        for (const entry of value) url.searchParams.append(key, String(entry));
+        for (const entry of value) {
+          if (entry === undefined || entry === null || entry === "") continue;
+          url.searchParams.append(key, String(entry));
+        }
       } else {
         url.searchParams.set(key, String(value));
       }
@@ -548,6 +551,7 @@ export const ao3 = {
   cached: (query = {}, opts = {}) => requestData("/ao3/cached", { ...opts, query }),
   continueReading: (query = {}, opts = {}) => requestData("/ao3/continue", { ...opts, query }),
   search: (query = {}, opts = {}) => requestData("/ao3/search", { ...opts, query }),
+  tagWorks: (tag, query = {}, opts = {}) => requestData(`/ao3/tags/${enc(tag)}/works`, { ...opts, query }),
   tags: (query = {}, opts = {}) => requestData("/ao3/tags", { ...opts, query }),
   fandoms: (medium, opts = {}) => requestData("/ao3/fandoms", { ...opts, query: typeof medium === "string" ? { medium } : medium }),
   autocomplete: (kind, term, opts = {}) => requestData("/ao3/autocomplete", { ...opts, query: { kind, term } }),

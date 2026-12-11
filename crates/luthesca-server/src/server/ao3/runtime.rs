@@ -12,7 +12,7 @@ use std::sync::Arc;
 use dashmap::DashMap;
 use luthesca_ao3::{
     AdminTranslationDefault, Ao3Config, Ao3Error, Ao3Service, CheckpointMode, SecretCipher,
-    TranslationJobState, TranslationProgress,
+    SolverMode, TranslationJobState, TranslationProgress, validate_solver_url,
 };
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -67,6 +67,9 @@ pub struct Ao3ConfigView {
     pub default_translation_endpoint: String,
     pub default_translation_model: String,
     pub has_default_api_key: bool,
+    pub flaresolverr_mode: String,
+    pub flaresolverr_url: String,
+    pub flaresolverr_allow_remote: bool,
 }
 
 /// Patch body accepted by `PATCH /api/v1/admin/external/ao3`.
@@ -85,6 +88,9 @@ pub struct Ao3ConfigPatch {
     pub default_translation_model: Option<String>,
     pub default_translation_api_key: Option<String>,
     pub clear_default_translation_api_key: Option<bool>,
+    pub flaresolverr_mode: Option<String>,
+    pub flaresolverr_url: Option<String>,
+    pub flaresolverr_allow_remote: Option<bool>,
 }
 
 /// JSON blob stored in `external_connectors.config_json`.
@@ -108,6 +114,20 @@ struct PersistedAo3Config {
     default_translation_endpoint: String,
     #[serde(default)]
     default_translation_model: String,
+    #[serde(default = "default_flaresolverr_mode")]
+    flaresolverr_mode: String,
+    #[serde(default = "default_flaresolverr_url")]
+    flaresolverr_url: String,
+    #[serde(default)]
+    flaresolverr_allow_remote: bool,
+}
+
+fn default_flaresolverr_mode() -> String {
+    "off".to_owned()
+}
+
+fn default_flaresolverr_url() -> String {
+    luthesca_ao3::consts::FLARESOLVERR_DEFAULT_URL.to_owned()
 }
 
 fn default_spacing_ms() -> u64 {
@@ -138,6 +158,9 @@ impl Default for PersistedAo3Config {
             default_translation_engine: default_engine(),
             default_translation_endpoint: String::new(),
             default_translation_model: String::new(),
+            flaresolverr_mode: default_flaresolverr_mode(),
+            flaresolverr_url: default_flaresolverr_url(),
+            flaresolverr_allow_remote: false,
         }
     }
 }
@@ -248,6 +271,15 @@ impl Ao3Runtime {
             api_key,
         );
 
+        let flaresolverr_mode = SolverMode::parse_str(&persisted.flaresolverr_mode)
+            .as_str()
+            .to_owned();
+        let flaresolverr_url = if persisted.flaresolverr_url.trim().is_empty() {
+            default_flaresolverr_url()
+        } else {
+            persisted.flaresolverr_url
+        };
+
         let next = Ao3Config {
             enabled: enabled != 0,
             writes_enabled: persisted.allow_writes,
@@ -266,6 +298,9 @@ impl Ao3Runtime {
             translation_enabled: persisted.translation_enabled,
             translation_allow_remote: persisted.allow_remote_local_models,
             default_translation,
+            flaresolverr_mode,
+            flaresolverr_url,
+            flaresolverr_allow_remote: persisted.flaresolverr_allow_remote,
         };
         *self.config.write() = next;
         Ok(())
@@ -414,6 +449,41 @@ impl Ao3Runtime {
             None => None,
         };
 
+        let flaresolverr_mode = match patch.flaresolverr_mode {
+            Some(raw) => match raw.trim().to_ascii_lowercase().as_str() {
+                "" | "off" => "off".to_owned(),
+                "auto" => "auto".to_owned(),
+                "on" => "on".to_owned(),
+                _ => {
+                    return Err(ApiError::BadRequest(
+                        "flaresolverr_mode must be off, auto, or on",
+                    ));
+                }
+            },
+            None => current.flaresolverr_mode.clone(),
+        };
+        let flaresolverr_allow_remote = patch
+            .flaresolverr_allow_remote
+            .unwrap_or(current.flaresolverr_allow_remote);
+        let flaresolverr_url_touched = patch.flaresolverr_url.is_some();
+        let raw_solver_url = match patch.flaresolverr_url {
+            Some(raw) => {
+                let trimmed = raw.trim().to_owned();
+                if trimmed.is_empty() {
+                    default_flaresolverr_url()
+                } else {
+                    trimmed
+                }
+            }
+            None => current.flaresolverr_url.clone(),
+        };
+        let flaresolverr_url = if flaresolverr_mode != "off" || flaresolverr_url_touched {
+            validate_solver_url(&raw_solver_url, flaresolverr_allow_remote)
+                .map_err(|err| super::map_ao3_error("ao3 flaresolverr url", err))?
+        } else {
+            raw_solver_url
+        };
+
         let default_translation = build_default_translation(&engine, &endpoint, &model, api_key);
         let next = Ao3Config {
             enabled,
@@ -425,6 +495,9 @@ impl Ao3Runtime {
             translation_enabled,
             translation_allow_remote,
             default_translation,
+            flaresolverr_mode: flaresolverr_mode.clone(),
+            flaresolverr_url: flaresolverr_url.clone(),
+            flaresolverr_allow_remote,
         };
 
         let persisted = PersistedAo3Config {
@@ -437,6 +510,9 @@ impl Ao3Runtime {
             default_translation_engine: engine,
             default_translation_endpoint: endpoint,
             default_translation_model: model,
+            flaresolverr_mode,
+            flaresolverr_url,
+            flaresolverr_allow_remote,
         };
         let config_json = serde_json::to_string(&persisted).map_err(|_| ApiError::Internal)?;
         let now = now_ms();
@@ -551,6 +627,9 @@ fn config_view_from(cfg: &Ao3Config) -> Ao3ConfigView {
         default_translation_endpoint: tr.map(|t| t.endpoint_url.clone()).unwrap_or_default(),
         default_translation_model: tr.map(|t| t.model.clone()).unwrap_or_default(),
         has_default_api_key: tr.and_then(|t| t.api_key.as_ref()).is_some(),
+        flaresolverr_mode: cfg.flaresolverr_mode.clone(),
+        flaresolverr_url: cfg.flaresolverr_url.clone(),
+        flaresolverr_allow_remote: cfg.flaresolverr_allow_remote,
     }
 }
 

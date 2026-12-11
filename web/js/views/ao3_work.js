@@ -21,24 +21,13 @@ import {
   renderSanitizedHtml,
   renderSessionBanner,
 } from "./ao3_session.js";
+import { renderAuthorLinks, renderTagChip } from "./ao3_cards.js";
 
-function tagGroup(label, tags, ctx, variant = "") {
+function tagGroup(label, tags, variant = "") {
   if (!Array.isArray(tags) || tags.length === 0) return null;
   const chips = h("div", { class: "ao3-chip-row" });
   for (const tag of tags) {
-    const link = h("a", {
-      class: `ao3-tag-chip${variant ? ` ao3-tag-chip--${variant}` : ""}`,
-      attrs: { href: `/ao3?tab=search&tag=${encodeURIComponent(tag)}` },
-      text: tag,
-      on: {
-        click: (event) => {
-          if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-          event.preventDefault();
-          ctx.navigate(`/ao3?tab=search&tag=${encodeURIComponent(tag)}`);
-        },
-      },
-    });
-    chips.append(link);
+    chips.append(renderTagChip(tag, variant));
   }
   return h("div", { class: "ao3-tag-group" },
     h("span", { class: "ao3-tag-group__label", text: label }),
@@ -230,7 +219,7 @@ export async function renderAo3Work(ctx) {
           work.restricted ? badge("Restricted", "warn") : null,
         ),
         h("h1", { class: "page-title", text: work.title }),
-        h("p", { class: "page-subtitle", text: `by ${work.authorLine}` }),
+        renderAuthorLinks(work.authors, { className: "page-subtitle" }),
       ),
       h("div", { class: "page-actions" },
         button("Back", { variant: "text", icon: "back", onClick: () => ctx.navigate("/ao3") }),
@@ -280,13 +269,13 @@ export async function renderAo3Work(ctx) {
     // Tags
     const tagsCard = h("section", { class: "settings-card stack", attrs: { "aria-label": "Tags" } },
       h("h2", { class: "settings-card__title", text: "Tags & metadata" }),
-      tagGroup("Rating", work.rating ? [work.rating] : [], ctx, "rating"),
-      tagGroup("Archive Warnings", work.warnings, ctx, "warning"),
-      tagGroup("Categories", work.categories, ctx),
-      tagGroup("Fandoms", work.fandoms, ctx, "fandom"),
-      tagGroup("Relationships", work.relationships, ctx, "relationship"),
-      tagGroup("Characters", work.characters, ctx),
-      tagGroup("Additional Tags", work.additionalTags, ctx),
+      tagGroup("Rating", work.rating ? [work.rating] : [], "rating"),
+      tagGroup("Archive Warnings", work.warnings, "warning"),
+      tagGroup("Categories", work.categories),
+      tagGroup("Fandoms", work.fandoms, "fandom"),
+      tagGroup("Relationships", work.relationships, "relationship"),
+      tagGroup("Characters", work.characters, "character"),
+      tagGroup("Additional Tags", work.additionalTags, "freeform"),
     );
     page.append(tagsCard);
 

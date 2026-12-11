@@ -8,6 +8,46 @@ use tokio::sync::Mutex;
 
 use crate::error::{Ao3Error, Result};
 
+/// Typed write actions governed by [`WriteGovernor`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WriteAction {
+    Kudos,
+    Subscribe,
+    Unsubscribe,
+    Reading,
+    Bookmark,
+    BookmarkEdit,
+    BookmarkDelete,
+    Comment,
+    CommentEdit,
+    CommentDelete,
+    PostWork,
+    EditWork,
+    DeleteWork,
+    SaveChapter,
+}
+
+impl WriteAction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Kudos => "kudos",
+            Self::Subscribe => "subscribe",
+            Self::Unsubscribe => "unsubscribe",
+            Self::Reading => "reading",
+            Self::Bookmark => "bookmark",
+            Self::BookmarkEdit => "bookmark_edit",
+            Self::BookmarkDelete => "bookmark_delete",
+            Self::Comment => "comment",
+            Self::CommentEdit => "comment_edit",
+            Self::CommentDelete => "comment_delete",
+            Self::PostWork => "post_work",
+            Self::EditWork => "edit_work",
+            Self::DeleteWork => "delete_work",
+            Self::SaveChapter => "save_chapter",
+        }
+    }
+}
+
 /// Action budgets as `(max actions, window)`.
 fn budget(action: &str) -> (usize, Duration) {
     match action {
@@ -15,6 +55,8 @@ fn budget(action: &str) -> (usize, Duration) {
         "comment_edit" | "comment_delete" | "bookmark_edit" | "bookmark_delete" => {
             (10, Duration::from_secs(3_600))
         }
+        "post_work" | "publish_draft" | "delete_work" => (5, Duration::from_secs(3_600)),
+        "edit_work" | "save_chapter" | "update_chapter" => (15, Duration::from_secs(3_600)),
         "kudos" => (10, Duration::from_secs(60)),
         "subscribe" | "unsubscribe" | "reading" | "bookmark" => (20, Duration::from_secs(60)),
         _ => (10, Duration::from_secs(60)),
@@ -94,6 +136,16 @@ impl WriteGovernor {
             times.push_back(at);
         }
         Ok(())
+    }
+
+    /// Acquires the right to execute a typed [`WriteAction`].
+    pub async fn begin_action(&self, action: WriteAction) -> Result<()> {
+        self.begin(action.as_str()).await
+    }
+
+    /// Records upstream `Retry-After` for a typed [`WriteAction`].
+    pub async fn record_retry_after_action(&self, action: WriteAction, retry_after: Option<u64>) {
+        self.record_retry_after(action.as_str(), retry_after).await;
     }
 
     /// Records upstream `Retry-After` so subsequent attempts for `action` park.

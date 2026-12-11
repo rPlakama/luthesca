@@ -26,6 +26,7 @@ import {
   renderSanitizedHtml,
 } from "./ao3_session.js";
 import { openTranslateSettingsDialog } from "./ao3_translate.js";
+import { renderAuthorLinks, renderTagChip } from "./ao3_cards.js";
 
 const AO3_API_BASE = "/api/v1/ao3";
 
@@ -337,8 +338,8 @@ export async function renderAo3Reader(ctx) {
     const summaryHtml = (showTranslated && ch?.translatedSummaryHtml) ? ch.translatedSummaryHtml : ch?.summaryHtml;
     const beforeHtml = (showTranslated && ch?.translatedNotesBeforeHtml) ? ch.translatedNotesBeforeHtml : ch?.notesBeforeHtml;
     const afterHtml = (showTranslated && ch?.translatedNotesAfterHtml) ? ch.translatedNotesAfterHtml : ch?.notesAfterHtml;
-    const hasNotes = Boolean(summaryHtml || beforeHtml || afterHtml);
-
+    const hasMeta = work.authors.length > 0 || work.fandoms.length > 0 || work.relationships.length > 0 || work.additionalTags.length > 0;
+    const hasNotes = Boolean(summaryHtml || beforeHtml || afterHtml || hasMeta);
     notesToggleBtn.disabled = !hasNotes;
     if (!hasNotes) {
       notesOpen = false;
@@ -346,32 +347,29 @@ export async function renderAo3Reader(ctx) {
       notesToggleBtn.setAttribute("aria-expanded", "false");
       return;
     }
-
     const closeNotesBtn = button("Close", {
-      variant: "text",
-      icon: "close",
+      variant: "text", icon: "close",
       onClick: () => {
         notesOpen = false;
         notesPanel.hidden = true;
         notesToggleBtn.setAttribute("aria-expanded", "false");
       },
     });
-    const header = h("div", { class: "ao3-row-between" },
-      h("h2", { class: "settings-card__title", text: `Chapter ${currentChapter} notes` }),
-      closeNotesBtn,
-    );
-    notesPanel.append(header);
-
+    notesPanel.append(h("div", { class: "ao3-row-between" }, h("h2", { class: "settings-card__title", text: `Chapter ${currentChapter} info & notes` }), closeNotesBtn));
+    if (hasMeta) {
+      const chips = h("div", { class: "ao3-tag-flow" },
+        ...work.fandoms.map((t) => renderTagChip(t, "fandom")),
+        ...work.relationships.slice(0, 4).map((t) => renderTagChip(t, "relationship")),
+        ...work.characters.slice(0, 4).map((t) => renderTagChip(t, "character")),
+        ...work.additionalTags.slice(0, 6).map((t) => renderTagChip(t, "freeform")),
+      );
+      notesPanel.append(h("div", { class: "ao3-reader-work-meta" }, renderAuthorLinks(work.authors), chips));
+    }
     const appendBlock = (title, html) => {
       if (!html) return;
       const body = h("div", { class: "ao3-prose-snippet" });
       renderSanitizedHtml(body, html);
-      notesPanel.append(
-        h("div", { class: "ao3-note-block" },
-          h("h3", { class: "field__label", text: title }),
-          body,
-        ),
-      );
+      notesPanel.append(h("div", { class: "ao3-note-block" }, h("h3", { class: "field__label", text: title }), body));
     };
     appendBlock("Chapter Summary", summaryHtml);
     appendBlock("Beginning Notes", beforeHtml);

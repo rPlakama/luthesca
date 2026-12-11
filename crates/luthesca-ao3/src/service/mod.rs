@@ -1,5 +1,6 @@
 //! High-level `Ao3Service` facade for `luthesca-server`.
 
+mod author_api;
 mod browse;
 mod translate_api;
 mod works_db;
@@ -18,7 +19,9 @@ use crate::config::Ao3Config;
 use crate::cookie_file::parse_cookie_file;
 use crate::crypto::{SecretCipher, SecretString};
 use crate::db::{Ao3Db, CheckpointMode};
-use crate::diag::{HttpErrorEvent, list_http_errors, record_http_error};
+use crate::diag::{
+    Ao3Diagnostics, HttpErrorEvent, list_http_errors, record_http_error, sanitize_path,
+};
 use crate::error::{Ao3Error, Result};
 use crate::governor::WriteGovernor;
 use crate::images::{CachedImage, ImageFetcher, load_cached_image, rewrite_image_srcs};
@@ -26,10 +29,16 @@ use crate::parser::comments::{ParsedComments, parse_comments_page};
 use crate::parser::html::sanitize_userstuff_html;
 use crate::parser::work::{Chapter, WorkPage, parse_work_page};
 use crate::session::{AccountSession, SessionState, SessionStatus};
+use crate::solver::{
+    Solver, SolverDiagnostics, SolverGate, SolverMode, SolverStatus, is_cloudflare_challenge,
+};
 use crate::time::now_secs;
 use crate::translate::jobs::TranslationRunner;
 
-pub use browse::{AutocompleteHit, LiveListKind, LiveListPayload};
+pub use browse::{
+    AutocompleteHit, LiveListKind, LiveListPayload, TagWorksResult, unescape_ao3_tag_param,
+};
+pub use works_db::{CachedFacets, CachedWorksFilter};
 pub use writes_api::{BookmarkCreateRequest, CommentEditGuard};
 
 /// Reading progress for one `(account_id, work_id)`.
@@ -60,8 +69,18 @@ pub struct CachedWorkSummary {
     pub title: String,
     pub authors: Vec<String>,
     pub fandoms: Vec<String>,
+    #[serde(default)]
+    pub relationships: Vec<String>,
+    #[serde(default)]
+    pub characters: Vec<String>,
+    #[serde(default)]
+    pub additional_tags: Vec<String>,
     pub rating: Option<String>,
     pub language: Option<String>,
+    #[serde(default)]
+    pub published_at: Option<String>,
+    #[serde(default)]
+    pub complete: Option<bool>,
     pub word_count: Option<u64>,
     pub chapter_count: usize,
     pub restricted: bool,
@@ -77,6 +96,7 @@ pub struct Ao3Service {
     governor: WriteGovernor,
     sessions: AsyncMutex<HashMap<i64, Arc<AsyncMutex<AccountSession>>>>,
     anon_client: AsyncMutex<Ao3Client>,
+    solver_gate: AsyncMutex<SolverGate>,
     translation: TranslationRunner,
     error_sink: ErrorSink,
 }
@@ -120,6 +140,7 @@ impl Ao3Service {
             governor,
             sessions: AsyncMutex::new(HashMap::new()),
             anon_client: AsyncMutex::new(anon_client),
+            solver_gate: AsyncMutex::new(SolverGate::default()),
             translation: TranslationRunner::new(),
             error_sink,
         })
@@ -150,6 +171,42 @@ impl Ao3Service {
 
     pub async fn diagnostics(&self, limit: i64) -> Result<Vec<HttpErrorEvent>> {
         list_http_errors(self.db.pool(), limit).await
+    }
+
+    pub async fn solver_diagnostics(&self) -> SolverDiagnostics {
+        let cfg = self.config();
+        let mut gate = self.solver_gate.lock().await;
+        gate.diagnostics(&cfg)
+    }
+
+    pub async fn full_diagnostics(&self, limit: i64) -> Result<Ao3Diagnostics> {
+        let recent_errors = list_http_errors(self.db.pool(), limit).await?;
+        let solver = self.solver_diagnostics().await;
+        Ok(Ao3Diagnostics {
+            recent_errors,
+            solver,
+        })
+    }
+
+    pub async fn probe_solver(&self) -> SolverStatus {
+        let cfg = self.config();
+        let mode = SolverMode::parse_str(&cfg.flaresolverr_mode);
+        let status = match Solver::from_config(&cfg) {
+            Ok(solver) => solver.probe().await,
+            Err(err) => {
+                let mut gate = self.solver_gate.lock().await;
+                gate.record_failure(&err.to_string());
+                SolverStatus {
+                    mode,
+                    reachable: false,
+                    version: None,
+                    checked_at: now_secs(),
+                }
+            }
+        };
+        let mut gate = self.solver_gate.lock().await;
+        gate.set_status(status.clone());
+        status
     }
 
     pub(crate) fn ensure_enabled(&self) -> Result<Ao3Config> {
@@ -387,8 +444,13 @@ impl Ao3Service {
                     title,
                     authors: serde_json::from_str(&authors_json).unwrap_or_default(),
                     fandoms: serde_json::from_str(&fandoms_json).unwrap_or_default(),
+                    relationships: Vec::new(),
+                    characters: Vec::new(),
+                    additional_tags: Vec::new(),
                     rating,
                     language,
+                    published_at: None,
+                    complete: None,
                     word_count: word_count.and_then(|v| u64::try_from(v).ok()),
                     chapter_count: usize::try_from(chapter_count).unwrap_or(1),
                     restricted: restricted != 0,
@@ -413,8 +475,13 @@ impl Ao3Service {
                     title: work.title,
                     authors: work.authors,
                     fandoms: work.fandoms,
+                    relationships: work.relationships,
+                    characters: work.characters,
+                    additional_tags: work.additional_tags,
                     rating: work.rating,
                     language: work.language,
+                    published_at: work.published_at,
+                    complete: work.complete,
                     word_count: work.word_count,
                     chapter_count: work.chapter_count,
                     restricted: work.restricted,
@@ -581,7 +648,7 @@ impl Ao3Service {
     }
 
     pub(crate) async fn fetch_get(&self, account_id: Option<i64>, path: &str) -> Result<Response> {
-        if let Some(aid) = account_id {
+        let resp = if let Some(aid) = account_id {
             let sess_arc = self.get_or_load_session(aid).await?;
             let mut sess = sess_arc.lock().await;
             if sess.state() != SessionState::LoggedOut && sess.client().jar().is_complete() {
@@ -590,11 +657,88 @@ impl Ao3Service {
                 if resp.jar_changed {
                     let _ = sess.save_to_db(self.db.pool(), self.cipher.as_ref()).await;
                 }
-                return Ok(resp);
+                resp
+            } else {
+                drop(sess);
+                let mut anon = self.anon_client.lock().await;
+                anon.get(path).await?
+            }
+        } else {
+            let mut anon = self.anon_client.lock().await;
+            anon.get(path).await?
+        };
+
+        let cfg = self.config();
+        if SolverMode::parse_str(&cfg.flaresolverr_mode).is_enabled()
+            && is_cloudflare_challenge(
+                resp.status,
+                &resp.body,
+                resp.server_header.as_deref(),
+                resp.cf_ray.as_deref(),
+            )
+            && let Some(solved) = self.try_solve_get(path, &cfg).await
+        {
+            return Ok(solved);
+        }
+        Ok(resp)
+    }
+
+    async fn try_solve_get(&self, path: &str, cfg: &Ao3Config) -> Option<Response> {
+        {
+            let mut gate = self.solver_gate.lock().await;
+            if let Err(err) = gate.check_and_reserve() {
+                gate.record_failure(&err.to_string());
+                return None;
             }
         }
-        let mut anon = self.anon_client.lock().await;
-        anon.get(path).await
+        let solver = match Solver::from_config(cfg) {
+            Ok(s) => s,
+            Err(err) => {
+                let mut gate = self.solver_gate.lock().await;
+                gate.record_failure(&err.to_string());
+                return None;
+            }
+        };
+        let url = format!("{}{}", cfg.normalized_base_url(), path);
+        match solver.solve_get(&url, &[]).await {
+            Ok(outcome) => {
+                {
+                    let mut gate = self.solver_gate.lock().await;
+                    gate.record_success(None);
+                }
+                let set_cookies: Vec<String> = outcome
+                    .cookies
+                    .iter()
+                    .filter(|c| matches!(c.name.as_str(), "cf_clearance" | "__cf_bm"))
+                    .map(|c| format!("{}={}; Path=/", c.name, c.value.expose()))
+                    .collect();
+                if !set_cookies.is_empty() {
+                    let mut anon = self.anon_client.lock().await;
+                    let mut jar = anon.jar().clone();
+                    jar.apply_all(set_cookies.iter().map(String::as_str));
+                    anon.set_jar(jar);
+                }
+                Some(Response {
+                    status: outcome.status,
+                    location: None,
+                    retry_after: None,
+                    body: outcome.html,
+                    set_cookies,
+                    jar_changed: false,
+                    method: "GET".to_string(),
+                    path: sanitize_path(path),
+                    latency_ms: outcome.latency_ms,
+                    server_header: None,
+                    cf_ray: None,
+                    content_type: Some("text/html".to_string()),
+                })
+            }
+            Err(err) => {
+                let mut gate = self.solver_gate.lock().await;
+                gate.record_failure(&err.to_string());
+                None
+            }
+        }
     }
 
     async fn verify_restricted_access(&self, account_id: Option<i64>, work_id: &str) -> Result<()> {

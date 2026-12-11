@@ -9,7 +9,15 @@ use sqlx::SqlitePool;
 
 use crate::consts::HTTP_ERROR_LOG_RETENTION;
 use crate::error::{Ao3Error, Result};
+use crate::solver::SolverDiagnostics;
 use crate::time::{format_rfc3339, now_secs};
+
+/// Combined AO3 diagnostics snapshot (recent HTTP errors + FlareSolverr status/budget).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ao3Diagnostics {
+    pub recent_errors: Vec<HttpErrorEvent>,
+    pub solver: SolverDiagnostics,
+}
 
 const MAX_PATH_CHARS: usize = 200;
 const MAX_MESSAGE_CHARS: usize = 300;

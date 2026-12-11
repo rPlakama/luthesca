@@ -4,15 +4,15 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{Extension, Json, Path, Query};
+use axum::extract::{Extension, Json, Path, Query, RawQuery};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
-use luthesca_ao3::{LiveListKind, LiveListPayload, LiveSearchQuery, SecretString};
+use luthesca_ao3::{LiveListKind, LiveListPayload, SecretString};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::map_ao3_error;
+use super::{map_ao3_error, parse_ao3_search_query, parse_cached_works_query};
 use crate::server::auth::Authenticated;
 use crate::server::services::Services;
 use crate::server::{ApiError, AppState};
@@ -29,6 +29,7 @@ pub(super) fn router() -> Router<AppState> {
         .route("/api/v1/ao3/cached", get(list_cached))
         .route("/api/v1/ao3/continue", get(continue_reading))
         .route("/api/v1/ao3/search", get(live_search))
+        .route("/api/v1/ao3/tags/{tag}/works", get(tag_works))
         .route("/api/v1/ao3/tags", get(search_tags))
         .route("/api/v1/ao3/fandoms", get(list_fandoms))
         .route("/api/v1/ao3/autocomplete", get(autocomplete))
@@ -112,33 +113,41 @@ async fn logout_session(
     Ok(Json(json!({ "session": status })))
 }
 
-#[derive(Debug, Default, Deserialize)]
-struct CachedQuery {
-    q: Option<String>,
-    limit: Option<i64>,
-    offset: Option<i64>,
-}
-
 async fn list_cached(
     Extension(services): Extension<Arc<Services>>,
     Authenticated(session): Authenticated,
-    Query(query): Query<CachedQuery>,
+    RawQuery(raw): RawQuery,
 ) -> Result<Json<Value>, ApiError> {
     let svc = services.ao3.service().await?;
-    let _aid = services.ao3.ao3_account_id(&session.account.id);
-    let limit = query.limit.unwrap_or(60).clamp(1, 200);
-    let offset = query.offset.unwrap_or(0).max(0);
-    let works = match query.q.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(q) => svc
-            .search_cached_fts(q, limit)
+    let aid = services.ao3.ao3_account_id(&session.account.id);
+    let (filter, include_facets) = parse_cached_works_query(raw.as_deref());
+    let (works, total) = svc
+        .list_cached_works_filtered(Some(aid), &filter)
+        .await
+        .map_err(|e| map_ao3_error("ao3 list cached", e))?;
+    let page = filter.page.max(1);
+    let limit = filter.limit.clamp(1, 200);
+    let has_next = (page as usize).saturating_mul(limit as usize) < total;
+    if include_facets {
+        let facets = svc
+            .cached_library_facets(Some(aid))
             .await
-            .map_err(|e| map_ao3_error("ao3 search cached", e))?,
-        None => svc
-            .list_cached_works(limit, offset)
-            .await
-            .map_err(|e| map_ao3_error("ao3 list cached", e))?,
-    };
-    Ok(Json(json!({ "works": works })))
+            .map_err(|e| map_ao3_error("ao3 cached facets", e))?;
+        Ok(Json(json!({
+            "works": works,
+            "total": total,
+            "page": page,
+            "has_next": has_next,
+            "facets": facets,
+        })))
+    } else {
+        Ok(Json(json!({
+            "works": works,
+            "total": total,
+            "page": page,
+            "has_next": has_next,
+        })))
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -161,24 +170,6 @@ async fn continue_reading(
     Ok(Json(json!({ "items": items })))
 }
 
-#[derive(Debug, Default, Deserialize)]
-struct Ao3SearchParams {
-    q: Option<String>,
-    tag: Option<String>,
-    title: Option<String>,
-    creator: Option<String>,
-    fandom: Option<String>,
-    rating: Option<String>,
-    complete: Option<String>,
-    language: Option<String>,
-    sort: Option<String>,
-    direction: Option<String>,
-    words_from: Option<String>,
-    words_to: Option<String>,
-    page: Option<i64>,
-    refresh: Option<String>,
-}
-
 fn is_refresh(raw: Option<&str>) -> bool {
     matches!(raw, Some("1" | "true" | "yes"))
 }
@@ -186,56 +177,82 @@ fn is_refresh(raw: Option<&str>) -> bool {
 async fn live_search(
     Extension(services): Extension<Arc<Services>>,
     Authenticated(session): Authenticated,
-    Query(params): Query<Ao3SearchParams>,
+    RawQuery(raw): RawQuery,
 ) -> Result<Json<Value>, ApiError> {
     let svc = services.ao3.service().await?;
     let aid = services.ao3.ao3_account_id(&session.account.id);
-    let page = params.page.unwrap_or(1).max(1);
-    let force_refresh = is_refresh(params.refresh.as_deref());
-    let lsq = LiveSearchQuery {
-        query: params.q.unwrap_or_default(),
-        title: params.title,
-        creator: params.creator,
-        fandom: params.fandom,
-        rating: params.rating,
-        complete: params.complete,
-        language: params.language,
-        sort: params.sort,
-        direction: params.direction,
-        page,
-        ..LiveSearchQuery::default()
-    };
+    let parsed = parse_ao3_search_query(raw.as_deref());
 
-    let res = match params
-        .tag
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        Some(tag) => svc
-            .tag_works(
-                Some(aid),
-                tag,
-                &lsq,
-                params.words_from.as_deref(),
-                params.words_to.as_deref(),
-                page,
-                force_refresh,
-            )
-            .await
-            .map_err(|e| map_ao3_error("ao3 tag works", e))?,
-        None => svc
-            .live_search(Some(aid), &lsq, page, force_refresh)
-            .await
-            .map_err(|e| map_ao3_error("ao3 live search", e))?,
+    let (canonical_tag, res) = match parsed.tag.as_deref() {
+        Some(tag) => {
+            let tw = svc
+                .tag_works(
+                    Some(aid),
+                    tag,
+                    &parsed.query,
+                    parsed.words_from.as_deref(),
+                    parsed.words_to.as_deref(),
+                    parsed.page,
+                    parsed.refresh,
+                )
+                .await
+                .map_err(|e| map_ao3_error("ao3 tag works", e))?;
+            (tw.canonical_tag, tw.results)
+        }
+        None => {
+            let r = svc
+                .live_search(Some(aid), &parsed.query, parsed.page, parsed.refresh)
+                .await
+                .map_err(|e| map_ao3_error("ao3 live search", e))?;
+            (None, r)
+        }
     };
-    let has_next = res.works.len() >= 20 && (page as usize) * 20 < res.total;
+    let has_next = res.works.len() >= 20 && (parsed.page as usize) * 20 < res.total;
     Ok(Json(json!({
+        "canonical_tag": canonical_tag,
         "summary": res.summary,
         "total": res.total,
         "works": res.works,
         "facets": res.facets,
-        "page": page,
+        "page": parsed.page,
+        "has_next": has_next,
+    })))
+}
+
+async fn tag_works(
+    Extension(services): Extension<Arc<Services>>,
+    Authenticated(session): Authenticated,
+    Path(tag_raw): Path<String>,
+    RawQuery(raw): RawQuery,
+) -> Result<Json<Value>, ApiError> {
+    let tag = tag_raw.trim();
+    if tag.is_empty() {
+        return Err(ApiError::BadRequest("tag must not be empty"));
+    }
+    let svc = services.ao3.service().await?;
+    let aid = services.ao3.ao3_account_id(&session.account.id);
+    let parsed = parse_ao3_search_query(raw.as_deref());
+    let tw = svc
+        .tag_works(
+            Some(aid),
+            tag,
+            &parsed.query,
+            parsed.words_from.as_deref(),
+            parsed.words_to.as_deref(),
+            parsed.page,
+            parsed.refresh,
+        )
+        .await
+        .map_err(|e| map_ao3_error("ao3 tag works", e))?;
+    let has_next = tw.results.works.len() >= 20 && (parsed.page as usize) * 20 < tw.results.total;
+    Ok(Json(json!({
+        "tag": tag,
+        "canonical_tag": tw.canonical_tag,
+        "summary": tw.results.summary,
+        "total": tw.results.total,
+        "works": tw.results.works,
+        "facets": tw.results.facets,
+        "page": parsed.page,
         "has_next": has_next,
     })))
 }
@@ -358,6 +375,8 @@ async fn live_list(
         "subscriptions" => LiveListKind::Subscriptions,
         "history" => LiveListKind::History,
         "marked-for-later" | "marked_for_later" => LiveListKind::MarkedForLater,
+        "my_works" | "my-works" => LiveListKind::MyWorks,
+        "my_drafts" | "my-drafts" => LiveListKind::MyDrafts,
         _ => return Err(ApiError::BadRequest("unknown AO3 list kind")),
     };
     let svc = services.ao3.service().await?;
@@ -416,6 +435,24 @@ async fn live_list(
                 .collect();
             json!({
                 "kind": kind_raw,
+                "page": page,
+                "total_pages": p.total_pages,
+                "has_next": page < p.total_pages,
+                "items": p.items,
+                "works": works,
+            })
+        }
+        LiveListPayload::MyWorks(p) => {
+            let works: Vec<Value> = p
+                .items
+                .iter()
+                .filter_map(|item| serde_json::to_value(&item.work).ok())
+                .collect();
+            json!({
+                "kind": match kind {
+                    LiveListKind::MyDrafts => "my_drafts",
+                    _ => "my_works",
+                },
                 "page": page,
                 "total_pages": p.total_pages,
                 "has_next": page < p.total_pages,

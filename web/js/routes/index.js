@@ -122,6 +122,12 @@ export const ROUTES = [
     view: lazy(() => import("../views/ao3_session.js"), "renderAo3Session"),
   },
   {
+    name: "ao3-tag",
+    path: "/ao3/tags/:tag",
+    title: "AO3 Tag",
+    view: lazy(() => import("../views/ao3_tag.js"), "renderAo3Tag"),
+  },
+  {
     name: "ao3-work",
     path: "/ao3/works/:id",
     title: "AO3 Work",

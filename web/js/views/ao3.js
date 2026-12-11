@@ -2,27 +2,29 @@
  * Luthesca — AO3 Hub (`/ao3`).
  *
  * Five-tab surface:
- *   1. Cached Library (`GET /api/v1/ao3/cached`)
- *   2. Search & Browse with Sort/Filter + Autocomplete (`GET /api/v1/ao3/search`)
+ *   1. Cached Library (`GET /api/v1/ao3/cached` + local facet sidebar)
+ *   2. Search & Browse (full Work Search form + autocomplete + pagination)
  *   3. Fandoms & Tags (`GET /api/v1/ao3/fandoms`, `GET /api/v1/ao3/tags`)
- *   4. My Lists: Bookmarks, Subscriptions, Marked for Later, History (`GET /api/v1/ao3/lists/:kind`)
+ *   4. My Lists: Bookmarks, Subscriptions, Marked for Later, History
  *   5. Audit Log (`GET /api/v1/ao3/audit`)
- *
- * Includes a non-blocking "Sign in to AO3" banner, quick open-by-ID/URL bar,
- * and Translation Settings trigger when translation is enabled.
  *
  * No bundler, no framework, no inline handlers, no untrusted innerHTML.
  */
 
 import { api } from "../api.js";
-import {
-  badge, button, clear, emptyState, errorState, formatCount, formatTime, h,
-  pct, progressLinear, svg,
-} from "./ui.js";
-import {
-  ao3ErrorText, normalizeAo3Work, normalizeSession, renderSanitizedHtml, renderSessionBanner,
-} from "./ao3_session.js";
+import { badge, button, clear, emptyState, errorState, formatCount, formatTime, h, svg } from "./ui.js";
+import { ao3ErrorText, normalizeAo3Work, normalizeSession, renderSessionBanner } from "./ao3_session.js";
 import { openTranslateSettingsDialog } from "./ao3_translate.js";
+import { renderAo3WorkCard, tagHref } from "./ao3_cards.js";
+import {
+  AO3_LANGUAGES,
+  CATEGORY_OPTIONS,
+  LIVE_SORT_OPTIONS,
+  RATING_OPTIONS,
+  WARNING_OPTIONS,
+  createTagAutocompleteInput,
+  renderCachedFilterSidebar,
+} from "./ao3_filters.js";
 
 const TABS = [
   { id: "cached", label: "Cached Library", icon: "library" },
@@ -30,25 +32,6 @@ const TABS = [
   { id: "fandoms", label: "Fandoms & Tags", icon: "filter" },
   { id: "lists", label: "My Lists", icon: "bookmark" },
   { id: "audit", label: "Audit Log", icon: "history" },
-];
-
-const SORT_OPTIONS = [
-  { value: "revised_at", label: "Date Updated" },
-  { value: "kudos_count", label: "Kudos" },
-  { value: "bookmarks_count", label: "Bookmarks" },
-  { value: "hits", label: "Hits" },
-  { value: "word_count", label: "Word Count" },
-  { value: "created_at", label: "Date Posted" },
-  { value: "title_to_sort_on", label: "Title" },
-];
-
-const RATING_OPTIONS = [
-  { value: "", label: "Any rating" },
-  { value: "10", label: "General Audiences" },
-  { value: "11", label: "Teen And Up Audiences" },
-  { value: "12", label: "Mature" },
-  { value: "13", label: "Explicit" },
-  { value: "9", label: "Not Rated" },
 ];
 
 const MEDIA_OPTIONS = [
@@ -71,90 +54,32 @@ function parseWorkIdInput(raw) {
   return match ? match[1] : null;
 }
 
-function workListCard(work, ctx) {
-  const resumeCh = Number(work.progress?.chapter_idx ?? work.progress?.chapterIdx ?? 0) || 0;
-  const progressVal = pct(work.progress);
-  const workHref = `/ao3/works/${encodeURIComponent(work.id)}`;
-  const readHref = `/ao3/read/${encodeURIComponent(work.id)}/${resumeCh > 0 ? resumeCh : 1}`;
+function splitCsvTags(raw) {
+  return String(raw ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+}
 
-  const card = h("article", { class: "ao3-work-card" });
-  const titleLink = h("a", {
-    class: "ao3-work-card__title",
-    attrs: { href: workHref },
-    text: work.title,
-    on: {
-      click: (event) => {
-        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-        event.preventDefault();
-        ctx.navigate(workHref);
-      },
-    },
-  });
-
-  const badges = h("div", { class: "ao3-chip-row" },
-    work.rating ? badge(work.rating) : null,
-    work.complete === true ? badge("Complete", "ok") : (work.complete === false ? badge("WIP", "warn") : null),
-    work.restricted ? badge("Restricted", "warn") : null,
-  );
-
-  const metaParts = [];
-  if (work.wordCount !== null) metaParts.push(`${formatCount(work.wordCount)} words`);
-  metaParts.push(`${work.chapterCount} ch.`);
-  if (work.kudos !== null) metaParts.push(`${formatCount(work.kudos)} kudos`);
-  if (work.language) metaParts.push(work.language);
-
-  card.append(
-    h("div", { class: "ao3-work-card__head" },
-      h("div", { class: "ao3-work-card__titles" },
-        titleLink,
-        h("p", { class: "ao3-work-card__author muted", text: `by ${work.authorLine}` }),
-      ),
-      badges,
-    ),
-  );
-
-  if (work.fandoms.length > 0) {
-    card.append(h("p", { class: "ao3-work-card__fandoms", text: work.fandoms.slice(0, 3).join(" · ") }));
+function makeSelect(options, selected, ariaLabel) {
+  const el = h("select", { class: "select-field", attrs: { "aria-label": ariaLabel } });
+  const cur = String(selected ?? "");
+  for (const opt of options) {
+    const o = h("option", { value: opt.value, text: opt.label });
+    if (opt.value === cur) o.selected = true;
+    el.append(o);
   }
+  return el;
+}
 
-  if (work.summary) {
-    const snippet = h("div", { class: "ao3-work-card__summary" });
-    renderSanitizedHtml(snippet, work.summary);
-    card.append(snippet);
+function makeField(label, control) {
+  return h("div", { class: "field" }, h("label", { class: "field__label", text: label }), control);
+}
+
+function extractList(raw, keys) {
+  if (Array.isArray(raw)) return raw;
+  if (!raw || typeof raw !== "object") return [];
+  for (const key of keys) {
+    if (Array.isArray(raw[key])) return raw[key];
   }
-
-  const tags = [...work.relationships.slice(0, 2), ...work.characters.slice(0, 3), ...work.additionalTags.slice(0, 4)];
-  if (tags.length > 0) {
-    const tagRow = h("div", { class: "ao3-chip-row" });
-    for (const tag of tags) {
-      tagRow.append(h("span", { class: "ao3-tag-chip ao3-tag-chip--static", text: tag }));
-    }
-    card.append(tagRow);
-  }
-
-  if (progressVal > 0 || resumeCh > 0) {
-    card.append(
-      h("div", { class: "ao3-work-card__progress" },
-        progressLinear(progressVal, `Reading progress for ${work.title}`),
-        h("span", { class: "muted", text: resumeCh > 0 ? `Ch. ${resumeCh}` : `${Math.round(progressVal)}%` }),
-      ),
-    );
-  }
-
-  card.append(
-    h("div", { class: "ao3-work-card__foot" },
-      h("span", { class: "muted", text: metaParts.join(" · ") }),
-      h("div", { class: "ao3-actions-row" },
-        button("Details", { variant: "text", onClick: () => ctx.navigate(workHref) }),
-        button(resumeCh > 1 ? `Continue Ch. ${resumeCh}` : "Read", {
-          variant: "tonal",
-          icon: "play",
-          onClick: () => ctx.navigate(readHref),
-        }),
-      ),
-    ),
-  );
-  return card;
+  return [];
 }
 
 /** Renders `/ao3`. */
@@ -166,24 +91,52 @@ export async function renderAo3(ctx) {
   ctx.root.append(view);
   ctx.setTitle("AO3");
 
+  const q = ctx.query ?? {};
   const validTab = (id) => (TABS.some((t) => t.id === id) ? id : "cached");
-  let activeTab = validTab(ctx.query?.tab);
-  let activeListKind = LIST_KINDS.some((k) => k.id === ctx.query?.list) ? ctx.query.list : "bookmarks";
+  let activeTab = validTab(q.tab || (q.creator || q.q || q.tag ? "search" : "cached"));
+  let activeListKind = LIST_KINDS.some((k) => k.id === q.list) ? q.list : "bookmarks";
   let session = normalizeSession(null);
 
+  const cachedState = {
+    q: "",
+    sort: "updated",
+    complete: "",
+    rating: "",
+    fandom: "",
+    author: "",
+    tag: "",
+    language: "",
+  };
+
   const searchState = {
-    q: String(ctx.query?.q ?? ""),
-    tag: String(ctx.query?.tag ?? ""),
-    sort: String(ctx.query?.sort ?? "revised_at"),
-    rating: String(ctx.query?.rating ?? ""),
-    complete: String(ctx.query?.complete ?? ""),
-    language: String(ctx.query?.language ?? ""),
-    page: Math.max(1, Number(ctx.query?.page) || 1),
+    q: String(q.q ?? ""),
+    title: String(q.title ?? ""),
+    creator: String(q.creator ?? ""),
+    fandom: String(q.fandom ?? ""),
+    characters: String(q.characters ?? ""),
+    relationships: String(q.relationships ?? ""),
+    additional_tags: String(q.additional_tags ?? q.tag ?? ""),
+    rating: String(q.rating ?? ""),
+    warning: String(q.warning ?? ""),
+    category: String(q.category ?? ""),
+    language: String(q.language ?? ""),
+    complete: String(q.complete ?? ""),
+    crossover: String(q.crossover ?? ""),
+    single_chapter: q.single_chapter === "1" || q.single_chapter === "true",
+    words_from: String(q.words_from ?? ""),
+    words_to: String(q.words_to ?? ""),
+    date: String(q.date ?? ""),
+    kudos_min: String(q.kudos_min ?? ""),
+    hits_min: String(q.hits_min ?? ""),
+    comments_min: String(q.comments_min ?? ""),
+    bookmarks_min: String(q.bookmarks_min ?? ""),
+    sort: String(q.sort ?? "revised_at"),
+    direction: String(q.direction ?? "desc"),
+    page: Math.max(1, Number(q.page) || 1),
   };
 
   try {
-    const rawSession = await api.ao3.session.get({ signal: ctx.signal });
-    session = normalizeSession(rawSession);
+    session = normalizeSession(await api.ao3.session.get({ signal: ctx.signal }));
   } catch (error) {
     if (error?.name === "AbortError") return;
   }
@@ -208,24 +161,22 @@ export async function renderAo3(ctx) {
     ctx.navigate(`/ao3/works/${encodeURIComponent(id)}`);
   });
 
-  const headerActions = h("div", { class: "page-actions" },
-    quickForm,
-    ctx.features?.ao3TranslationEnabled
-      ? button("Translation", { variant: "outlined", icon: "settings", onClick: () => openTranslateSettingsDialog(ctx) })
-      : null,
-    button(session.usable ? `@${session.username || "AO3"}` : "AO3 Account", {
-      variant: session.usable ? "tonal" : "filled",
-      icon: "account",
-      onClick: () => ctx.navigate("/ao3/session"),
-    }),
-  );
-
   const header = h("header", { class: "page-header" },
     h("div", { class: "page-header__text" },
       h("h1", { class: "page-title", text: "Archive of Our Own" }),
       h("p", { class: "page-subtitle", text: "Browse, cache, read, and translate AO3 works inside Luthesca." }),
     ),
-    headerActions,
+    h("div", { class: "page-actions" },
+      quickForm,
+      ctx.features?.ao3TranslationEnabled
+        ? button("Translation", { variant: "outlined", icon: "settings", onClick: () => openTranslateSettingsDialog(ctx) })
+        : null,
+      button(session.usable ? `@${session.username || "AO3"}` : "AO3 Account", {
+        variant: session.usable ? "tonal" : "filled",
+        icon: "account",
+        onClick: () => ctx.navigate("/ao3/session"),
+      }),
+    ),
   );
   page.append(header);
 
@@ -253,9 +204,16 @@ export async function renderAo3(ctx) {
     const params = new URLSearchParams();
     params.set("tab", activeTab);
     if (activeTab === "search") {
-      if (searchState.q) params.set("q", searchState.q);
-      if (searchState.tag) params.set("tag", searchState.tag);
+      for (const key of [
+        "q", "title", "creator", "fandom", "characters", "relationships", "additional_tags",
+        "rating", "warning", "category", "language", "complete", "crossover",
+        "words_from", "words_to", "date", "kudos_min", "hits_min", "comments_min", "bookmarks_min",
+      ]) {
+        if (searchState[key]) params.set(key, searchState[key]);
+      }
+      if (searchState.single_chapter) params.set("single_chapter", "1");
       if (searchState.sort && searchState.sort !== "revised_at") params.set("sort", searchState.sort);
+      if (searchState.direction && searchState.direction !== "desc") params.set("direction", searchState.direction);
       if (searchState.page > 1) params.set("page", String(searchState.page));
     } else if (activeTab === "lists") {
       params.set("list", activeListKind);
@@ -283,143 +241,243 @@ export async function renderAo3(ctx) {
     if (activeTab === "audit") return renderAuditTab();
   }
 
-  /* ---- 1. Cached Library ---- */
+  /* ---- 1. Cached Library (2-column browse + local facet sidebar) ---- */
   async function renderCachedTab() {
-    const filterInput = h("input", {
-      class: "text-field",
-      type: "search",
-      attrs: { placeholder: "Filter cached AO3 works by title, author, or tag…", "aria-label": "Filter cached works" },
-    });
     const listWrap = h("div", { class: "ao3-work-list" });
-    const toolbar = h("div", { class: "ao3-toolbar" },
-      filterInput,
-      button("Refresh", { variant: "outlined", icon: "refresh", onClick: () => loadCached(filterInput.value) }),
+    const sidebarSlot = h("div");
+    const layout = h("div", { class: "ao3-browse-layout" },
+      h("div", { class: "ao3-browse-main" }, listWrap),
+      sidebarSlot,
     );
-    panel.append(toolbar, listWrap);
+    panel.append(layout);
 
-    let debounceTimer = 0;
-    filterInput.addEventListener("input", () => {
-      clearTimeout(debounceTimer);
-      debounceTimer = setTimeout(() => void loadCached(filterInput.value), 220);
-    });
-    ctx.onDispose(() => clearTimeout(debounceTimer));
-
-    async function loadCached(q = "") {
+    async function loadCached() {
       clear(listWrap);
       listWrap.append(h("p", { class: "muted", text: "Loading cached AO3 library…" }));
       try {
-        const raw = await api.ao3.cached({ q: String(q).trim() || undefined, limit: 60 }, { signal: ctx.signal });
+        const raw = await api.ao3.cached({
+          q: cachedState.q || undefined,
+          sort: cachedState.sort || undefined,
+          complete: cachedState.complete || undefined,
+          rating: cachedState.rating || undefined,
+          fandom: cachedState.fandom || undefined,
+          author: cachedState.author || undefined,
+          tag: cachedState.tag || undefined,
+          language: cachedState.language || undefined,
+          include_facets: 1,
+          limit: 100,
+        }, { signal: ctx.signal });
+
         const items = extractList(raw, ["works", "items", "cached"]).map(normalizeAo3Work).filter(Boolean);
+        clear(sidebarSlot);
+        sidebarSlot.append(
+          renderCachedFilterSidebar({
+            facets: raw?.facets ?? {},
+            state: cachedState,
+            onChange: (next) => {
+              Object.assign(cachedState, next);
+              void loadCached();
+            },
+            onClear: () => {
+              Object.assign(cachedState, {
+                q: "", sort: "updated", complete: "", rating: "",
+                fandom: "", author: "", tag: "", language: "",
+              });
+              void loadCached();
+            },
+          }),
+        );
+
         clear(listWrap);
         if (items.length === 0) {
+          const hasFilter = Boolean(
+            cachedState.q || cachedState.rating || cachedState.fandom || cachedState.author ||
+            cachedState.tag || cachedState.language || cachedState.complete,
+          );
           listWrap.append(emptyState({
-            title: q ? "No matching cached works" : "No cached AO3 works yet",
-            text: q
-              ? "Try a different filter or search live on AO3."
+            title: hasFilter ? "No matching cached works" : "No cached AO3 works yet",
+            text: hasFilter
+              ? "Try clearing some filters or searching live on AO3."
               : "Search & Browse or open a work by ID to cache it for offline reading.",
             icon: "archive",
             action: button("Search AO3", { variant: "tonal", icon: "search", onClick: () => selectTab("search") }),
           }));
           return;
         }
-        for (const work of items) listWrap.append(workListCard(work, ctx));
+        for (const work of items) listWrap.append(renderAo3WorkCard(work, ctx));
       } catch (error) {
         if (error?.name === "AbortError") return;
         clear(listWrap);
-        listWrap.append(errorState({ title: "Could not load cached works", text: ao3ErrorText(error), onRetry: () => loadCached(q) }));
+        listWrap.append(errorState({ title: "Could not load cached works", text: ao3ErrorText(error), onRetry: () => loadCached() }));
       }
     }
 
     await loadCached();
   }
 
-  /* ---- 2. Search & Browse ---- */
+  /* ---- 2. Search & Browse (Full AO3 Work Search) ---- */
   async function renderSearchTab() {
-    const qInput = h("input", { class: "text-field", type: "search", attrs: { placeholder: "Keywords, title, author…" } });
-    qInput.value = searchState.q;
+    const textInput = (val, placeholder, type = "text") => {
+      const el = h("input", { class: "text-field", type, attrs: { placeholder } });
+      el.value = String(val ?? "");
+      return el;
+    };
 
-    const tagInput = h("input", {
-      class: "text-field",
-      type: "text",
-      attrs: { placeholder: "Fandom, ship, or tag…", list: "ao3-tag-suggestions", autocomplete: "off" },
+    const qInput = textInput(searchState.q, "Any field keywords…", "search");
+    const titleInput = textInput(searchState.title, "Work title…");
+    const creatorInput = textInput(searchState.creator, "Author / pseud…");
+    const dateInput = textInput(searchState.date, "e.g. > 1 year ago or 2024-01-01");
+    const wordsFromInput = textInput(searchState.words_from, "Min words", "number");
+    const wordsToInput = textInput(searchState.words_to, "Max words", "number");
+    const kudosMinInput = textInput(searchState.kudos_min, "Min kudos", "number");
+    const hitsMinInput = textInput(searchState.hits_min, "Min hits", "number");
+    const commentsMinInput = textInput(searchState.comments_min, "Min comments", "number");
+    const bookmarksMinInput = textInput(searchState.bookmarks_min, "Min bookmarks", "number");
+
+    const fandomAc = createTagAutocompleteInput({
+      kind: "fandom", placeholder: "Add fandoms…", initialTags: splitCsvTags(searchState.fandom), signal: ctx.signal,
     });
-    tagInput.value = searchState.tag;
-    const dataList = h("datalist", { id: "ao3-tag-suggestions" });
-
-    let acTimer = 0;
-    tagInput.addEventListener("input", () => {
-      clearTimeout(acTimer);
-      const term = tagInput.value.trim();
-      if (term.length < 2) return;
-      acTimer = setTimeout(async () => {
-        try {
-          const raw = await api.ao3.autocomplete("tag", term, { signal: ctx.signal });
-          const items = extractList(raw, ["items", "results", "suggestions", "tags"]);
-          clear(dataList);
-          for (const entry of items.slice(0, 12)) {
-            const name = typeof entry === "string" ? entry : String(entry?.name ?? entry?.id ?? "");
-            if (name) dataList.append(h("option", { value: name }));
-          }
-        } catch { /* autocomplete is best-effort */ }
-      }, 280);
+    const charAc = createTagAutocompleteInput({
+      kind: "character", placeholder: "Add characters…", initialTags: splitCsvTags(searchState.characters), signal: ctx.signal,
     });
-    ctx.onDispose(() => clearTimeout(acTimer));
+    const relAc = createTagAutocompleteInput({
+      kind: "relationship", placeholder: "Add relationships…", initialTags: splitCsvTags(searchState.relationships), signal: ctx.signal,
+    });
+    const freeformAc = createTagAutocompleteInput({
+      kind: "freeform", placeholder: "Add additional tags…", initialTags: splitCsvTags(searchState.additional_tags), signal: ctx.signal,
+    });
 
-    const sortSelect = h("select", { class: "select-field", attrs: { "aria-label": "Sort by" } });
-    for (const opt of SORT_OPTIONS) {
-      const el = h("option", { value: opt.value, text: opt.label });
-      if (opt.value === searchState.sort) el.selected = true;
-      sortSelect.append(el);
-    }
+    const ratingSelect = makeSelect(RATING_OPTIONS, searchState.rating, "Rating");
+    const warningSelect = makeSelect(WARNING_OPTIONS, searchState.warning, "Archive Warning");
+    const categorySelect = makeSelect(CATEGORY_OPTIONS, searchState.category, "Category");
+    const langSelect = makeSelect(AO3_LANGUAGES, searchState.language, "Language");
+    const completeSelect = makeSelect([
+      { value: "", label: "All works" },
+      { value: "T", label: "Complete only" },
+      { value: "F", label: "In progress only" },
+    ], searchState.complete, "Completion");
+    const crossoverSelect = makeSelect([
+      { value: "", label: "Include crossovers" },
+      { value: "F", label: "Exclude crossovers" },
+      { value: "T", label: "Only crossovers" },
+    ], searchState.crossover, "Crossovers");
+    const sortSelect = makeSelect(LIVE_SORT_OPTIONS, searchState.sort, "Sort by");
+    const dirSelect = makeSelect([
+      { value: "desc", label: "Descending" },
+      { value: "asc", label: "Ascending" },
+    ], searchState.direction, "Sort direction");
 
-    const ratingSelect = h("select", { class: "select-field", attrs: { "aria-label": "Rating" } });
-    for (const opt of RATING_OPTIONS) {
-      const el = h("option", { value: opt.value, text: opt.label });
-      if (opt.value === searchState.rating) el.selected = true;
-      ratingSelect.append(el);
-    }
+    const singleChapCb = h("input", { type: "checkbox" });
+    singleChapCb.checked = searchState.single_chapter;
 
-    const completeSelect = h("select", { class: "select-field", attrs: { "aria-label": "Completion status" } },
-      h("option", { value: "", text: "All works" }),
-      h("option", { value: "T", text: "Complete only" }),
-      h("option", { value: "F", text: "In progress only" }),
+    const hasAdvanced = Boolean(
+      searchState.warning || searchState.category || searchState.crossover || searchState.single_chapter ||
+      searchState.words_from || searchState.words_to || searchState.date ||
+      searchState.kudos_min || searchState.hits_min || searchState.comments_min || searchState.bookmarks_min,
     );
-    completeSelect.value = searchState.complete;
-
-    const langInput = h("input", { class: "text-field", type: "text", attrs: { placeholder: "Language (e.g. en)" } });
-    langInput.value = searchState.language;
+    const advancedDetails = h("details", { class: "ao3-filter-group" },
+      h("summary", { class: "ao3-filter-group__summary" }, h("span", { text: "More search options (warnings, stats, word count, dates)" })),
+      h("div", { class: "ao3-filter-group__body" },
+        h("div", { class: "ao3-work-search-grid" },
+          makeField("Warning", warningSelect),
+          makeField("Category", categorySelect),
+          makeField("Crossovers", crossoverSelect),
+          makeField("Date", dateInput),
+          makeField("Words from", wordsFromInput),
+          makeField("Words to", wordsToInput),
+          makeField("Min kudos", kudosMinInput),
+          makeField("Min hits", hitsMinInput),
+          makeField("Min comments", commentsMinInput),
+          makeField("Min bookmarks", bookmarksMinInput),
+        ),
+        h("label", { class: "ao3-checkbox-row" }, singleChapCb, h("span", { text: "Single chapter works only" })),
+      ),
+    );
+    if (hasAdvanced) advancedDetails.open = true;
 
     const resultsWrap = h("div", { class: "ao3-work-list" });
     const pagerWrap = h("div", { class: "ao3-pager" });
 
     const form = h("form", { class: "settings-card stack" },
-      h("div", { class: "ao3-form-grid" },
-        h("div", { class: "field" }, h("label", { class: "field__label", text: "Query" }), qInput),
-        h("div", { class: "field" }, h("label", { class: "field__label", text: "Tag / Fandom" }), tagInput, dataList),
+      h("div", { class: "ao3-work-search-grid" },
+        makeField("Any field", qInput),
+        makeField("Title", titleInput),
+        makeField("Author / Creator", creatorInput),
       ),
-      h("div", { class: "ao3-filter-row" },
-        sortSelect,
-        ratingSelect,
-        completeSelect,
-        langInput,
+      h("div", { class: "ao3-form-grid" },
+        makeField("Fandoms", fandomAc.element),
+        makeField("Relationships", relAc.element),
+        makeField("Characters", charAc.element),
+        makeField("Additional Tags", freeformAc.element),
+      ),
+      h("div", { class: "ao3-work-search-grid" },
+        makeField("Rating", ratingSelect),
+        makeField("Completion", completeSelect),
+        makeField("Language", langSelect),
+        makeField("Sort by", sortSelect),
+        makeField("Direction", dirSelect),
+      ),
+      advancedDetails,
+      h("div", { class: "ao3-actions-row" },
         button("Search AO3", { variant: "filled", icon: "search", type: "submit" }),
+        button("Reset", {
+          variant: "text",
+          onClick: () => {
+            Object.assign(searchState, {
+              q: "", title: "", creator: "", fandom: "", characters: "", relationships: "", additional_tags: "",
+              rating: "", warning: "", category: "", language: "", complete: "", crossover: "", single_chapter: false,
+              words_from: "", words_to: "", date: "", kudos_min: "", hits_min: "", comments_min: "", bookmarks_min: "",
+              sort: "revised_at", direction: "desc", page: 1,
+            });
+            syncUrl();
+            void renderTab();
+          },
+        }),
       ),
     );
 
     form.addEventListener("submit", (event) => {
       event.preventDefault();
-      searchState.q = qInput.value.trim();
-      searchState.tag = tagInput.value.trim();
-      searchState.sort = sortSelect.value;
-      searchState.rating = ratingSelect.value;
-      searchState.complete = completeSelect.value;
-      searchState.language = langInput.value.trim();
-      searchState.page = 1;
+      Object.assign(searchState, {
+        q: qInput.value.trim(),
+        title: titleInput.value.trim(),
+        creator: creatorInput.value.trim(),
+        fandom: fandomAc.getTags().join(","),
+        characters: charAc.getTags().join(","),
+        relationships: relAc.getTags().join(","),
+        additional_tags: freeformAc.getTags().join(","),
+        rating: ratingSelect.value,
+        warning: warningSelect.value,
+        category: categorySelect.value,
+        language: langSelect.value,
+        complete: completeSelect.value,
+        crossover: crossoverSelect.value,
+        single_chapter: singleChapCb.checked,
+        words_from: wordsFromInput.value.trim(),
+        words_to: wordsToInput.value.trim(),
+        date: dateInput.value.trim(),
+        kudos_min: kudosMinInput.value.trim(),
+        hits_min: hitsMinInput.value.trim(),
+        comments_min: commentsMinInput.value.trim(),
+        bookmarks_min: bookmarksMinInput.value.trim(),
+        sort: sortSelect.value,
+        direction: dirSelect.value,
+        page: 1,
+      });
       syncUrl();
       void runSearch();
     });
 
     panel.append(form, resultsWrap, pagerWrap);
+
+    const hasCriteria = () => Boolean(
+      searchState.q || searchState.title || searchState.creator || searchState.fandom ||
+      searchState.characters || searchState.relationships || searchState.additional_tags ||
+      searchState.rating || searchState.warning || searchState.category || searchState.language ||
+      searchState.complete || searchState.crossover || searchState.single_chapter ||
+      searchState.words_from || searchState.words_to || searchState.date ||
+      searchState.kudos_min || searchState.hits_min || searchState.comments_min || searchState.bookmarks_min,
+    );
 
     async function runSearch() {
       clear(resultsWrap);
@@ -428,13 +486,31 @@ export async function renderAo3(ctx) {
       try {
         const raw = await api.ao3.search({
           q: searchState.q || undefined,
-          tag: searchState.tag || undefined,
-          sort: searchState.sort || undefined,
+          title: searchState.title || undefined,
+          creator: searchState.creator || undefined,
+          fandom: searchState.fandom || undefined,
+          characters: searchState.characters || undefined,
+          relationships: searchState.relationships || undefined,
+          additional_tags: searchState.additional_tags || undefined,
           rating: searchState.rating || undefined,
-          complete: searchState.complete || undefined,
+          warning: searchState.warning || undefined,
+          category: searchState.category || undefined,
           language: searchState.language || undefined,
+          complete: searchState.complete || undefined,
+          crossover: searchState.crossover || undefined,
+          single_chapter: searchState.single_chapter ? "1" : undefined,
+          words_from: searchState.words_from || undefined,
+          words_to: searchState.words_to || undefined,
+          date: searchState.date || undefined,
+          kudos_min: searchState.kudos_min || undefined,
+          hits_min: searchState.hits_min || undefined,
+          comments_min: searchState.comments_min || undefined,
+          bookmarks_min: searchState.bookmarks_min || undefined,
+          sort: searchState.sort || undefined,
+          direction: searchState.direction || undefined,
           page: searchState.page,
         }, { signal: ctx.signal });
+
         const items = extractList(raw, ["works", "results", "items"]).map(normalizeAo3Work).filter(Boolean);
         const total = raw?.total ?? raw?.total_results ?? null;
         const hasNext = Boolean(raw?.has_next ?? raw?.hasNext ?? (items.length >= 20));
@@ -445,12 +521,12 @@ export async function renderAo3(ctx) {
         if (items.length === 0) {
           resultsWrap.append(emptyState({
             title: "No AO3 works matched",
-            text: "Try broadening your query, tag, or filters.",
+            text: "Try broadening your query, tags, or filters.",
             icon: "search",
           }));
           return;
         }
-        for (const work of items) resultsWrap.append(workListCard(work, ctx));
+        for (const work of items) resultsWrap.append(renderAo3WorkCard(work, ctx));
 
         pagerWrap.append(
           button("Previous", {
@@ -483,23 +559,22 @@ export async function renderAo3(ctx) {
       }
     }
 
-    if (searchState.q || searchState.tag) {
+    if (hasCriteria()) {
       await runSearch();
     } else {
       resultsWrap.append(emptyState({
         title: "Search Archive of Our Own",
-        text: "Enter keywords or a fandom/tag above to browse live AO3 results.",
+        text: "Enter keywords, an author, or fandom/character/relationship tags above to browse live AO3 results.",
         icon: "search",
       }));
     }
   }
 
-  /* ---- 3. Fandoms & Tags ---- */
+  /* ---- 3. Fandoms & Tags (links directly to /ao3/tags/:tag) ---- */
   async function renderFandomsTab() {
     const mediumSelect = h("select", { class: "select-field", attrs: { "aria-label": "Medium" } });
-    for (const medium of MEDIA_OPTIONS) {
-      mediumSelect.append(h("option", { value: medium, text: medium }));
-    }
+    for (const medium of MEDIA_OPTIONS) mediumSelect.append(h("option", { value: medium, text: medium }));
+
     const tagSearchInput = h("input", {
       class: "text-field",
       type: "search",
@@ -511,34 +586,22 @@ export async function renderAo3(ctx) {
     );
     const outWrap = h("div", { class: "ao3-tag-grid" });
 
-    const controls = h("div", { class: "settings-card stack" },
-      h("div", { class: "ao3-form-grid" },
-        h("div", { class: "field" },
-          h("label", { class: "field__label", text: "Browse fandoms by medium" }),
-          mediumSelect,
-        ),
-        h("div", { class: "field" },
-          h("label", { class: "field__label", text: "Or search tags" }),
-          tagSearchForm,
+    panel.append(
+      h("div", { class: "settings-card stack" },
+        h("div", { class: "ao3-form-grid" },
+          makeField("Browse fandoms by medium", mediumSelect),
+          makeField("Or search tags", tagSearchForm),
         ),
       ),
+      outWrap,
     );
-    panel.append(controls, outWrap);
-
-    const openTagInSearch = (name) => {
-      searchState.tag = name;
-      searchState.q = "";
-      searchState.page = 1;
-      selectTab("search");
-    };
 
     async function loadFandoms() {
       clear(outWrap);
       outWrap.append(h("p", { class: "muted", text: `Loading ${mediumSelect.value} fandoms…` }));
       try {
         const raw = await api.ao3.fandoms(mediumSelect.value, { signal: ctx.signal });
-        const items = extractList(raw, ["fandoms", "tags", "items"]);
-        renderTagEntries(items, "No fandoms returned for this category.");
+        renderTagEntries(extractList(raw, ["fandoms", "tags", "items"]), "No fandoms returned for this category.");
       } catch (error) {
         if (error?.name === "AbortError") return;
         clear(outWrap);
@@ -546,17 +609,16 @@ export async function renderAo3(ctx) {
       }
     }
 
-    async function loadTags(q) {
+    async function loadTags(term) {
       clear(outWrap);
       outWrap.append(h("p", { class: "muted", text: "Searching AO3 tags…" }));
       try {
-        const raw = await api.ao3.tags({ q }, { signal: ctx.signal });
-        const items = extractList(raw, ["tags", "items", "results"]);
-        renderTagEntries(items, "No matching AO3 tags found.");
+        const raw = await api.ao3.tags({ q: term }, { signal: ctx.signal });
+        renderTagEntries(extractList(raw, ["tags", "items", "results"]), "No matching AO3 tags found.");
       } catch (error) {
         if (error?.name === "AbortError") return;
         clear(outWrap);
-        outWrap.append(errorState({ title: "Could not search tags", text: ao3ErrorText(error), onRetry: () => loadTags(q) }));
+        outWrap.append(errorState({ title: "Could not search tags", text: ao3ErrorText(error), onRetry: () => loadTags(term) }));
       }
     }
 
@@ -571,10 +633,9 @@ export async function renderAo3(ctx) {
         if (!name) continue;
         const count = typeof entry === "object" ? (entry?.count ?? entry?.work_count ?? null) : null;
         outWrap.append(
-          h("button", {
+          h("a", {
             class: "ao3-tag-card",
-            type: "button",
-            on: { click: () => openTagInSearch(name) },
+            attrs: { href: tagHref(name), "data-nav-link": "" },
           },
           h("span", { class: "ao3-tag-card__name", text: name }),
           count !== null ? h("span", { class: "muted", text: `${formatCount(count)} works` }) : null,
@@ -586,8 +647,8 @@ export async function renderAo3(ctx) {
     mediumSelect.addEventListener("change", () => void loadFandoms());
     tagSearchForm.addEventListener("submit", (event) => {
       event.preventDefault();
-      const q = tagSearchInput.value.trim();
-      if (q) void loadTags(q);
+      const term = tagSearchInput.value.trim();
+      if (term) void loadTags(term);
       else void loadFandoms();
     });
 
@@ -653,7 +714,7 @@ export async function renderAo3(ctx) {
           }));
           return;
         }
-        for (const work of items) listWrap.append(workListCard(work, ctx));
+        for (const work of items) listWrap.append(renderAo3WorkCard(work, ctx));
         pagerWrap.append(
           button("Previous", {
             variant: "outlined",
@@ -719,15 +780,6 @@ export async function renderAo3(ctx) {
   }
 
   await renderTab();
-}
-
-function extractList(raw, keys) {
-  if (Array.isArray(raw)) return raw;
-  if (!raw || typeof raw !== "object") return [];
-  for (const key of keys) {
-    if (Array.isArray(raw[key])) return raw[key];
-  }
-  return [];
 }
 
 export default renderAo3;

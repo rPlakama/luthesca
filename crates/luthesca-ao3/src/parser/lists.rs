@@ -637,7 +637,7 @@ fn trailing_paren_number(text: &str) -> Option<u64> {
     parse_number(&text[open + 1..open + close])
 }
 
-fn parse_max_page(doc: &Html) -> i64 {
+pub(crate) fn parse_max_page(doc: &Html) -> i64 {
     let Ok(sel) = Selector::parse("ol.pagination a, ol.pagination span.current") else {
         return 1;
     };
