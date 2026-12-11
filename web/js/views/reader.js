@@ -172,7 +172,7 @@ async function mountTextReader(ctx, view, work) {
         /* history is unavailable in exotic embeds — the reader still works */
       }
     },
-    onBack: () => ctx.navigate(`/work/${encodeURIComponent(work.id)}`),
+    onBack: () => ctx.navigate(`/works/${encodeURIComponent(work.id)}`),
   });
   const dispose = idempotentDispose(handle);
   ctx.onDispose(dispose);
