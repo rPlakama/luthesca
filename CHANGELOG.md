@@ -5,6 +5,23 @@ semantic versioning once it leaves 0.x.
 
 ## Unreleased
 
+## 0.0.5
+
+### AO3 bug fixes
+
+- Treat restored `imported` AO3 sessions (loaded from encrypted SQLite cookies
+  after a server restart) as signed in across the UI, eliminating the false
+  "Browsing AO3 anonymously" banner and enabling lazy session validation in
+  restricted-work access checks.
+- Fixed AO3 tag browse & search sort column mapping so AO3's native column names
+  (`revised_at`, `kudos_count`, `word_count`, etc.) are preserved instead of
+  falling back to `_score` (which bypassed AO3's cache on `/tags/:tag/works` and
+  caused timeouts/429s), and mapped numeric rating/warning/category IDs to AO3's
+  dedicated filter fields.
+- Excluded AO3 history entries from the Home page's local **Continue reading**
+  shelf so AO3 works only appear in **Continue reading (AO3)** with proper
+  `/ao3/read/:id/:chapter` resume links instead of broken `/works/:id` links.
+
 ## 0.0.4
 
 ### AO3: clickable tag hyperlinks & full Sort & Filter system
