@@ -203,11 +203,44 @@ impl LiveSearchQuery {
             }
         }
         let mut tags = self.include_tags.clone();
-        for value in [&self.rating, &self.warning, &self.category]
-            .into_iter()
-            .flatten()
+        if let Some(value) = self
+            .rating
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
         {
-            tags.push(value.clone());
+            if value.chars().all(|c| c.is_ascii_digit()) {
+                push_work_search(&mut pairs, "rating_ids", value);
+            } else {
+                tags.push(value.to_string());
+            }
+        }
+        if let Some(value) = self
+            .warning
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        {
+            if value.chars().all(|c| c.is_ascii_digit()) {
+                pairs.push((
+                    "work_search[archive_warning_ids][]".to_string(),
+                    value.to_string(),
+                ));
+            } else {
+                tags.push(value.to_string());
+            }
+        }
+        if let Some(value) = self
+            .category
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        {
+            if value.chars().all(|c| c.is_ascii_digit()) {
+                pairs.push(("work_search[category_ids][]".to_string(), value.to_string()));
+            } else {
+                tags.push(value.to_string());
+            }
         }
         if !tags.is_empty() {
             push_work_search(&mut pairs, "other_tag_names", &tags.join(", "));
@@ -253,7 +286,15 @@ impl LiveSearchQuery {
                 other_tags.push(value.clone());
             }
         }
-        let (sort, _) = sort_columns(self.sort.as_deref(), self.direction.as_deref());
+        let (raw_sort, _) = sort_columns(
+            self.sort.as_deref().or(Some("revised_at")),
+            self.direction.as_deref(),
+        );
+        let sort = if raw_sort == "_score" && self.query.trim().is_empty() {
+            "revised_at"
+        } else {
+            raw_sort
+        };
         let has_filters = !self.query.trim().is_empty()
             || !other_tags.is_empty()
             || !self.exclude_tags.is_empty()
@@ -684,20 +725,21 @@ fn encode_query_pairs(pairs: &[(String, String)]) -> String {
 
 fn sort_columns(sort: Option<&str>, direction: Option<&str>) -> (&'static str, &'static str) {
     let column = match sort.unwrap_or("best_match") {
-        "date" => "revised_at",
+        "date" | "revised_at" => "revised_at",
         "created_at" => "created_at",
-        "words" => "word_count",
-        "kudos" => "kudos_count",
+        "words" | "word_count" => "word_count",
+        "kudos" | "kudos_count" => "kudos_count",
         "hits" => "hits",
-        "comments" => "comments_count",
-        "bookmarks" => "bookmarks_count",
-        "title" => "title_to_sort_on",
+        "comments" | "comments_count" => "comments_count",
+        "bookmarks" | "bookmarks_count" => "bookmarks_count",
+        "title" | "title_to_sort_on" => "title_to_sort_on",
+        "author" | "authors_to_sort_on" => "authors_to_sort_on",
         _ => "_score",
     };
     let direction = match direction {
         Some("asc") => "asc",
         Some("desc") => "desc",
-        _ if column == "title_to_sort_on" => "asc",
+        _ if matches!(column, "title_to_sort_on" | "authors_to_sort_on") => "asc",
         _ => "desc",
     };
     (column, direction)
@@ -720,6 +762,32 @@ mod tests {
         };
         let path = q.path(2);
         assert!(path.contains("work_search%5Bquery%5D=clockwork"));
+        assert!(path.contains("work_search%5Bsort_column%5D=kudos_count"));
         assert!(path.contains("page=2"));
+    }
+
+    #[test]
+    fn tag_works_path_uses_clean_default_url_and_accepts_ao3_sort_columns() {
+        let default_q = LiveSearchQuery {
+            sort: Some("revised_at".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            default_q.tag_works_path("Natsuki Subaru/Rem (One-Sided)", None, None, 1),
+            "/tags/Natsuki%20Subaru*s*Rem%20%28One-Sided%29/works"
+        );
+        let none_q = LiveSearchQuery::default();
+        assert_eq!(
+            none_q.tag_works_path("Fluff", None, None, 1),
+            "/tags/Fluff/works"
+        );
+        let kudos_q = LiveSearchQuery {
+            sort: Some("kudos_count".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            kudos_q.tag_works_path("Fluff", None, None, 1),
+            "/tags/Fluff/works?work_search%5Bsort_column%5D=kudos_count"
+        );
     }
 }

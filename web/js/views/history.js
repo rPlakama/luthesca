@@ -59,7 +59,9 @@ export async function renderHistory(ctx) {
           const rawWork = raw.work ?? raw.work_meta ?? raw;
           const sourceKind = raw.source_kind ?? raw.sourceKind ?? rawWork?.source_kind ?? rawWork?.sourceKind ?? null;
           const ao3WorkId = raw.ao3_work_id ?? raw.ao3WorkId ?? rawWork?.ao3_work_id ?? rawWork?.ao3WorkId ?? null;
-          const isAo3 = Boolean(raw.is_ao3 ?? raw.isAo3 ?? rawWork?.is_ao3 ?? rawWork?.isAo3 ?? sourceKind === "ao3instance" ?? ao3WorkId);
+          const isAo3 = Boolean(
+            raw.is_ao3 || raw.isAo3 || rawWork?.is_ao3 || rawWork?.isAo3 || sourceKind === "ao3instance" || ao3WorkId,
+          );
           return {
             ...entry,
             sourceKind,

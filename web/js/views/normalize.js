@@ -33,11 +33,20 @@ export function normalizeCollection(raw) {
 
 export function normalizeHistoryEntry(raw) {
   if (!raw || typeof raw !== "object") return null;
-  const work = normalizeWork(raw.work ?? raw.work_meta ?? raw);
+  const rawWork = raw.work ?? raw.work_meta ?? raw;
+  const work = normalizeWork(rawWork);
+  const sourceKind = raw.source_kind ?? raw.sourceKind ?? rawWork?.source_kind ?? rawWork?.sourceKind ?? null;
+  const ao3WorkId = raw.ao3_work_id ?? raw.ao3WorkId ?? rawWork?.ao3_work_id ?? rawWork?.ao3WorkId ?? null;
+  const isAo3 = Boolean(
+    raw.is_ao3 || raw.isAo3 || rawWork?.is_ao3 || rawWork?.isAo3 || sourceKind === "ao3instance" || ao3WorkId,
+  );
   return {
     id: raw.id ?? null,
     workId: String(raw.work_id ?? raw.workId ?? work?.id ?? ""),
     work,
+    sourceKind,
+    ao3WorkId: ao3WorkId ? String(ao3WorkId) : (isAo3 ? String(raw.work_id ?? raw.workId ?? work?.id ?? "") : null),
+    isAo3,
     chapterIdx: Number(raw.chapter_idx ?? raw.chapterIdx ?? 1) || 1,
     pageIdx: Number(raw.page_idx ?? raw.pageIdx ?? 0) || 0,
     pct: Number(raw.pct ?? 0) || 0,

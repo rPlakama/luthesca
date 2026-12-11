@@ -147,6 +147,7 @@ export async function renderHome(ctx) {
 
     const inProgress = continueResult.status === "fulfilled"
       ? normalizeHistory(continueResult.value)
+        .filter((entry) => !entry.isAo3)
         .map((entry) => entry.work)
         .filter((work) => work && !work.progress?.completed)
         .slice(0, CONTINUE_LIMIT)
