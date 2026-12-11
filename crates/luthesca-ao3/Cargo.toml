@@ -1,6 +1,6 @@
 [package]
 name = "luthesca-ao3"
-version = "0.0.3"
+version = "0.0.4"
 edition.workspace = true
 rust-version.workspace = true
 description = "AO3 client, cache, reader writes, image cache, and literary translation engine for Luthesca"

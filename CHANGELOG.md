@@ -5,6 +5,36 @@ semantic versioning once it leaves 0.x.
 
 ## Unreleased
 
+## 0.0.4
+
+### AO3: clickable tag hyperlinks & full Sort & Filter system
+
+- Made every tag on AO3 work cards, Work Detail, Reader notes, and Fandoms/Tags
+  a clickable SPA hyperlink (`/ao3/tags/:tag`) — including ratings, fandoms,
+  archive warnings, relationships, characters, and freeform tags (clamped to
+  12 visible chips with an inline `+N more` toggle) plus clickable author links.
+- Added the dedicated `/ao3/tags/:tag` Tag Browse view (`GET /api/v1/ao3/tags/{tag}/works`)
+  with AO3 canonical synonym redirect handling, unwrangled tag fallback to
+  `/works/search`, live `#work-filters` Include/Exclude facet checkboxes with
+  counts, live AO3 autocomplete chip inputs, batched "Sort and Filter" apply,
+  URL query-param sync, and a "Cached only" offline toggle.
+- Upgraded **Search & Browse** to the full AO3 Work Search form (with live
+  autocomplete and kudos/hits/comments/bookmarks minimums) and **Cached
+  Library** to an instant offline 2-column Sort & Filter sidebar backed by
+  local `ao3.db` facets.
+
+### AO3: autocomplete fix & full AO3Instance backend parity
+
+- Fixed live AO3 autocomplete (`GET /api/v1/ao3/autocomplete`) to query AO3's
+  `/autocomplete/{kind}.json` endpoint with 30-minute SQLite caching and a
+  graceful offline fallback over locally cached tags.
+- Completed remaining AO3Instance backend modules in `luthesca-ao3` and
+  `luthesca-server`: AO3 Home/Dashboard modules (`/api/v1/ao3/home`), public
+  site skins (`/api/v1/ao3/skins`), My Works & My Drafts lists, author work &
+  chapter composer/editor/publish/delete routes (writes-gated + audited), and
+  optional loopback-guarded FlareSolverr read-only fallback configurable from
+  **Admin → External**.
+
 ## 0.0.3
 
 ### Optional AO3 integration (`luthesca-ao3`)
