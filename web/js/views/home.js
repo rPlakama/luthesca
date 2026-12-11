@@ -35,7 +35,17 @@ function errorText(error) {
 
 function ao3ContinueCard(item) {
   const work = item?.work ?? item ?? {};
-  const workId = String(item?.ao3_work_id ?? item?.ao3WorkId ?? work.ao3_work_id ?? work.ao3WorkId ?? item?.work_id ?? work.id ?? "");
+  const workId = String(
+    item?.progress?.work_id
+    ?? item?.progress?.workId
+    ?? item?.ao3_work_id
+    ?? item?.ao3WorkId
+    ?? work.ao3_work_id
+    ?? work.ao3WorkId
+    ?? item?.work_id
+    ?? work.id
+    ?? "",
+  ).trim();
   const title = String(work.title ?? item?.title ?? "Untitled");
   const author = work.author ?? item?.author ?? (Array.isArray(work.authors) ? work.authors.join(", ") : "");
   const chapterIdx = Math.max(1, Number(item?.chapter_idx ?? item?.chapterIdx ?? item?.progress?.chapter_idx ?? 1) || 1);
@@ -49,7 +59,7 @@ function ao3ContinueCard(item) {
   const card = h("a", {
     class: "work-card ao3-card",
     attrs: {
-      href: `/ao3/read/${encodeURIComponent(workId)}/${chapterIdx}`,
+      href: workId ? `/ao3/read/${encodeURIComponent(workId)}/${chapterIdx}` : "/ao3",
       "aria-label": `${title}${author ? ` by ${author}` : ""} — AO3, ${chapterText}`,
     },
   });
