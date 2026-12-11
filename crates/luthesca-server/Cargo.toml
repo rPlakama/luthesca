@@ -19,6 +19,8 @@ path = "src/main.rs"
 [dependencies]
 # Shared Material 3 HCT palette engine (workspace path dep, wasm-safe).
 luthesca-theme = { path = "../luthesca-theme" }
+# Multi-account AO3 client, cache, writes, and translation engine.
+luthesca-ao3 = { path = "../luthesca-ao3" }
 # --- HTTP / async core (M2+) ---
 axum = "0.8"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "time", "fs", "io-util", "sync"] }

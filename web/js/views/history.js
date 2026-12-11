@@ -51,7 +51,22 @@ export async function renderHistory(ctx) {
       let source = "history";
       try {
         const payload = await api.history.list({ limit: 100 }, { signal: ctx.signal });
-        entries = normalizeHistory(payload);
+        const rawList = Array.isArray(payload)
+          ? payload
+          : (payload?.history ?? payload?.items ?? payload?.entries ?? payload?.reads ?? []);
+        entries = normalizeHistory(payload).map((entry, idx) => {
+          const raw = rawList[idx] ?? {};
+          const rawWork = raw.work ?? raw.work_meta ?? raw;
+          const sourceKind = raw.source_kind ?? raw.sourceKind ?? rawWork?.source_kind ?? rawWork?.sourceKind ?? null;
+          const ao3WorkId = raw.ao3_work_id ?? raw.ao3WorkId ?? rawWork?.ao3_work_id ?? rawWork?.ao3WorkId ?? null;
+          const isAo3 = Boolean(raw.is_ao3 ?? raw.isAo3 ?? rawWork?.is_ao3 ?? rawWork?.isAo3 ?? sourceKind === "ao3instance" ?? ao3WorkId);
+          return {
+            ...entry,
+            sourceKind,
+            ao3WorkId: ao3WorkId ? String(ao3WorkId) : (isAo3 ? String(entry.workId || entry.work?.id || "") : null),
+            isAo3,
+          };
+        });
       } catch (error) {
         if (error?.status !== 404 && error?.status !== 410) throw error;
         source = "works-fallback";
@@ -156,15 +171,22 @@ function continueLabelFor(work, entry, workPercent) {
 
 function historyRow(entry, ctx, { canRemove = false, onRemoved = null } = {}) {
   const work = entry.work ?? { id: entry.workId, title: entry.workId };
+  const ao3WorkId = entry.ao3WorkId || work.ao3WorkId || work.ao3_work_id || null;
+  const isAo3 = Boolean(entry.isAo3 || entry.sourceKind === "ao3instance" || work.sourceKind === "ao3instance" || ao3WorkId);
+  const resolvedAo3Id = ao3WorkId || work.id;
   const row = h("div", { class: "settings-card" });
   const head = h("div", { class: "cluster" });
   head.append(
     h("a", {
       class: "settings-card__title",
-      href: `/works/${encodeURIComponent(work.id)}`,
+      href: isAo3
+        ? `/ao3/works/${encodeURIComponent(resolvedAo3Id)}`
+        : `/works/${encodeURIComponent(work.id)}`,
       text: work.title ?? "Untitled",
     }),
-    h("span", { class: "badge", text: mediaTypeLabel(work.mediaType) }),
+    isAo3
+      ? h("span", { class: "badge ao3-badge", text: "AO3" })
+      : h("span", { class: "badge", text: mediaTypeLabel(work.mediaType) }),
     h("span", { class: "muted", text: formatTime(entry.openedAt) }),
   );
   row.append(head);
@@ -172,11 +194,14 @@ function historyRow(entry, ctx, { canRemove = false, onRemoved = null } = {}) {
   const workPercent = historyPercent(entry);
   row.append(progressLinear(workPercent, `${work.title} progress`));
   const actions = h("div", { class: "page-actions" });
-  const isPages = work.renderPipeline === "pages";
+  const isPages = !isAo3 && work.renderPipeline === "pages";
   const continueLabel = continueLabelFor(work, entry, workPercent);
-  const continueHref = isPages
-    ? `/reader/${encodeURIComponent(work.id)}`
-    : `/reader/${encodeURIComponent(work.id)}?chapter=${entry.chapterIdx}`;
+  const chapterIdx = Math.max(1, Number(entry.chapterIdx) || 1);
+  const continueHref = isAo3
+    ? `/ao3/read/${encodeURIComponent(resolvedAo3Id)}/${chapterIdx}`
+    : isPages
+      ? `/reader/${encodeURIComponent(work.id)}`
+      : `/reader/${encodeURIComponent(work.id)}?chapter=${entry.chapterIdx}`;
   actions.append(button(continueLabel, {
     variant: "tonal",
     icon: "play",

@@ -33,6 +33,7 @@ use sqlx::Row;
 use sqlx::sqlite::SqliteRow;
 
 use super::ApiError;
+use super::ao3::Ao3Runtime;
 use super::events::EventBus;
 use crate::config::Config;
 use crate::db::Databases;
@@ -184,6 +185,8 @@ pub struct Services {
     pub catalog: CatalogHandle,
     /// Background-scan single-flight slot.
     pub scan: ScanState,
+    /// Lazy AO3 integration runtime (never opens `ao3.db` when disabled).
+    pub ao3: Arc<Ao3Runtime>,
     /// Serialized checkpointer handle, when `main` supplies one.
     fsync: Mutex<Option<Arc<FsyncBatcherHandle>>>,
     /// Lazily-initialised search catalog flag.
@@ -213,13 +216,20 @@ impl Services {
     pub fn new(state: &super::AppState) -> Arc<Self> {
         let (formats, mupdf) = build_registry(&state.config);
         let covers = open_cover_store(&state.config);
+        let events = EventBus::default();
+        let ao3 = Arc::new(Ao3Runtime::new(
+            state.databases.clone(),
+            Arc::clone(&state.key),
+            events.clone(),
+        ));
         Arc::new(Self {
-            events: EventBus::default(),
+            events,
             formats,
             mupdf,
             covers,
             catalog: CatalogHandle::default(),
             scan: ScanState::default(),
+            ao3,
             fsync: Mutex::new(None),
             catalog_ready: tokio::sync::OnceCell::new(),
             started: Instant::now(),

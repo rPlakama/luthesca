@@ -1,24 +1,11 @@
-//! Multi-account sessions, one-time `/setup` bootstrap, login/logout/me, RBAC
-//! and self-service sign-up (InitialIMPL §3.2, §A.1.5) in `super::registration`.
-//!
-//! * `GET /api/v1/setup` exposes `needs_setup` / `registration_enabled`;
-//!   `POST /api/v1/setup` creates the first administrator exactly once with
-//!   an atomic `INSERT … SELECT … WHERE NOT EXISTS (SELECT 1 FROM accounts)`,
-//!   so racing bootstraps cannot both win (`410 setup_locked`). Passwords are
-//!   scrypt-hashed and never logged, echoed or stored.
-//! * `POST /api/v1/auth/login` verifies the hash, applies the per-IP +
-//!   per-username limiter, runs a dummy verify for unknown usernames (timing
-//!   guard, T8), rotates the session and returns the session cookie plus the
-//!   per-session CSRF token; `POST /api/v1/auth/logout` revokes that session.
-//! * `GET /api/v1/auth/me` returns the public profile, role, prefs and granted
-//!   libraries — never a password hash, token or ciphertext.
-//!
+//! Multi-account sessions, `/setup` bootstrap, login/logout/me, and RBAC.
 //! Session tokens are 256-bit CSPRNG values; SQLite stores only
-//! `HMAC-SHA256(pepper, token)` and the encrypted CSRF secret (T3/T6); the
-//! [`Authenticated`]/[`Admin`] extractors are the RBAC surface (T5).
+//! `HMAC-SHA256(pepper, token)` and the encrypted CSRF secret (T3/T6).
+
+use std::sync::Arc;
 
 use axum::Router;
-use axum::extract::{FromRequestParts, Json, OptionalFromRequestParts, State};
+use axum::extract::{Extension, FromRequestParts, Json, OptionalFromRequestParts, State};
 use axum::http::StatusCode;
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, header};
@@ -30,7 +17,9 @@ use sqlx::Row;
 use sqlx::sqlite::SqliteRow;
 use uuid::Uuid;
 
+use super::ao3::FeaturesView;
 use super::middleware::ClientIp;
+use super::services::Services;
 use super::{ApiError, AppState, middleware};
 use crate::crypto::{self, AAD_SESSION_CSRF, SecretKey, SecretString};
 use crate::db::Databases;
@@ -203,6 +192,7 @@ struct LoginResponse {
     account: Account,
     /// Session-bound CSRF token the client echoes in `X-Luthesca-CSRF`.
     csrf_token: String,
+    features: FeaturesView,
 }
 
 #[derive(Debug, Serialize)]
@@ -211,6 +201,7 @@ struct MeResponse {
     libraries: Vec<LibraryView>,
     /// Session-bound CSRF token the client echoes in `X-Luthesca-CSRF`.
     csrf_token: String,
+    features: FeaturesView,
 }
 
 #[derive(Debug, Serialize)]
@@ -296,6 +287,7 @@ async fn setup_create(
 /// `POST /api/v1/auth/login`: `scrypt` verify → rotated session + CSRF token.
 async fn login(
     State(state): State<AppState>,
+    Extension(services): Extension<Arc<Services>>,
     ClientIp(ip): ClientIp,
     headers: HeaderMap,
     Json(request): Json<LoginRequest>,
@@ -341,9 +333,11 @@ async fn login(
         .unwrap_or(1)
         .max(1);
     let cookie = middleware::session_cookie(&state, &headers, session.token.expose(), max_age)?;
+    let features = services.ao3.features().await;
     let body = LoginResponse {
         account,
         csrf_token: session.csrf_token.expose().to_owned(),
+        features,
     };
     let mut response = (StatusCode::OK, Json(body)).into_response();
     response.headers_mut().insert(header::SET_COOKIE, cookie);
@@ -377,14 +371,17 @@ async fn logout(
 /// session CSRF token. No password, token hash or ciphertext is ever included.
 async fn me(
     State(state): State<AppState>,
+    Extension(services): Extension<Arc<Services>>,
     Authenticated(session): Authenticated,
 ) -> Result<Json<MeResponse>, ApiError> {
     let libraries = libraries_for_account(&state, &session.account).await?;
     let csrf_token = session.csrf_secret(&state.key)?;
+    let features = services.ao3.features().await;
     Ok(Json(MeResponse {
         account: session.account,
         libraries,
         csrf_token: csrf_token.expose().to_owned(),
+        features,
     }))
 }
 

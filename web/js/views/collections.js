@@ -17,6 +17,7 @@ import {
   errorState,
   formatTime,
   h,
+  svg,
 } from "./ui.js";
 import { normalizeCollection } from "./normalize.js";
 import { workCard } from "./library.js";
@@ -176,8 +177,17 @@ export async function renderCollectionDetail(ctx) {
     header.append(headerText, actions);
     page.append(header);
 
+    const rawEntries = Array.isArray(raw?.works)
+      ? raw.works
+      : Array.isArray(raw?.items)
+        ? raw.items
+        : Array.isArray(raw?.collection?.works)
+          ? raw.collection.works
+          : Array.isArray(raw?.collection?.items)
+            ? raw.collection.items
+            : [];
     const works = collection.works;
-    if (works.length === 0) {
+    if (works.length === 0 && rawEntries.length === 0) {
       page.append(emptyState({
         title: "This collection is empty",
         text: "Open a title and add it to this collection from its actions menu.",
@@ -185,7 +195,18 @@ export async function renderCollectionDetail(ctx) {
       }));
     } else {
       const grid = h("div", { class: "continue-row" });
-      for (const work of works) grid.append(workCard(work));
+      const itemsToRender = rawEntries.length === works.length ? rawEntries : works;
+      itemsToRender.forEach((rawItem, idx) => {
+        const work = works[idx] ?? rawItem?.work ?? rawItem;
+        const sourceKind = rawItem?.source_kind ?? rawItem?.sourceKind ?? rawItem?.work?.source_kind ?? work?.sourceKind ?? null;
+        const ao3WorkId = rawItem?.ao3_work_id ?? rawItem?.ao3WorkId ?? rawItem?.work?.ao3_work_id ?? work?.ao3WorkId ?? null;
+        const isAo3 = Boolean(rawItem?.is_ao3 ?? rawItem?.isAo3 ?? rawItem?.work?.is_ao3 ?? sourceKind === "ao3instance" ?? ao3WorkId);
+        if (isAo3) {
+          grid.append(ao3CollectionCard(work, ao3WorkId || work?.id));
+        } else if (work) {
+          grid.append(workCard(work));
+        }
+      });
       page.append(grid);
     }
     if (ctx.debug) ctx.debug.patch("collections", { detail: { id: collection.id, works: works.length } });
@@ -199,6 +220,29 @@ export async function renderCollectionDetail(ctx) {
   }
   initMenus(page);
   return () => {};
+}
+
+function ao3CollectionCard(work, ao3WorkId) {
+  const title = String(work?.title ?? "Untitled");
+  const author = work?.author ?? (Array.isArray(work?.authors) ? work.authors.join(", ") : "");
+  const card = h("a", {
+    class: "work-card ao3-card",
+    attrs: {
+      href: `/ao3/works/${encodeURIComponent(String(ao3WorkId ?? ""))}`,
+      "aria-label": `${title}${author ? ` by ${author}` : ""} — AO3`,
+    },
+  });
+  card.append(
+    h("div", { class: "work-card__cover ao3-card__cover" },
+      h("div", { class: "ao3-card__emblem", attrs: { "aria-hidden": "true" } }, svg("archive")),
+      h("span", { class: "work-card__badge badge ao3-badge", text: "AO3" }),
+    ),
+    h("div", { class: "work-card__body" },
+      h("span", { class: "work-card__title", text: title }),
+      author ? h("span", { class: "work-card__author", text: author }) : null,
+    ),
+  );
+  return card;
 }
 
 function errorText(error) {

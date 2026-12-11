@@ -1,0 +1,29 @@
+[package]
+name = "luthesca-ao3"
+version = "0.0.2"
+edition.workspace = true
+rust-version.workspace = true
+description = "AO3 client, cache, reader writes, image cache, and literary translation engine for Luthesca"
+
+[lints]
+workspace = true
+
+[dependencies]
+ammonia = "4"
+anyhow = "1"
+parking_lot = "0.12"
+rand = "0.9"
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "json", "gzip"] }
+scraper = "0.29"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+sqlx = { version = "0.9", features = ["sqlite", "runtime-tokio", "migrate"] }
+thiserror = "2"
+time = "0.3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync"] }
+tracing = "0.1"
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "test-util"] }

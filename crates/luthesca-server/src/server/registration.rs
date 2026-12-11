@@ -16,19 +16,23 @@
 //! (threat T8), so creating accounts cannot exhaust the bounded scrypt hasher.
 //! Passwords are hashed and never logged, echoed or included in a response.
 
+use std::sync::Arc;
+
 use axum::Router;
-use axum::extract::{Json, State};
+use axum::extract::{Extension, Json, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use super::ao3::FeaturesView;
 use super::auth::{
     Account, Role, create_session, needs_setup, now_unix, user_agent, validate_display_name,
     validate_password_policy, validate_username,
 };
 use super::middleware::{self, ClientIp};
+use super::services::Services;
 use super::{ApiError, AppState};
 use crate::crypto::SecretString;
 
@@ -56,12 +60,14 @@ struct RegisterRequest {
 struct RegisterResponse {
     account: Account,
     csrf_token: String,
+    features: FeaturesView,
 }
 
 /// `POST /api/v1/auth/register`: create one `role = "user"` account and log it
 /// in. Disabled unless `security.allow_registration` is true.
 async fn register(
     State(state): State<AppState>,
+    Extension(services): Extension<Arc<Services>>,
     ClientIp(ip): ClientIp,
     headers: HeaderMap,
     Json(request): Json<RegisterRequest>,
@@ -127,9 +133,11 @@ async fn register(
         .unwrap_or(1)
         .max(1);
     let cookie = middleware::session_cookie(&state, &headers, session.token.expose(), max_age)?;
+    let features = services.ao3.features().await;
     let body = RegisterResponse {
         account,
         csrf_token: session.csrf_token.expose().to_owned(),
+        features,
     };
     let mut response = (StatusCode::CREATED, Json(body)).into_response();
     response.headers_mut().insert(header::SET_COOKIE, cookie);

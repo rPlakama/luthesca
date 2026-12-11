@@ -13,24 +13,10 @@ const CSRF_HEADER = "X-Luthesca-CSRF";
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 const JSON_MIME = "application/json";
 const SSE_EVENT_NAMES = [
-  "hello",
-  "ready",
-  "scan",
-  "scan-start",
-  "scan_start",
-  "scan-progress",
-  "scan_progress",
-  "scan-update",
-  "scan-complete",
-  "scan_complete",
-  "scan-done",
-  "scan-error",
-  "scan_error",
-  "checkpoint",
-  "flush",
-  "shutdown",
-  "progress",
-  "message",
+  "hello", "ready", "scan", "scan-start", "scan_start", "scan-progress",
+  "scan_progress", "scan-update", "scan-complete", "scan_complete", "scan-done",
+  "scan-error", "scan_error", "checkpoint", "flush", "shutdown", "progress",
+  "external_config_changed", "ao3_translation", "message",
 ];
 
 let csrfToken = null;
@@ -263,30 +249,35 @@ export async function requestRaw(path, options = {}) {
 }
 
 import {
-  normalizeAccount,
-  normalizeChapter,
-  normalizeLibrary,
-  normalizeProgress,
-  normalizeSearchResults,
-  normalizeSeries,
-  normalizeWork,
-  pickList,
+  normalizeAccount, normalizeChapter, normalizeLibrary, normalizeProgress,
+  normalizeSearchResults, normalizeSeries, normalizeWork, pickList,
 } from "./api_normalize.js";
-// Admin client extracted to respect the 800-LOC ceiling; re-exported so
-// `import { admin } from "../api.js"` (views/admin.js) keeps working.
-import { admin } from "./api_admin.js";
+// Admin client extracted to respect the 800-LOC ceiling; re-exported with `external.ao3`.
+import { admin as adminBase } from "./api_admin.js";
+
+export const admin = {
+  ...adminBase,
+  external: {
+    ao3: {
+      get: (options = {}) => requestData("/admin/external/ao3", options),
+      patch: (body, options = {}) => requestData("/admin/external/ao3", { ...options, method: "PATCH", body }),
+    },
+  },
+};
+
+export function normalizeFeatures(raw) {
+  const f = raw && typeof raw === "object" ? raw : {};
+  return {
+    ao3Enabled: Boolean(f.ao3_enabled ?? f.ao3Enabled),
+    ao3WritesEnabled: Boolean(f.ao3_writes_enabled ?? f.ao3WritesEnabled),
+    ao3TranslationEnabled: Boolean(f.ao3_translation_enabled ?? f.ao3TranslationEnabled),
+  };
+}
 
 // Re-exported for the views that imported them from `api.js` before the split.
 export {
-  normalizeAccount,
-  normalizeChapter,
-  normalizeLibrary,
-  normalizeProgress,
-  normalizeSearchResults,
-  normalizeSeries,
-  normalizeWork,
-  pickList,
-  admin,
+  normalizeAccount, normalizeChapter, normalizeLibrary, normalizeProgress,
+  normalizeSearchResults, normalizeSeries, normalizeWork, pickList,
 };
 
 export const auth = {
@@ -354,6 +345,7 @@ function finishAuth(payload) {
   return {
     account,
     libraries: libraries.length > 0 ? libraries : account?.libraries ?? [],
+    features: normalizeFeatures(payload?.features),
     csrfToken: token ?? csrfToken,
     session: payload?.session ?? null,
     raw: payload,
@@ -368,36 +360,20 @@ export const libraries = {
 };
 
 export const series = {
-  /**
-   * GET /api/v1/series — keyset-paginated series index ordered by sort title.
-   * Items carry visible-only `work_count`, `cover_work_id`/`cover_url` and the
-   * distinct `media_types`/`formats` of the account's readable works.
-   */
+  /** GET /api/v1/series — keyset-paginated series index ordered by sort title. */
   async list(params = {}, options = {}) {
     const { cursor, limit = 60, signal } = params;
-    const data = await requestData("/series", {
-      ...options,
-      signal: signal ?? options.signal,
-      query: { cursor, limit },
-    });
+    const data = await requestData("/series", { ...options, signal: signal ?? options.signal, query: { cursor, limit } });
     return {
       series: pickList(data, ["series", "items"]).map(normalizeSeries).filter(Boolean),
       nextCursor: data?.next_cursor ?? data?.nextCursor ?? null,
     };
   },
 
-  /**
-   * GET /api/v1/series/{id} — series hero plus the first page of its works,
-   * ordered by `series_order` (NULLs last) then title. Unknown/invisible
-   * series is a typed 404 (`ApiError.status === 404`).
-   */
+  /** GET /api/v1/series/{id} — series hero plus the first page of its works. */
   async get(seriesId, params = {}, options = {}) {
     const { cursor, limit = 60, signal } = params;
-    const data = await requestData(`/series/${encodeURIComponent(String(seriesId))}`, {
-      ...options,
-      signal: signal ?? options.signal,
-      query: { cursor, limit },
-    });
+    const data = await requestData(`/series/${enc(seriesId)}`, { ...options, signal: signal ?? options.signal, query: { cursor, limit } });
     return {
       series: normalizeSeries(data?.series ?? data),
       works: pickList(data, ["works", "items"]).map(normalizeWork).filter(Boolean),
@@ -422,30 +398,14 @@ export function chapterUrl(workId, index) {
 }
 
 export const works = {
-  /**
-   * GET /api/v1/works — keyset paginated catalog list.
-   * Contract query keys: library_id, media_type, tag, status, sort, cursor, limit.
-   */
+  /** GET /api/v1/works — keyset paginated catalog list. */
   async list(params = {}, options = {}) {
-    const {
-      libraryId, mediaType, tag, status, sort, cursor, limit, q, signal,
-    } = params;
-    // The Axum router accepts only `title|added|updated|series`; older call
-    // sites used "recent" for the updated_at ordering (400 otherwise).
+    const { libraryId, mediaType, tag, status, sort, cursor, limit, q, signal } = params;
     const querySort = sort === "recent" ? "updated" : sort;
     const data = await requestData("/works", {
       ...options,
       signal: signal ?? options.signal,
-      query: {
-        library_id: libraryId,
-        media_type: mediaType,
-        tag,
-        status,
-        sort: querySort,
-        cursor,
-        limit,
-        q,
-      },
+      query: { library_id: libraryId, media_type: mediaType, tag, status, sort: querySort, cursor, limit, q },
     });
     const items = pickList(data, ["works", "items"]);
     return {
@@ -470,8 +430,7 @@ export const works = {
     return { data, etag, status };
   },
 
-  coverUrl,
-  pageUrl,
+  coverUrl, pageUrl,
 };
 
 export const progress = {
@@ -493,25 +452,15 @@ export const progress = {
 };
 
 export const bookmarks = {
-  async list(options = {}) {
-    return pickList(await requestData("/bookmarks", options), ["bookmarks", "items"]);
-  },
-  async create(payload, options = {}) {
-    return requestData("/bookmarks", { ...options, method: "POST", body: payload });
-  },
-  async remove(id, options = {}) {
-    return requestData(`/bookmarks/${encodeURIComponent(String(id))}`, { ...options, method: "DELETE" });
-  },
+  list: async (opts = {}) => pickList(await requestData("/bookmarks", opts), ["bookmarks", "items"]),
+  create: (payload, opts = {}) => post("/bookmarks", payload, opts),
+  remove: (id, opts = {}) => del(`/bookmarks/${enc(id)}`, opts),
 };
 
 export const collections = {
-  async list(options = {}) {
-    const data = await requestData("/collections", options);
-    return pickList(data, ["collections", "items"]);
-  },
-  async get(id, options = {}) {
-    const data = await requestData(`/collections/${encodeURIComponent(String(id))}`, options);
-    // Tolerant envelope: `{ collection, works }`, `{ collection, items }` or a bare row.
+  list: async (opts = {}) => pickList(await requestData("/collections", opts), ["collections", "items"]),
+  async get(id, opts = {}) {
+    const data = await requestData(`/collections/${enc(id)}`, opts);
     if (data && typeof data === "object" && data.collection && typeof data.collection === "object") {
       return {
         ...data.collection,
@@ -521,68 +470,113 @@ export const collections = {
     }
     return data;
   },
-  async create(payload, options = {}) {
-    return requestData("/collections", { ...options, method: "POST", body: payload });
-  },
-  async patch(id, payload, options = {}) {
-    return requestData(`/collections/${encodeURIComponent(String(id))}`, {
-      ...options, method: "PATCH", body: payload,
-    });
-  },
-  async remove(id, options = {}) {
-    return requestData(`/collections/${encodeURIComponent(String(id))}`, { ...options, method: "DELETE" });
-  },
-  // NOTE: ordering updates go through `patch(id, { items: [workId…] })` —
-  // the Axum router exposes no /collections/{id}/items sub-routes.
+  create: (payload, opts = {}) => post("/collections", payload, opts),
+  patch: (id, payload, opts = {}) => patch(`/collections/${enc(id)}`, payload, opts),
+  remove: (id, opts = {}) => del(`/collections/${enc(id)}`, opts),
 };
 
 export const history = {
-  /** GET /api/v1/history — per-account reading history, newest first. */
-  async list(params = {}, options = {}) {
-    return requestData("/history", { ...options, query: { limit: params.limit } });
-  },
-  async clear(options = {}) {
-    return requestData("/history", { ...options, method: "DELETE" });
-  },
-  async remove(workId, options = {}) {
-    return requestData(`/history/${encodeURIComponent(String(workId))}`, { ...options, method: "DELETE" });
-  },
+  list: (params = {}, opts = {}) => requestData("/history", { ...opts, query: { limit: params.limit } }),
+  clear: (opts = {}) => del("/history", opts),
+  remove: (workId, opts = {}) => del(`/history/${enc(workId)}`, opts),
 };
 
 export const prefs = {
-  /** PATCH /api/v1/prefs — theme, M3 color knobs, reader typography. */
-  async patch(patch, options = {}) {
-    return requestData("/prefs", { ...options, method: "PATCH", body: patch });
-  },
+  patch: (body, opts = {}) => patch("/prefs", body, opts),
 };
+
+const enc = (value) => encodeURIComponent(String(value));
+
+function normalizeSearchHit(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const ao3WorkId = raw.ao3_work_id ?? raw.ao3WorkId ?? null;
+  const seriesId = raw.series_id ?? raw.seriesId ?? null;
+  const rawKind = String(raw.kind ?? "").toLowerCase();
+  const kind = rawKind === "series" || rawKind === "ao3" || rawKind === "work"
+    ? rawKind
+    : ao3WorkId ? "ao3" : (seriesId && raw.work_id == null && raw.id == null ? "series" : "work");
+  const base = normalizeWork(raw) ?? {
+    id: String(raw.id ?? seriesId ?? ao3WorkId ?? ""),
+    title: String(raw.title ?? "Untitled"),
+    author: raw.author ?? (Array.isArray(raw.authors) ? raw.authors.join(", ") : null),
+    mediaType: String(raw.media_type ?? raw.mediaType ?? (kind === "ao3" ? "novel" : "book")),
+    format: String(raw.format ?? ""),
+    coverUrl: raw.cover_url ?? raw.coverUrl ?? null,
+    updatedAt: raw.updated_at ?? raw.updatedAt ?? null,
+  };
+  if (!base.id) return null;
+  return {
+    ...base,
+    kind,
+    seriesId: seriesId != null ? String(seriesId) : (kind === "series" ? base.id : null),
+    ao3WorkId: ao3WorkId != null ? String(ao3WorkId) : (kind === "ao3" ? base.id : null),
+    fandoms: Array.isArray(raw.fandoms) ? raw.fandoms.map(String).filter(Boolean) : [],
+    workCount: Number(raw.work_count ?? raw.workCount ?? 0) || 0,
+    rating: raw.rating ?? null,
+    wordCount: Number(raw.word_count ?? raw.wordCount ?? 0) || 0,
+  };
+}
 
 export const search = {
-  /** GET /api/v1/search?q=&engine=&limit= — hybrid nucleo + FTS5. */
+  /** GET /api/v1/search?q=&engine=&limit=&scope= — hybrid nucleo + FTS5 + AO3. */
   async query(q, params = {}, options = {}) {
-    const { limit = 20, engine } = params;
+    const { limit = 20, engine, scope } = params;
     const data = await requestData("/search", {
       ...options,
-      query: { q, engine, limit },
+      query: { q, engine, limit, scope },
     });
-    return normalizeSearchResults(data);
+    const list = Array.isArray(data) ? data : pickList(data, ["results", "works", "items", "hits"]);
+    const base = normalizeSearchResults(data);
+    return {
+      ...base,
+      results: list.map(normalizeSearchHit).filter(Boolean),
+    };
   },
 };
 
-/* ------------------------------------------------------------------------- */
-/* Shared `/api/v1/events` stream (bfcache-safe, ref-counted)                */
-/* ------------------------------------------------------------------------- */
-/**
- * One EventSource per document, shared by every subscriber. A stream per
- * `connectEvents()` call that only closed on unload left a live SSE socket
- * (one of the six HTTP/1.1 per-origin sockets) in every document Chromium's
- * back/forward cache retained, so ~6 full navigations exhausted the pool and
- * later fetches hung. The stream is ref-counted (first subscriber opens, last
- * `close()` closes), closes on `pagehide` before bfcache can retain it,
- * reopens exactly once on `pageshow` (incl. `event.persisted`) while
- * subscribers remain, and is torn down on logout/`luthesca:unauthorized`.
- * CLOSED errors keep the capped-backoff reconnect; injected
- * `handlers.EventSourceImpl`/`retryMs`/callbacks keep their old contract.
- */
+const post = (path, body = {}, options = {}) => requestData(path, { ...options, method: "POST", body });
+const patch = (path, body = {}, options = {}) => requestData(path, { ...options, method: "PATCH", body });
+const del = (path, options = {}) => requestData(path, { ...options, method: "DELETE" });
+
+export const ao3 = {
+  session: {
+    get: (opts = {}) => requestData("/ao3/session", opts),
+    importCookies: (payload, opts = {}) => post("/ao3/session/cookies", payload, opts),
+    login: (payload, opts = {}) => post("/ao3/session/login", payload, opts),
+    logout: (opts = {}) => post("/ao3/session/logout", {}, opts),
+  },
+  cached: (query = {}, opts = {}) => requestData("/ao3/cached", { ...opts, query }),
+  continueReading: (query = {}, opts = {}) => requestData("/ao3/continue", { ...opts, query }),
+  search: (query = {}, opts = {}) => requestData("/ao3/search", { ...opts, query }),
+  tags: (query = {}, opts = {}) => requestData("/ao3/tags", { ...opts, query }),
+  fandoms: (medium, opts = {}) => requestData("/ao3/fandoms", { ...opts, query: typeof medium === "string" ? { medium } : medium }),
+  autocomplete: (kind, term, opts = {}) => requestData("/ao3/autocomplete", { ...opts, query: { kind, term } }),
+  list: (kind, query = {}, opts = {}) => requestData(`/ao3/lists/${enc(kind)}`, { ...opts, query }),
+  work: (workId, opts = {}) => requestData(`/ao3/works/${enc(workId)}`, opts),
+  chapter: (workId, idx, opts = {}) => requestData(`/ao3/works/${enc(workId)}/chapters/${enc(idx)}`, opts),
+  saveProgress: (workId, payload, opts = {}) => requestData(`/ao3/works/${enc(workId)}/progress`, { ...opts, method: "PUT", body: payload, keepalive: true }),
+  comments: (workId, query = {}, opts = {}) => requestData(`/ao3/works/${enc(workId)}/comments`, { ...opts, query }),
+  postComment: (workId, payload, opts = {}) => post(`/ao3/works/${enc(workId)}/comments`, payload, opts),
+  updateComment: (commentId, payload, opts = {}) => patch(`/ao3/comments/${enc(commentId)}`, payload, opts),
+  deleteComment: (commentId, opts = {}) => del(`/ao3/comments/${enc(commentId)}`, opts),
+  kudos: (workId, opts = {}) => post(`/ao3/works/${enc(workId)}/kudos`, {}, opts),
+  subscribe: (workId, payload = {}, opts = {}) => post(`/ao3/works/${enc(workId)}/subscribe`, payload, opts),
+  unsubscribe: (workId, opts = {}) => del(`/ao3/works/${enc(workId)}/subscribe`, opts),
+  markForLater: (workId, opts = {}) => post(`/ao3/works/${enc(workId)}/mark-for-later`, {}, opts),
+  markAsRead: (workId, opts = {}) => del(`/ao3/works/${enc(workId)}/mark-for-later`, opts),
+  bookmark: (workId, payload = {}, opts = {}) => post(`/ao3/works/${enc(workId)}/bookmark`, payload, opts),
+  updateBookmark: (bookmarkId, payload, opts = {}) => patch(`/ao3/bookmarks/${enc(bookmarkId)}`, payload, opts),
+  deleteBookmark: (bookmarkId, opts = {}) => del(`/ao3/bookmarks/${enc(bookmarkId)}`, opts),
+  audit: (query = {}, opts = {}) => requestData("/ao3/audit", { ...opts, query }),
+  translation: {
+    getPrefs: (opts = {}) => requestData("/ao3/translation/prefs", opts),
+    patchPrefs: (payload, opts = {}) => patch("/ao3/translation/prefs", payload, opts),
+    start: (workId, idx, payload = {}, opts = {}) => post(`/ao3/works/${enc(workId)}/chapters/${enc(idx)}/translate`, payload, opts),
+    cancel: (workId, idx, opts = {}) => del(`/ao3/works/${enc(workId)}/chapters/${enc(idx)}/translate`, opts),
+  },
+};
+
+/* Shared `/api/v1/events` stream (bfcache-safe, ref-counted). */
 const eventStream = {
   subscribers: new Set(), source: null, impl: null, retryMs: 1500, attempt: 0,
   retryTimer: 0, generation: 0, pageHidden: false, listening: false,
@@ -761,30 +755,11 @@ export function sendProgressBeacon(workId, payload) {
 }
 
 export const api = {
-  request,
-  requestData,
-  requestRaw,
-  setCsrfToken,
-  getCsrfToken,
-  auth,
-  libraries,
-  series,
-  works,
-  progress,
-  bookmarks,
-  collections,
-  history,
-  prefs,
-  search,
-  admin,
-  connectEvents,
-  eventStreamState,
-  sendProgressBeacon,
-  coverUrl,
-  pageUrl,
-  chapterUrl,
-  CSRF_HEADER,
-  API_PREFIX,
+  request, requestData, requestRaw, setCsrfToken, getCsrfToken,
+  auth, libraries, series, works, progress, bookmarks, collections,
+  history, prefs, search, admin, ao3,
+  connectEvents, eventStreamState, sendProgressBeacon,
+  coverUrl, pageUrl, chapterUrl, CSRF_HEADER, API_PREFIX,
 };
 
 export default api;

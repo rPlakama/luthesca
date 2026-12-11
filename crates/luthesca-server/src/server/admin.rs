@@ -602,6 +602,29 @@ async fn flush_wal(
             wal_bytes,
         });
     }
+    if let Some((busy, log_frames, checkpointed_frames)) = services
+        .ao3
+        .checkpoint(luthesca_ao3::CheckpointMode::Truncate)
+        .await
+    {
+        let wal_bytes = wal_size(services.ao3.db_path());
+        services.events.publish_checkpoint(CheckpointNotice::new(
+            "ao3.db",
+            "truncate",
+            busy,
+            log_frames,
+            checkpointed_frames,
+            wal_bytes,
+        ));
+        checkpoints.push(CheckpointView {
+            database: "ao3.db",
+            mode: "truncate",
+            busy,
+            log_frames,
+            checkpointed_frames,
+            wal_bytes,
+        });
+    }
     Ok(Json(FlushResponse {
         ok: true,
         checkpoints,

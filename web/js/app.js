@@ -1,19 +1,7 @@
 /**
  * Luthesca — web shell bootstrap & view lifecycle (T4.3).
- *
- * Responsibilities:
- *   1. boot the T4.2 component layer, chrome (`shell.js`) and history router;
- *   2. resolve the session (`GET /api/v1/auth/me`) and detect `/setup`;
- *   3. guard routes (§B.1.5): /setup when needs-setup, /login when anonymous,
- *      admin RBAC redirects, 404 fallback;
- *   4. mount views with abortable lifecycles (`ctx.signal`, `ctx.onDispose`);
- *   5. wire SSE (`/api/v1/events`) into the shell scan HUD;
- *   6. own the T5.1 `TextCache` instance and gate offline progress replay to
- *      the currently signed-in account (multi-account isolation, F3);
- *   7. expose a small debug surface (`window.__luthesca`) for the headless
- *      E2E harness.
- *
- * No bundler, no framework, no inline scripts.
+ * Boots components/shell/router, resolves session & route guards, mounts views,
+ * wires SSE & TextCache, and exposes `window.__luthesca`. Zero bundler/inline scripts.
  */
 
 import * as components from "./components.js";
@@ -39,10 +27,8 @@ const state = {
   ready: false,
   account: null,
   libraries: [],
+  features: { ao3Enabled: false, ao3WritesEnabled: false, ao3TranslationEnabled: false },
   setupRequired: false,
-  // REG-FE: server-advertised config gate for self-service registration
-  // (`GET /api/v1/setup` → registration_enabled). Only trusted once setup is
-  // complete; refreshed on boot, sign-out, account switch and 401 expiry.
   registrationEnabled: false,
   offline: false,
   sseStatus: "disconnected",
@@ -77,6 +63,17 @@ function debugPatch(namespace, value) {
   return value;
 }
 
+function setFeatures(next) {
+  state.features = {
+    ao3Enabled: Boolean(next?.ao3Enabled ?? next?.ao3_enabled),
+    ao3WritesEnabled: Boolean(next?.ao3WritesEnabled ?? next?.ao3_writes_enabled),
+    ao3TranslationEnabled: Boolean(next?.ao3TranslationEnabled ?? next?.ao3_translation_enabled),
+  };
+  shell?.setFeatures?.(state.features);
+  searchController?.setFeatures?.(state.features);
+  return state.features;
+}
+
 function updateDebugSurface() {
   window.__luthesca = {
     version: APP_VERSION,
@@ -84,6 +81,7 @@ function updateDebugSurface() {
     state,
     get account() { return state.account; },
     get libraries() { return state.libraries; },
+    get features() { return state.features; },
     get cache() { return textCache; },
     get router() { return router; },
     get shell() { return shell; },
@@ -131,6 +129,7 @@ async function adoptSession(result) {
   state.offline = false;
   if (result.csrfToken) api.setCsrfToken(result.csrfToken);
   document.documentElement.dataset.auth = state.account ? "authenticated" : "anonymous";
+  setFeatures(result.features ?? result.raw?.features ?? {});
   shell.setAccount(state.account, state.libraries);
   if (state.account) {
     shell.rememberAccount(state.account);
@@ -151,12 +150,7 @@ function applyAccountTheme() {
   }
 }
 
-/**
- * Refresh the anonymous server-config surface: `/setup` reports both whether
- * the one-time admin bootstrap is still pending and whether self-service
- * registration is currently enabled (REG-FE). Network failures keep the last
- * known values so an offline sign-in screen still renders.
- */
+/** Refresh anonymous server-config surface (`/setup`: needs_setup + registration_enabled). */
 async function refreshSetupStatus() {
   try {
     const setup = await api.auth.setupStatus();
@@ -221,6 +215,7 @@ async function signOut({ notify = true } = {}) {
   state.libraries = [];
   state.setupRequired = false;
   state.registrationEnabled = false;
+  setFeatures({});
   setThemePreferences(null);
   document.documentElement.dataset.auth = "anonymous";
   shell.setAccount(null, []);
@@ -250,6 +245,7 @@ async function switchAccount(username) {
   state.libraries = [];
   state.setupRequired = false;
   state.registrationEnabled = false;
+  setFeatures({});
   setThemePreferences(null);
   document.documentElement.dataset.auth = "anonymous";
   shell.setAccount(null, []);
@@ -266,12 +262,7 @@ async function switchAccount(username) {
 /* ------------------------------------------------------------------------- */
 /* Text cache + account-gated offline progress replay (T5.1, F3)            */
 /* ------------------------------------------------------------------------- */
-/**
- * The Axum handler returns `{"chapter":{"html":"…","blocks":[…]}}`; the T5.1
- * cache parser expects the body at the top level. Rewrite that envelope (and
- * preserve ETag/status) before TextCache sees it. PENDING-INTEGRATION: T5.1
- * could accept the envelope directly in a follow-up.
- */
+/** Unwrap `{"chapter":{"html":"…"}}` envelope for TextCache while keeping ETag/status. */
 async function chapterFetcher(url, init) {
   const response = await fetch(url, init);
   if (!response.ok || response.status === 304) return response;
@@ -328,12 +319,7 @@ async function teardownTextCache() {
   textCache = null;
 }
 
-/**
- * Flush the offline progress queue **only** when every queued row belongs to
- * the active account. TextCache.flushProgressQueue() replays under the current
- * session without an account filter, so strict multi-account isolation
- * (§B.1.5) requires this gate (reviewer F3).
- */
+/** Flush offline progress queue only when every queued row belongs to the active account. */
 async function flushProgressQueue() {
   if (!textCache || !state.account) return { flushed: 0, blocked: true, reason: "no-active-account" };
   const accountId = state.account.id;
@@ -410,6 +396,12 @@ function handleSseEvent({ type, payload }) {
       shell.notify("The server is shutting down…", { duration: 8000, error: true });
       disconnectSse();
       break;
+    case "external_config_changed":
+      setFeatures(payload?.features ?? payload ?? {});
+      break;
+    case "ao3_translation":
+      debugPatch("ao3Translation", payload ?? null);
+      break;
     case "ready":
       debugPatch("sseReady", payload ?? true);
       break;
@@ -441,6 +433,10 @@ async function authGuard(context) {
     return "/";
   }
   if (path.startsWith("/admin/") && state.account.role !== "admin") return "/";
+  if ((path === "/ao3" || path.startsWith("/ao3/")) && !state.features.ao3Enabled) {
+    shell.notify("AO3 integration is not enabled.", { error: true });
+    return "/";
+  }
   return null;
 }
 
@@ -564,6 +560,8 @@ function makeViewContext(context, abort, cleanups) {
     routeName: context.name,
     account: state.account,
     libraries: state.libraries,
+    get features() { return state.features; },
+    setFeatures,
     get cache() { return textCache; },
     api,
     router,
@@ -636,7 +634,9 @@ async function openSearch(initialQuery = "") {
   try {
     if (!searchController) {
       const { installSearch } = await import("./views/search.js");
-      searchController = installSearch({ router, shell, debug: { patch: debugPatch } });
+      searchController = installSearch({ router, shell, features: state.features, debug: { patch: debugPatch } });
+    } else {
+      searchController.setFeatures?.(state.features);
     }
     searchController.open(initialQuery);
   } catch (error) {
@@ -648,23 +648,7 @@ async function openSearch(initialQuery = "") {
 /* ------------------------------------------------------------------------- */
 /* Theme preference persistence                                             */
 /* ------------------------------------------------------------------------- */
-/**
- * Notify the app that the effective light/dark appearance changed.
- *
- * Contract (documented for view owners): `luthesca:thememodechange` carries
- * `detail = { theme, preference, mode }`:
- *   - `theme`/`preference` — the stored preference ("light" | "dark" | "auto");
- *   - `mode` — the scheme that is actually painting now ("light" | "dark").
- * A view that applied a cover-adaptive palette MUST re-derive it for
- * `detail.mode`; wasm-client.js also repaints every active palette handle and
- * derives the dynamic inverse-primary role centrally (U2-1/U2-6).
- *
- * U2-2/U2-1: the preference is `document.documentElement.dataset.theme`, which
- * is absent exactly when the preference is "system". Previously this handler
- * persisted the *resolved* mode, silently turning "System" into light/dark on
- * the account. Persisting the preference keeps auto sticky and lets the CSS
- * `prefers-color-scheme` fallback paint the right scheme on reload.
- */
+/** Notify the app that the effective light/dark appearance changed and persist preference. */
 function onThemeChange(applied) {
   const preference = document.documentElement.dataset.theme ?? "auto";
   const mode = applied === "light" || applied === "dark" ? applied : shell?.currentTheme?.() ?? "dark";
@@ -709,6 +693,7 @@ function registerGlobalEvents() {
     state.setupRequired = false;
     state.registrationEnabled = false;
     api.setCsrfToken(null);
+    setFeatures({});
     shell.setAccount(null, []);
     document.documentElement.dataset.auth = "anonymous";
     try {

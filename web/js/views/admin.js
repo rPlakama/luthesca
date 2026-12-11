@@ -17,11 +17,13 @@
 import { admin, libraries as librariesApi } from "../api.js";
 import { badge, button, clear, errorState, formatBytes, formatCount, formatDuration, formatTime, h, svg } from "./ui.js";
 import { renderAdminLibraries } from "./admin_libraries.js";
+import { renderAdminExternal } from "./admin_external.js";
 
 const TABS = [
   { id: "accounts", label: "Accounts", icon: "account" },
   { id: "libraries", label: "Libraries & Scanner", icon: "library" },
   { id: "system", label: "System & Batch Queue", icon: "database" },
+  { id: "external", label: "External", icon: "archive" },
 ];
 
 export async function renderAdmin(ctx) {
@@ -102,6 +104,8 @@ export async function renderAdmin(ctx) {
     if (id === "accounts") loadAccounts(panelById.get("accounts"));
     else if (id === "libraries") {
       await renderAdminLibraries({ panel: panelById.get("libraries"), ctx, addDisposer: addTabDisposer });
+    } else if (id === "external") {
+      await renderAdminExternal({ panel: panelById.get("external"), ctx, addDisposer: addTabDisposer });
     } else loadSystem(panelById.get("system"));
   }
 

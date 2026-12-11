@@ -6,8 +6,10 @@
 //! works through `readable_library_ids` so revoking a library grant
 //! immediately hides those titles from history (threat T5).
 
+use std::sync::Arc;
+
 use axum::Router;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Extension, Path, Query, State};
 use axum::response::Json;
 use axum::routing::{delete, get};
 use serde::{Deserialize, Serialize};
@@ -19,7 +21,7 @@ use crate::server::auth::Authenticated;
 use crate::server::catalog::{
     ProgressView, cover_url, decode_progress, push_placeholders, readable_library_ids,
 };
-use crate::server::services::{decode, decode_opt};
+use crate::server::services::{Services, decode, decode_opt};
 use crate::server::{ApiError, AppState};
 
 /// Default history entries returned when `?limit=` is omitted.
@@ -50,7 +52,12 @@ struct HistoryResponse {
 #[derive(Debug, Serialize)]
 struct HistoryEntryView {
     id: i64,
+    source_kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ao3_work_id: Option<String>,
     work_id: String,
+    title: String,
+    author: Option<String>,
     chapter_idx: i64,
     page_idx: i64,
     pct: f64,
@@ -140,64 +147,132 @@ pub(super) async fn record_open(
 /// `GET /api/v1/history`: deduplicated per-work reading history, newest first.
 async fn list_history(
     State(state): State<AppState>,
+    Extension(services): Extension<Arc<Services>>,
     Authenticated(session): Authenticated,
     Query(query): Query<HistoryQuery>,
 ) -> Result<Json<HistoryResponse>, ApiError> {
     let limit = history_limit(query.limit);
     let allowed = readable_library_ids(&state, &session.account).await?;
-    if allowed.is_empty() {
-        return Ok(Json(HistoryResponse {
-            history: Vec::new(),
-        }));
+    let mut history = Vec::new();
+
+    if !allowed.is_empty() {
+        let mut sql = String::from(
+            "WITH latest AS ( \
+                 SELECT rh.id, rh.work_id, rh.chapter_idx, rh.opened_at, \
+                        ROW_NUMBER() OVER ( \
+                            PARTITION BY rh.work_id \
+                            ORDER BY rh.opened_at DESC, rh.id DESC \
+                        ) AS rn \
+                 FROM read_history rh \
+                 JOIN works w ON w.id = rh.work_id \
+                 WHERE rh.account_id = ? AND w.library_id IN (",
+        );
+        push_placeholders(&mut sql, allowed.len());
+        sql.push_str(
+            ") \
+             ) \
+             SELECT l.id, l.work_id, l.chapter_idx, l.opened_at, \
+                    w.library_id, w.series_id, w.series_order, w.media_type, w.format, \
+                    w.render_pipeline, w.title, w.author, w.page_count, w.chapter_count, \
+                    w.cover_id, w.added_at, w.updated_at, s.title AS series_title, \
+                    p.chapter_idx AS p_chapter_idx, p.page_idx AS p_page_idx, \
+                    p.block_idx AS p_block_idx, p.char_offset AS p_char_offset, \
+                    p.pct AS p_pct, p.total_pct AS p_total_pct, p.completed AS p_completed, \
+                    p.finished_at AS p_finished_at, p.updated_at AS p_updated_at \
+             FROM latest l \
+             JOIN works w ON w.id = l.work_id \
+             LEFT JOIN series s ON s.id = w.series_id \
+             LEFT JOIN reading_progress p ON p.work_id = w.id AND p.account_id = ? \
+             WHERE l.rn = 1 \
+             ORDER BY l.opened_at DESC, l.id DESC \
+             LIMIT ?",
+        );
+
+        let mut statement = sqlx::query(AssertSqlSafe(sql)).bind(&session.account.id);
+        for library_id in &allowed {
+            statement = statement.bind(library_id);
+        }
+        let rows = statement
+            .bind(&session.account.id)
+            .bind(limit)
+            .fetch_all(&state.databases.library_read)
+            .await
+            .map_err(|error| ApiError::database("list read history", error))?;
+
+        history.reserve(rows.len());
+        for row in &rows {
+            history.push(entry_from_row(row)?);
+        }
     }
 
-    let mut sql = String::from(
-        "WITH latest AS ( \
-             SELECT rh.id, rh.work_id, rh.chapter_idx, rh.opened_at, \
-                    ROW_NUMBER() OVER ( \
-                        PARTITION BY rh.work_id \
-                        ORDER BY rh.opened_at DESC, rh.id DESC \
-                    ) AS rn \
-             FROM read_history rh \
-             JOIN works w ON w.id = rh.work_id \
-             WHERE rh.account_id = ? AND w.library_id IN (",
-    );
-    push_placeholders(&mut sql, allowed.len());
-    sql.push_str(
-        ") \
-         ) \
-         SELECT l.id, l.work_id, l.chapter_idx, l.opened_at, \
-                w.library_id, w.series_id, w.series_order, w.media_type, w.format, \
-                w.render_pipeline, w.title, w.author, w.page_count, w.chapter_count, \
-                w.cover_id, w.added_at, w.updated_at, s.title AS series_title, \
-                p.chapter_idx AS p_chapter_idx, p.page_idx AS p_page_idx, \
-                p.block_idx AS p_block_idx, p.char_offset AS p_char_offset, \
-                p.pct AS p_pct, p.total_pct AS p_total_pct, p.completed AS p_completed, \
-                p.finished_at AS p_finished_at, p.updated_at AS p_updated_at \
-         FROM latest l \
-         JOIN works w ON w.id = l.work_id \
-         LEFT JOIN series s ON s.id = w.series_id \
-         LEFT JOIN reading_progress p ON p.work_id = w.id AND p.account_id = ? \
-         WHERE l.rn = 1 \
-         ORDER BY l.opened_at DESC, l.id DESC \
-         LIMIT ?",
-    );
-
-    let mut statement = sqlx::query(AssertSqlSafe(sql)).bind(&session.account.id);
-    for library_id in &allowed {
-        statement = statement.bind(library_id);
+    if services.ao3.features().await.ao3_enabled
+        && let Ok(svc) = services.ao3.service().await
+    {
+        let aid = services.ao3.ao3_account_id(&session.account.id);
+        if let Ok(items) = svc.continue_reading(aid, limit).await {
+            for item in items {
+                let opened_at_ms = item.progress.updated_at.saturating_mul(1000);
+                let author = if item.authors.is_empty() {
+                    None
+                } else {
+                    Some(item.authors.join(", "))
+                };
+                let pct_norm = if item.progress.pct > 1.0 {
+                    (item.progress.pct / 100.0).clamp(0.0, 1.0)
+                } else {
+                    item.progress.pct.clamp(0.0, 1.0)
+                };
+                let wid = item.progress.work_id.clone();
+                let ch_count = i64::try_from(item.chapter_count).unwrap_or(1);
+                let work = HistoryWorkView {
+                    id: wid.clone(),
+                    library_id: "ao3".to_owned(),
+                    series_id: None,
+                    series_title: None,
+                    series_order: None,
+                    media_type: "novel".to_owned(),
+                    format: "html".to_owned(),
+                    render_pipeline: "text".to_owned(),
+                    title: item.title.clone(),
+                    author: author.clone(),
+                    page_count: 0,
+                    chapter_count: ch_count,
+                    cover_id: None,
+                    cover_url: None,
+                    added_at: opened_at_ms,
+                    updated_at: opened_at_ms,
+                    progress: Some(ProgressView {
+                        chapter_idx: item.progress.chapter_idx,
+                        page_idx: 0,
+                        block_idx: item.progress.block_idx,
+                        char_offset: item.progress.char_offset,
+                        pct: pct_norm,
+                        total_pct: pct_norm,
+                        completed: pct_norm >= 0.99,
+                        finished_at: 0,
+                        updated_at: opened_at_ms,
+                    }),
+                };
+                history.push(HistoryEntryView {
+                    id: 0,
+                    source_kind: "ao3instance",
+                    ao3_work_id: Some(wid.clone()),
+                    work_id: wid,
+                    title: item.title,
+                    author,
+                    chapter_idx: item.progress.chapter_idx,
+                    page_idx: 0,
+                    pct: pct_norm,
+                    completed: pct_norm >= 0.99,
+                    opened_at: opened_at_ms,
+                    work,
+                });
+            }
+        }
     }
-    let rows = statement
-        .bind(&session.account.id)
-        .bind(limit)
-        .fetch_all(&state.databases.library_read)
-        .await
-        .map_err(|error| ApiError::database("list read history", error))?;
 
-    let mut history = Vec::with_capacity(rows.len());
-    for row in &rows {
-        history.push(entry_from_row(row)?);
-    }
+    history.sort_by_key(|entry| std::cmp::Reverse(entry.opened_at));
+    history.truncate(usize::try_from(limit).unwrap_or(50));
     Ok(Json(HistoryResponse { history }))
 }
 
@@ -263,6 +338,8 @@ fn entry_from_row(row: &SqliteRow) -> Result<HistoryEntryView, ApiError> {
         }
     });
     let completed = progress.as_ref().is_some_and(|p| p.completed);
+    let title: String = decode(row, "title")?;
+    let author: Option<String> = decode_opt(row, "author")?;
     let work = HistoryWorkView {
         cover_url: cover_url(&work_id, cover_id.as_deref()),
         id: work_id.clone(),
@@ -273,8 +350,8 @@ fn entry_from_row(row: &SqliteRow) -> Result<HistoryEntryView, ApiError> {
         media_type: decode(row, "media_type")?,
         format: decode(row, "format")?,
         render_pipeline: decode(row, "render_pipeline")?,
-        title: decode(row, "title")?,
-        author: decode_opt(row, "author")?,
+        title: title.clone(),
+        author: author.clone(),
         page_count: decode(row, "page_count")?,
         chapter_count: decode(row, "chapter_count")?,
         cover_id,
@@ -284,7 +361,11 @@ fn entry_from_row(row: &SqliteRow) -> Result<HistoryEntryView, ApiError> {
     };
     Ok(HistoryEntryView {
         id: decode(row, "id")?,
+        source_kind: "local",
+        ao3_work_id: None,
         work_id,
+        title,
+        author,
         chapter_idx,
         page_idx,
         pct,

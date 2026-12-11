@@ -6,8 +6,10 @@
 //! verify the referenced works through the catalog ACL, so a collection can
 //! never expose another library's content (threat T5).
 
+use std::sync::Arc;
+
 use axum::Router;
-use axum::extract::{Path, State};
+use axum::extract::{Extension, Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::get;
@@ -17,7 +19,7 @@ use sqlx::AssertSqlSafe;
 
 use crate::server::auth::Authenticated;
 use crate::server::catalog::{ensure_works_readable, push_placeholders, readable_library_ids};
-use crate::server::services::{decode, decode_opt, now_ms};
+use crate::server::services::{Services, decode, decode_opt, now_ms};
 use crate::server::{ApiError, AppState};
 
 /// Appends the readable-library ACL predicate for the `works w` alias.
@@ -101,9 +103,14 @@ struct CollectionDetailResponse {
 
 #[derive(Debug, Serialize)]
 struct CollectionItemView {
+    source_kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ao3_work_id: Option<String>,
     work_id: String,
     position: i64,
     title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    author: Option<String>,
     media_type: String,
     format: String,
     cover_id: Option<String>,
@@ -118,13 +125,14 @@ async fn list_collections(
     let allowed = readable_library_ids(&state, &session.account).await?;
     let mut sql = String::from(
         "SELECT c.id, c.name, c.description, c.created_at, c.updated_at, \
-         (SELECT COUNT(*) FROM collection_items ci JOIN works w ON w.id = ci.work_id \
-          WHERE ci.collection_id = c.id AND ",
+         ((SELECT COUNT(*) FROM collection_items ci JOIN works w ON w.id = ci.work_id \
+           WHERE ci.collection_id = c.id AND ",
     );
     push_library_acl(&mut sql, &allowed);
     sql.push_str(
-        ") AS item_count FROM collections c WHERE c.account_id = ? \
-                  ORDER BY c.updated_at DESC, c.id",
+        ") + (SELECT COUNT(*) FROM collection_ao3_items ca WHERE ca.collection_id = c.id)) \
+         AS item_count FROM collections c WHERE c.account_id = ? \
+         ORDER BY c.updated_at DESC, c.id",
     );
     let mut query = sqlx::query(AssertSqlSafe(sql));
     for library_id in &allowed {
@@ -227,17 +235,21 @@ fn validate_description(raw: Option<&str>) -> Result<String, ApiError> {
 /// `GET /api/v1/collections/{id}`: collection + ordered, ACL-filtered items.
 async fn collection_detail(
     State(state): State<AppState>,
+    Extension(services): Extension<Arc<Services>>,
     Authenticated(session): Authenticated,
     Path(id): Path<String>,
 ) -> Result<Json<CollectionDetailResponse>, ApiError> {
     let allowed = readable_library_ids(&state, &session.account).await?;
     let mut sql = String::from(
         "SELECT c.id, c.name, c.description, c.created_at, c.updated_at, \
-         (SELECT COUNT(*) FROM collection_items ci JOIN works w ON w.id = ci.work_id \
-          WHERE ci.collection_id = c.id AND ",
+         ((SELECT COUNT(*) FROM collection_items ci JOIN works w ON w.id = ci.work_id \
+           WHERE ci.collection_id = c.id AND ",
     );
     push_library_acl(&mut sql, &allowed);
-    sql.push_str(") AS item_count FROM collections c WHERE c.id = ? AND c.account_id = ?");
+    sql.push_str(
+        ") + (SELECT COUNT(*) FROM collection_ao3_items ca WHERE ca.collection_id = c.id)) \
+         AS item_count FROM collections c WHERE c.id = ? AND c.account_id = ?",
+    );
     let mut query = sqlx::query(AssertSqlSafe(sql));
     for library_id in &allowed {
         query = query.bind(library_id);
@@ -251,7 +263,7 @@ async fn collection_detail(
         .ok_or(ApiError::NotFound)?;
     let collection = collection_from_row(&row)?;
     let mut items_sql = String::from(
-        "SELECT ci.work_id, ci.position, w.title, w.media_type, w.format, w.cover_id \
+        "SELECT ci.work_id, ci.position, w.title, w.author, w.media_type, w.format, w.cover_id \
          FROM collection_items ci JOIN works w ON w.id = ci.work_id \
          WHERE ci.collection_id = ? AND ",
     );
@@ -271,21 +283,85 @@ async fn collection_detail(
         let work_id: String = decode(&row, "work_id")?;
         let cover_id: Option<String> = decode_opt(&row, "cover_id")?;
         items.push(CollectionItemView {
+            source_kind: "local",
+            ao3_work_id: None,
             cover_url: crate::server::catalog::cover_url(&work_id, cover_id.as_deref()),
             work_id,
             position: decode(&row, "position")?,
             title: decode(&row, "title")?,
+            author: decode_opt(&row, "author")?,
             media_type: decode(&row, "media_type")?,
             format: decode(&row, "format")?,
             cover_id,
         });
     }
+
+    let ao3_rows: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT ao3_work_id, position FROM collection_ao3_items \
+         WHERE collection_id = ?1 ORDER BY position ASC, added_at ASC LIMIT ?2",
+    )
+    .bind(&id)
+    .bind(COLLECTION_ITEM_PAGE)
+    .fetch_all(&state.databases.library_read)
+    .await
+    .map_err(|error| ApiError::database("load collection ao3 items", error))?;
+
+    if !ao3_rows.is_empty() {
+        let ao3_svc = if services.ao3.features().await.ao3_enabled {
+            services.ao3.service().await.ok()
+        } else {
+            None
+        };
+        for (ao3_work_id, position) in ao3_rows {
+            let (title, author) = lookup_ao3_meta(ao3_svc.as_deref(), &ao3_work_id).await;
+            items.push(CollectionItemView {
+                source_kind: "ao3instance",
+                ao3_work_id: Some(ao3_work_id.clone()),
+                work_id: format!("ao3:{ao3_work_id}"),
+                position,
+                title,
+                author,
+                media_type: "novel".to_owned(),
+                format: "html".to_owned(),
+                cover_id: None,
+                cover_url: None,
+            });
+        }
+        items.sort_by_key(|item| item.position);
+    }
+
     Ok(Json(CollectionDetailResponse { collection, items }))
+}
+
+async fn lookup_ao3_meta(
+    svc: Option<&luthesca_ao3::Ao3Service>,
+    work_id: &str,
+) -> (String, Option<String>) {
+    if let Some(svc) = svc {
+        let row: Option<(String, String)> =
+            sqlx::query_as("SELECT title, authors_json FROM ao3_works WHERE work_id = ?")
+                .bind(work_id)
+                .fetch_optional(svc.db().pool())
+                .await
+                .ok()
+                .flatten();
+        if let Some((title, authors_json)) = row {
+            let authors: Vec<String> = serde_json::from_str(&authors_json).unwrap_or_default();
+            let author = if authors.is_empty() {
+                None
+            } else {
+                Some(authors.join(", "))
+            };
+            return (title, author);
+        }
+    }
+    (format!("AO3 #{work_id}"), None)
 }
 
 /// `PATCH /api/v1/collections/{id}`: rename, re-describe and/or reorder items.
 async fn update_collection(
     State(state): State<AppState>,
+    Extension(services): Extension<Arc<Services>>,
     Authenticated(session): Authenticated,
     Path(id): Path<String>,
     Json(request): Json<UpdateCollection>,
@@ -337,25 +413,59 @@ async fn update_collection(
     }
     if let Some(items) = request.items {
         let ordered = dedupe_work_ids(items);
-        ensure_works_readable(&state, &session.account, &ordered).await?;
+        let mut local_ids: Vec<(i64, String)> = Vec::new();
+        let mut ao3_ids: Vec<(i64, String)> = Vec::new();
+        for (pos, raw) in ordered.into_iter().enumerate() {
+            let pos = i64::try_from(pos).unwrap_or(i64::MAX);
+            if let Some(ao3_id) = raw.strip_prefix("ao3:") {
+                let ao3_id = ao3_id.trim();
+                if ao3_id.is_empty() || !ao3_id.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(ApiError::BadRequest("invalid AO3 work id in collection"));
+                }
+                ao3_ids.push((pos, ao3_id.to_owned()));
+            } else {
+                local_ids.push((pos, raw));
+            }
+        }
+        let local_only: Vec<String> = local_ids.iter().map(|(_, id)| id.clone()).collect();
+        if !local_only.is_empty() {
+            ensure_works_readable(&state, &session.account, &local_only).await?;
+        }
         sqlx::query("DELETE FROM collection_items WHERE collection_id = ?1")
             .bind(&id)
             .execute(&mut *transaction)
             .await
             .map_err(|error| ApiError::database("clear collection items", error))?;
-        for (position, work_id) in ordered.iter().enumerate() {
-            let position = i64::try_from(position).unwrap_or(i64::MAX);
+        sqlx::query("DELETE FROM collection_ao3_items WHERE collection_id = ?1")
+            .bind(&id)
+            .execute(&mut *transaction)
+            .await
+            .map_err(|error| ApiError::database("clear collection ao3 items", error))?;
+        for (position, work_id) in local_ids {
             sqlx::query(
                 "INSERT INTO collection_items (collection_id, work_id, position, added_at) \
                  VALUES (?1, ?2, ?3, ?4)",
             )
             .bind(&id)
-            .bind(work_id)
+            .bind(&work_id)
             .bind(position)
             .bind(now)
             .execute(&mut *transaction)
             .await
             .map_err(|error| ApiError::database("insert collection item", error))?;
+        }
+        for (position, ao3_work_id) in ao3_ids {
+            sqlx::query(
+                "INSERT INTO collection_ao3_items (collection_id, ao3_work_id, position, added_at) \
+                 VALUES (?1, ?2, ?3, ?4)",
+            )
+            .bind(&id)
+            .bind(&ao3_work_id)
+            .bind(position)
+            .bind(now)
+            .execute(&mut *transaction)
+            .await
+            .map_err(|error| ApiError::database("insert collection ao3 item", error))?;
         }
     }
     transaction
@@ -363,7 +473,13 @@ async fn update_collection(
         .await
         .map_err(|error| ApiError::database("commit collection update", error))?;
     state.databases.bump_write_epoch();
-    collection_detail(State(state), Authenticated(session), Path(id)).await
+    collection_detail(
+        State(state),
+        Extension(services),
+        Authenticated(session),
+        Path(id),
+    )
+    .await
 }
 
 /// De-duplicates a work id list while preserving order.

@@ -110,6 +110,36 @@ export const ROUTES = [
     view: lazy(() => import("../views/auth.js"), "renderSetup"),
   },
   {
+    name: "ao3",
+    path: "/ao3",
+    title: "AO3",
+    view: lazy(() => import("../views/ao3.js"), "renderAo3"),
+  },
+  {
+    name: "ao3-session",
+    path: "/ao3/session",
+    title: "AO3 Account",
+    view: lazy(() => import("../views/ao3_session.js"), "renderAo3Session"),
+  },
+  {
+    name: "ao3-work",
+    path: "/ao3/works/:id",
+    title: "AO3 Work",
+    view: lazy(() => import("../views/ao3_work.js"), "renderAo3Work"),
+  },
+  {
+    name: "ao3-reader-chapter",
+    path: "/ao3/read/:id/:chapter",
+    title: "AO3 Reader",
+    view: lazy(() => import("../views/ao3_reader.js"), "renderAo3Reader"),
+  },
+  {
+    name: "ao3-reader",
+    path: "/ao3/read/:id",
+    title: "AO3 Reader",
+    view: lazy(() => import("../views/ao3_reader.js"), "renderAo3Reader"),
+  },
+  {
     name: "not-found",
     path: "*",
     title: "Not found",

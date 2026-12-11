@@ -11,9 +11,14 @@
 
 import { api } from "../api.js";
 import { closeDialog, openDialog } from "../components.js";
-import { clear, h, mediaTypeLabel, svg } from "./ui.js";
+import { badge, clear, h, mediaTypeLabel, svg } from "./ui.js";
 
 const DEBOUNCE_MS = 120;
+const SCOPE_DEFS = [
+  { id: "series", label: "Series" },
+  { id: "works", label: "Individual Works" },
+  { id: "ao3", label: "AO3", ao3Only: true },
+];
 
 /**
  * @param {{router: object, shell: object, debug?: {patch: Function}}} options
@@ -22,12 +27,14 @@ export function installSearch(options) {
   const doc = document;
   const dialog = doc.getElementById("search-dialog");
   const input = doc.getElementById("search-input");
+  const scopesBar = doc.getElementById("search-scopes");
   const resultsList = doc.getElementById("search-results");
   const status = doc.getElementById("search-status");
   const position = doc.getElementById("search-position");
   if (!dialog || !input || !resultsList) {
-    return { open() {}, close() {}, destroy() {} };
+    return { open() {}, close() {}, setFeatures() {}, destroy() {} };
   }
+  const initialAo3 = Boolean(options.features?.ao3Enabled ?? options.features?.ao3_enabled);
   const state = {
     query: "",
     results: [],
@@ -39,7 +46,62 @@ export function installSearch(options) {
     lastQuery: null,
     lastTotal: 0,
     engine: null,
+    ao3Enabled: initialAo3,
+    scopes: new Set(initialAo3 ? ["series", "works", "ao3"] : ["series", "works"]),
   };
+
+  function visibleScopes() {
+    return SCOPE_DEFS.filter((def) => !def.ao3Only || state.ao3Enabled);
+  }
+
+  function activeScopes() {
+    return visibleScopes().filter((def) => state.scopes.has(def.id)).map((def) => def.id);
+  }
+
+  function renderScopes() {
+    if (!scopesBar) return;
+    clear(scopesBar);
+    for (const def of visibleScopes()) {
+      const pressed = state.scopes.has(def.id);
+      const chip = h("button", {
+        class: "filter-chip search-scope-chip",
+        type: "button",
+        attrs: {
+          "data-scope": def.id,
+          "aria-pressed": pressed ? "true" : "false",
+        },
+      }, svg("check", "filter-chip__check"), h("span", { class: "filter-chip__label", text: def.label }));
+      scopesBar.append(chip);
+    }
+  }
+
+  function toggleScope(scopeId) {
+    const active = activeScopes();
+    if (state.scopes.has(scopeId)) {
+      if (active.length <= 1) {
+        setStatus("Keep at least one search scope selected.");
+        return;
+      }
+      state.scopes.delete(scopeId);
+    } else {
+      state.scopes.add(scopeId);
+    }
+    renderScopes();
+    if (input.value.trim() !== "") runSearch(input.value);
+  }
+
+  function setFeatures(features) {
+    const nextAo3 = Boolean(features?.ao3Enabled ?? features?.ao3_enabled);
+    if (nextAo3 === state.ao3Enabled) return;
+    state.ao3Enabled = nextAo3;
+    if (nextAo3) state.scopes.add("ao3");
+    else state.scopes.delete("ao3");
+    if (activeScopes().length === 0) {
+      state.scopes.add("series");
+      state.scopes.add("works");
+    }
+    renderScopes();
+  }
 
   function setStatus(message) {
     if (status) status.textContent = message ?? "";
@@ -63,7 +125,8 @@ export function installSearch(options) {
 
   function renderResults() {
     clear(resultsList);
-    state.results.forEach((work, index) => {
+    state.results.forEach((hit, index) => {
+      const kind = hit.kind ?? "work";
       const optionId = `search-option-${index}`;
       const option = h("button", {
         class: "search-result",
@@ -77,22 +140,42 @@ export function installSearch(options) {
         },
       });
       const thumb = h("span", { class: "search-result__thumb", attrs: { "aria-hidden": "true" } });
-      const revision = work.updatedAt ? String(work.updatedAt).slice(-8) : undefined;
-      const image = h("img", {
-        src: work.coverUrl || api.coverUrl(work.id, "thumb", revision),
-        alt: "",
-        loading: "lazy",
-        decoding: "async",
-      });
-      image.addEventListener("error", () => image.remove(), { once: true });
-      thumb.append(image);
-      const text = h("span", { class: "search-result__text" });
-      text.append(
-        h("span", { class: "search-result__title", text: work.title }),
-        h("span", {
-          class: "search-result__meta",
-          text: [work.author, mediaTypeLabel(work.mediaType), work.format].filter(Boolean).join(" · "),
-        }),
+      if (kind === "ao3") {
+        thumb.append(svg("archive"));
+      } else if (kind === "series" && !hit.coverUrl) {
+        thumb.append(svg("library"));
+      } else {
+        const revision = hit.updatedAt ? String(hit.updatedAt).slice(-8) : undefined;
+        const image = h("img", {
+          src: hit.coverUrl || api.coverUrl(hit.id, "thumb", revision),
+          alt: "",
+          loading: "lazy",
+          decoding: "async",
+        });
+        image.addEventListener("error", () => image.remove(), { once: true });
+        thumb.append(image);
+      }
+
+      const head = h("span", { class: "search-result__head" },
+        h("span", { class: "search-result__title", text: hit.title }),
+      );
+      if (kind === "series") head.append(badge("Series"));
+      else if (kind === "ao3") head.append(h("span", { class: "badge ao3-badge", text: "AO3" }));
+
+      let metaText;
+      if (kind === "series") {
+        const count = hit.workCount ? `${hit.workCount} work${hit.workCount === 1 ? "" : "s"}` : "Series";
+        metaText = [hit.author, count].filter(Boolean).join(" · ");
+      } else if (kind === "ao3") {
+        const fandoms = Array.isArray(hit.fandoms) ? hit.fandoms.slice(0, 2).join(", ") : "";
+        metaText = [hit.author, fandoms].filter(Boolean).join(" · ");
+      } else {
+        metaText = [hit.author, mediaTypeLabel(hit.mediaType), hit.format].filter(Boolean).join(" · ");
+      }
+
+      const text = h("span", { class: "search-result__text" },
+        head,
+        h("span", { class: "search-result__meta", text: metaText }),
       );
       option.append(thumb, text);
       option.addEventListener("click", () => { choose(index); });
@@ -124,10 +207,16 @@ export function installSearch(options) {
   }
 
   function choose(index) {
-    const work = state.results[index];
-    if (!work) return;
+    const hit = state.results[index];
+    if (!hit) return;
     close();
-    options.router.navigate(`/works/${encodeURIComponent(work.id)}`);
+    if (hit.kind === "series") {
+      options.router.navigate(`/series/${encodeURIComponent(hit.seriesId || hit.id)}`);
+    } else if (hit.kind === "ao3") {
+      options.router.navigate(`/ao3/works/${encodeURIComponent(hit.ao3WorkId || hit.id)}`);
+    } else {
+      options.router.navigate(`/works/${encodeURIComponent(hit.id)}`);
+    }
   }
 
   async function runSearch(query) {
@@ -147,7 +236,8 @@ export function installSearch(options) {
     state.loading = true;
     setStatus(`Searching for “${trimmed}”…`);
     try {
-      const result = await api.search.query(trimmed, { limit: 24 }, { signal: state.controller?.signal });
+      const scope = activeScopes().join(",");
+      const result = await api.search.query(trimmed, { limit: 24, scope }, { signal: state.controller?.signal });
       if (sequence !== state.sequence) return; // a newer keystroke won
       state.results = result.results;
       state.lastTotal = result.total ?? result.results.length;
@@ -255,8 +345,15 @@ export function installSearch(options) {
     clearTimeout(state.timer);
   };
 
+  const onScopesClick = (event) => {
+    const chip = event.target instanceof Element ? event.target.closest("[data-scope]") : null;
+    if (!chip || !scopesBar?.contains(chip)) return;
+    toggleScope(chip.dataset.scope);
+  };
+
   input.addEventListener("input", onInput);
   input.addEventListener("keydown", onKeyDown);
+  scopesBar?.addEventListener("click", onScopesClick);
   resultsList.addEventListener("click", onResultsClick);
   dialog.addEventListener("close", onDialogClose);
   dialog.addEventListener("cancel", (event) => {
@@ -264,11 +361,13 @@ export function installSearch(options) {
     close();
   });
   input.setAttribute("aria-controls", resultsList.id || "search-results");
+  renderScopes();
   renderEmpty();
 
-  const controller = { open, close, state, destroy() {
+  const controller = { open, close, setFeatures, state, destroy() {
     input.removeEventListener("input", onInput);
     input.removeEventListener("keydown", onKeyDown);
+    scopesBar?.removeEventListener("click", onScopesClick);
     resultsList.removeEventListener("click", onResultsClick);
     dialog.removeEventListener("close", onDialogClose);
   } };

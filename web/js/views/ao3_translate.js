@@ -1,0 +1,375 @@
+/**
+ * Luthesca — Per-user AO3 Translation Settings dialog (`ao3_translate.js`).
+ *
+ * Manages `GET /api/v1/ao3/translation/prefs` and `PATCH /api/v1/ao3/translation/prefs`:
+ * target language, "Use Admin Default" switch, provider override, endpoint,
+ * model, encrypted API key, custom glossary, and "Translate author notes" toggle.
+ *
+ * No bundler, no framework, no inline handlers.
+ */
+
+import { api } from "../api.js";
+import { badge, button, clear, h } from "./ui.js";
+import { ao3ErrorText } from "./ao3_session.js";
+
+const PROVIDERS = [
+  { value: "openai_compat", label: "OpenAI-compatible", placeholder: "https://api.openai.com/v1" },
+  { value: "gemini", label: "Google Gemini", placeholder: "https://generativelanguage.googleapis.com" },
+  { value: "anthropic", label: "Anthropic Claude", placeholder: "https://api.anthropic.com" },
+  { value: "nanogpt", label: "NanoGPT", placeholder: "https://nano-gpt.com/api/v1" },
+  { value: "openrouter", label: "OpenRouter", placeholder: "https://openrouter.ai/api/v1" },
+  { value: "opencode", label: "OpenCode", placeholder: "https://api.opencode.ai/v1" },
+  { value: "ollama", label: "Ollama (local)", placeholder: "http://127.0.0.1:11434" },
+  { value: "libretranslate", label: "LibreTranslate", placeholder: "http://127.0.0.1:5000" },
+];
+
+const LANGUAGES = [
+  { value: "en", label: "English (en)" },
+  { value: "es", label: "Spanish (es)" },
+  { value: "fr", label: "French (fr)" },
+  { value: "de", label: "German (de)" },
+  { value: "pt-BR", label: "Portuguese — Brazil (pt-BR)" },
+  { value: "it", label: "Italian (it)" },
+  { value: "ja", label: "Japanese (ja)" },
+  { value: "ko", label: "Korean (ko)" },
+  { value: "zh-CN", label: "Chinese — Simplified (zh-CN)" },
+  { value: "zh-TW", label: "Chinese — Traditional (zh-TW)" },
+  { value: "ru", label: "Russian (ru)" },
+  { value: "pl", label: "Polish (pl)" },
+  { value: "vi", label: "Vietnamese (vi)" },
+  { value: "id", label: "Indonesian (id)" },
+  { value: "custom", label: "Other (custom code)…" },
+];
+
+function normalizePrefs(raw) {
+  const src = raw?.prefs && typeof raw.prefs === "object" ? raw.prefs : (raw ?? {});
+  return {
+    targetLang: String(src.target_lang ?? src.targetLang ?? "en") || "en",
+    useAdminDefault: src.use_admin_default !== undefined
+      ? Boolean(src.use_admin_default)
+      : (src.useAdminDefault !== undefined ? Boolean(src.useAdminDefault) : true),
+    engine: String(src.engine ?? src.provider ?? "openai_compat") || "openai_compat",
+    endpoint: String(src.endpoint ?? ""),
+    model: String(src.model ?? ""),
+    hasApiKey: Boolean(src.has_api_key ?? src.hasApiKey ?? src.api_key_set),
+    glossary: formatGlossary(src.glossary),
+    translateNotes: src.translate_notes !== undefined
+      ? Boolean(src.translate_notes)
+      : (src.translateNotes !== undefined ? Boolean(src.translateNotes) : false),
+    adminDefaultSummary: src.admin_default_engine ?? raw?.admin_default_engine ?? null,
+  };
+}
+
+function formatGlossary(value) {
+  if (!value) return "";
+  if (typeof value === "string") return value;
+  if (Array.isArray(value)) {
+    return value.map((row) => {
+      if (typeof row === "string") return row;
+      const from = row?.source ?? row?.from ?? row?.term ?? "";
+      const to = row?.target ?? row?.to ?? row?.translation ?? "";
+      return from && to ? `${from} => ${to}` : "";
+    }).filter(Boolean).join("\n");
+  }
+  if (typeof value === "object") {
+    return Object.entries(value)
+      .filter(([k, v]) => k && v)
+      .map(([k, v]) => `${k} => ${v}`)
+      .join("\n");
+  }
+  return "";
+}
+
+function parseGlossary(text) {
+  const out = {};
+  for (const line of String(text ?? "").split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const sep = trimmed.includes("=>") ? "=>" : (trimmed.includes("=") ? "=" : (trimmed.includes(":") ? ":" : null));
+    if (!sep) continue;
+    const idx = trimmed.indexOf(sep);
+    const from = trimmed.slice(0, idx).trim();
+    const to = trimmed.slice(idx + sep.length).trim();
+    if (from && to) out[from] = to;
+  }
+  return out;
+}
+
+function switchRow({ id, label, hint, checked }) {
+  const input = h("input", {
+    class: "ao3-switch__input",
+    id,
+    type: "checkbox",
+    attrs: { role: "switch" },
+  });
+  input.checked = Boolean(checked);
+  const track = h("span", { class: "ao3-switch__track", attrs: { "aria-hidden": "true" } },
+    h("span", { class: "ao3-switch__thumb" }),
+  );
+  const row = h("label", { class: "ao3-switch", attrs: { for: id } },
+    h("span", { class: "ao3-switch__text" },
+      h("span", { class: "ao3-switch__label", text: label }),
+      hint ? h("span", { class: "ao3-switch__hint", text: hint }) : null,
+    ),
+    h("span", { class: "ao3-switch__control" }, input, track),
+  );
+  return { row, input };
+}
+
+/**
+ * Opens the per-user AO3 Translation Settings modal `<dialog>`.
+ * Calls `onSaved(prefs)` after a successful `PATCH`.
+ */
+export function openTranslateSettingsDialog(ctx, { onSaved } = {}) {
+  const dialog = h("dialog", {
+    class: "dialog ao3-dialog ao3-dialog--wide",
+    attrs: { "aria-labelledby": "ao3-translate-title" },
+  });
+  const body = h("div", { class: "dialog__body stack" },
+    h("p", { class: "muted", text: "Loading translation settings…" }),
+  );
+  const actions = h("div", { class: "dialog__actions" });
+
+  const close = () => {
+    if (dialog.open) dialog.close();
+    dialog.remove();
+  };
+
+  dialog.append(
+    h("div", { class: "dialog__header" },
+      h("h2", { class: "dialog__heading", id: "ao3-translate-title", text: "Translation settings" }),
+    ),
+    body,
+    actions,
+  );
+  dialog.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    close();
+  });
+  document.body.append(dialog);
+  dialog.showModal();
+
+  void loadPrefs();
+
+  async function loadPrefs() {
+    let prefs;
+    try {
+      const raw = await api.ao3.translation.getPrefs({ signal: ctx.signal });
+      prefs = normalizePrefs(raw);
+    } catch (error) {
+      if (error?.name === "AbortError") return;
+      clear(body);
+      clear(actions);
+      body.append(h("p", { class: "form-error", attrs: { role: "alert" }, text: ao3ErrorText(error) }));
+      actions.append(
+        button("Close", { variant: "text", onClick: close }),
+        button("Retry", { variant: "tonal", icon: "refresh", onClick: () => loadPrefs() }),
+      );
+      return;
+    }
+
+    clear(body);
+    clear(actions);
+
+    const knownLang = LANGUAGES.some((l) => l.value !== "custom" && l.value.toLowerCase() === prefs.targetLang.toLowerCase());
+    const langSelect = h("select", { class: "select-field", id: "ao3-tr-lang" });
+    for (const lang of LANGUAGES) {
+      const opt = h("option", { value: lang.value, text: lang.label });
+      if ((knownLang && lang.value.toLowerCase() === prefs.targetLang.toLowerCase()) || (!knownLang && lang.value === "custom")) {
+        opt.selected = true;
+      }
+      langSelect.append(opt);
+    }
+    const customLangInput = h("input", {
+      class: "text-field",
+      id: "ao3-tr-lang-custom",
+      type: "text",
+      attrs: { placeholder: "BCP-47 code, e.g. nl, sv, uk" },
+    });
+    customLangInput.value = knownLang ? "" : prefs.targetLang;
+    const customLangWrap = h("div", { class: "field" },
+      h("label", { class: "field__label", attrs: { for: "ao3-tr-lang-custom" }, text: "Custom language code" }),
+      customLangInput,
+    );
+    customLangWrap.hidden = knownLang;
+    langSelect.addEventListener("change", () => {
+      customLangWrap.hidden = langSelect.value !== "custom";
+    });
+
+    const useDefault = switchRow({
+      id: "ao3-tr-use-default",
+      label: "Use admin default engine",
+      hint: prefs.adminDefaultSummary
+        ? `Server default: ${prefs.adminDefaultSummary}. Turn off to use your own provider and API key.`
+        : "Use the translation engine configured by the server administrator.",
+      checked: prefs.useAdminDefault,
+    });
+
+    const providerSelect = h("select", { class: "select-field", id: "ao3-tr-provider" });
+    for (const p of PROVIDERS) {
+      const opt = h("option", { value: p.value, text: p.label });
+      if (p.value === prefs.engine) opt.selected = true;
+      providerSelect.append(opt);
+    }
+
+    const endpointInput = h("input", {
+      class: "text-field",
+      id: "ao3-tr-endpoint",
+      type: "url",
+      attrs: { placeholder: providerPlaceholder(prefs.engine) },
+    });
+    endpointInput.value = prefs.endpoint;
+
+    const modelInput = h("input", {
+      class: "text-field",
+      id: "ao3-tr-model",
+      type: "text",
+      attrs: { placeholder: "e.g. gpt-4o-mini, gemini-2.5-flash, claude-3-5-haiku" },
+    });
+    modelInput.value = prefs.model;
+
+    const apiKeyInput = h("input", {
+      class: "text-field",
+      id: "ao3-tr-apikey",
+      type: "password",
+      attrs: {
+        autocomplete: "off",
+        placeholder: prefs.hasApiKey ? "Saved (leave blank to keep existing key)" : "Enter provider API key",
+      },
+    });
+    const clearKeyInput = h("input", { id: "ao3-tr-clear-key", type: "checkbox" });
+    const clearKeyRow = h("label", { class: "ao3-checkbox-row", attrs: { for: "ao3-tr-clear-key" } },
+      clearKeyInput,
+      h("span", { text: "Clear saved API key" }),
+    );
+    clearKeyRow.hidden = !prefs.hasApiKey;
+
+    providerSelect.addEventListener("change", () => {
+      endpointInput.placeholder = providerPlaceholder(providerSelect.value);
+    });
+
+    const overrideSection = h("div", { class: "ao3-override-box stack" },
+      h("div", { class: "ao3-form-grid" },
+        h("div", { class: "field" },
+          h("label", { class: "field__label", attrs: { for: "ao3-tr-provider" }, text: "Provider override" }),
+          providerSelect,
+        ),
+        h("div", { class: "field" },
+          h("label", { class: "field__label", attrs: { for: "ao3-tr-model" }, text: "Model" }),
+          modelInput,
+        ),
+      ),
+      h("div", { class: "field" },
+        h("label", { class: "field__label", attrs: { for: "ao3-tr-endpoint" }, text: "Endpoint URL (optional for hosted providers)" }),
+        endpointInput,
+      ),
+      h("div", { class: "field" },
+        h("div", { class: "ao3-row-between" },
+          h("label", { class: "field__label", attrs: { for: "ao3-tr-apikey" }, text: "API key (encrypted at rest)" }),
+          prefs.hasApiKey ? badge("Configured", "ok") : null,
+        ),
+        apiKeyInput,
+        clearKeyRow,
+      ),
+    );
+
+    const syncOverrideVisibility = () => {
+      overrideSection.hidden = useDefault.input.checked;
+    };
+    syncOverrideVisibility();
+    useDefault.input.addEventListener("change", syncOverrideVisibility);
+
+    const glossaryInput = h("textarea", {
+      class: "textarea-field ao3-mono",
+      id: "ao3-tr-glossary",
+      attrs: {
+        rows: "4",
+        placeholder: "One term per line:\nOriginal Term => Translated Term",
+      },
+    });
+    glossaryInput.value = prefs.glossary;
+
+    const translateNotes = switchRow({
+      id: "ao3-tr-notes",
+      label: "Translate author notes",
+      hint: "Also translate chapter summaries and beginning/end author notes.",
+      checked: prefs.translateNotes,
+    });
+
+    const errorBox = h("p", { class: "form-error", attrs: { role: "alert" }, hidden: true });
+
+    body.append(
+      h("div", { class: "ao3-form-grid" },
+        h("div", { class: "field" },
+          h("label", { class: "field__label", attrs: { for: "ao3-tr-lang" }, text: "Target language" }),
+          langSelect,
+        ),
+        customLangWrap,
+      ),
+      useDefault.row,
+      overrideSection,
+      h("div", { class: "field" },
+        h("label", { class: "field__label", attrs: { for: "ao3-tr-glossary" }, text: "Custom glossary (optional)" }),
+        glossaryInput,
+        h("p", { class: "field__hint", text: "Keep character names or fandom terminology consistent across chunks." }),
+      ),
+      translateNotes.row,
+      errorBox,
+    );
+
+    const saveBtn = button("Save settings", {
+      variant: "filled",
+      icon: "check",
+      onClick: async () => {
+        errorBox.hidden = true;
+        const targetLang = langSelect.value === "custom"
+          ? String(customLangInput.value ?? "").trim()
+          : langSelect.value;
+        if (!targetLang) {
+          errorBox.textContent = "Choose or enter a target language code.";
+          errorBox.hidden = false;
+          customLangInput.focus();
+          return;
+        }
+        const payload = {
+          target_lang: targetLang,
+          use_admin_default: useDefault.input.checked,
+          translate_notes: translateNotes.input.checked,
+          glossary: parseGlossary(glossaryInput.value),
+        };
+        if (!useDefault.input.checked) {
+          payload.engine = providerSelect.value;
+          payload.endpoint = String(endpointInput.value ?? "").trim();
+          payload.model = String(modelInput.value ?? "").trim();
+          const newKey = String(apiKeyInput.value ?? "").trim();
+          if (newKey) payload.api_key = newKey;
+          else if (clearKeyInput.checked) payload.clear_api_key = true;
+        }
+
+        saveBtn.disabled = true;
+        try {
+          const saved = await api.ao3.translation.patchPrefs(payload);
+          ctx.shell.notify("Translation settings saved");
+          onSaved?.(normalizePrefs(saved));
+          close();
+        } catch (error) {
+          errorBox.textContent = ao3ErrorText(error);
+          errorBox.hidden = false;
+        } finally {
+          saveBtn.disabled = false;
+        }
+      },
+    });
+
+    actions.append(
+      button("Cancel", { variant: "text", onClick: close }),
+      saveBtn,
+    );
+  }
+}
+
+function providerPlaceholder(engine) {
+  return PROVIDERS.find((p) => p.value === engine)?.placeholder ?? "https://api.example.com/v1";
+}
+
+export default openTranslateSettingsDialog;

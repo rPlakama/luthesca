@@ -22,6 +22,8 @@
     <link rel="stylesheet" href="/css/reader.css" />
     <link rel="stylesheet" href="/css/reader_paged.css" />
     <link rel="stylesheet" href="/css/reader_manga.css" />
+    <link rel="stylesheet" href="/css/ao3.css" />
+    <link rel="stylesheet" href="/css/ao3_reader.css" />
     <script type="module" src="/js/app.js"></script>
   </head>
   <body>
@@ -67,6 +69,7 @@
       <symbol id="i-toc" viewBox="0 0 24 24"><path d="M4 6h16v2H4zm0 5h16v2H4zm0 5h10v2H4z" /></symbol>
       <symbol id="i-bookmark" viewBox="0 0 24 24"><path d="M6 4h12v17l-6-4.2L6 21z" /></symbol>
       <symbol id="i-upload" viewBox="0 0 24 24"><path d="M11 15V6.8L8.4 9.4 7 8l5-5 5 5-1.4 1.4L13 6.8V15zM5 19h14v-2H5z" /></symbol>
+      <symbol id="i-archive" viewBox="0 0 24 24"><path d="M20 4H4a2 2 0 0 0-2 2v2h20V6a2 2 0 0 0-2-2z" /><path fill-rule="evenodd" d="M3 10v9a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-9H3zm6 3h6v2H9v-2z" /></symbol>
     </svg>
 
     <div class="app-shell" id="app-shell">
@@ -260,6 +263,7 @@
           <svg class="md-icon" aria-hidden="true"><use href="#i-close" /></svg>
         </button>
       </div>
+      <div class="search-dialog__scopes chip-set" id="search-scopes" role="group" aria-label="Search scope"></div>
       <div class="dialog__body search-dialog__body">
         <p class="search-dialog__status muted" id="search-status" role="status" aria-live="polite">
           Type to search the catalog. <kbd>/</kbd> or <kbd>Ctrl</kbd>+<kbd>K</kbd> opens this overlay.

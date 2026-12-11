@@ -45,6 +45,7 @@ use futures_util::{StreamExt, stream};
 use serde::Serialize;
 use tokio::sync::broadcast;
 
+use super::ao3::FeaturesView;
 use super::auth::Authenticated;
 use super::services::{Services, now_ms};
 use crate::scanner::ScanProgress;
@@ -65,6 +66,13 @@ pub enum BroadcastEvent {
     Checkpoint(CheckpointNotice),
     /// The process is shutting down.
     Shutdown(ShutdownNotice),
+    /// External connector configuration (feature flags) changed.
+    ExternalConfigChanged(ExternalConfigNotice),
+    /// Live AO3 chapter translation progress (private to `account_id`).
+    Ao3Translation {
+        account_id: String,
+        payload: serde_json::Value,
+    },
 }
 
 impl BroadcastEvent {
@@ -75,17 +83,32 @@ impl BroadcastEvent {
             Self::Scan(_) => "scan",
             Self::Checkpoint(_) => "checkpoint",
             Self::Shutdown(_) => "shutdown",
+            Self::ExternalConfigChanged(_) => "external_config_changed",
+            Self::Ao3Translation { .. } => "ao3_translation",
         }
     }
 
     /// Whether a non-admin account may receive this event.
     ///
     /// Scan events embed library root paths and per-file warnings, so they are
-    /// restricted to administrators (threat T5/T7); checkpoints and shutdown
-    /// notices are operational and carry no catalog content.
+    /// restricted to administrators (threat T5/T7); checkpoints, shutdown, and
+    /// external feature-flag notices are operational and carry no catalog content.
     #[must_use]
     pub fn visible_to_users(&self) -> bool {
         !matches!(self, Self::Scan(_))
+    }
+
+    /// Whether a specific SSE connection (`is_admin`, `account_id`) may receive
+    /// this event. `Ao3Translation` events are strictly scoped to their owner.
+    #[must_use]
+    pub fn visible_to_account(&self, is_admin: bool, account_id: &str) -> bool {
+        match self {
+            Self::Scan(_) => is_admin,
+            Self::Ao3Translation {
+                account_id: owner, ..
+            } => owner == account_id,
+            Self::Checkpoint(_) | Self::Shutdown(_) | Self::ExternalConfigChanged(_) => true,
+        }
     }
 
     /// The JSON `data:` payload.
@@ -95,6 +118,8 @@ impl BroadcastEvent {
             Self::Scan(progress) => serde_json::to_value(progress),
             Self::Checkpoint(notice) => serde_json::to_value(notice),
             Self::Shutdown(notice) => serde_json::to_value(notice),
+            Self::ExternalConfigChanged(notice) => serde_json::to_value(notice),
+            Self::Ao3Translation { payload, .. } => Ok(payload.clone()),
         };
         match value {
             Ok(value) => value.to_string(),
@@ -178,6 +203,24 @@ impl ShutdownNotice {
     }
 }
 
+/// `{"type":"external_config_changed","features":{...}}` SSE payload.
+#[derive(Debug, Clone, Serialize)]
+pub struct ExternalConfigNotice {
+    #[serde(rename = "type")]
+    pub kind: &'static str,
+    pub features: FeaturesView,
+}
+
+impl ExternalConfigNotice {
+    #[must_use]
+    pub fn new(features: FeaturesView) -> Self {
+        Self {
+            kind: "external_config_changed",
+            features,
+        }
+    }
+}
+
 /// Fan-out handle owned by [`Services`].
 #[derive(Debug, Clone)]
 pub struct EventBus {
@@ -223,6 +266,19 @@ impl EventBus {
     pub fn publish_shutdown(&self, reason: impl Into<String>) {
         self.publish(BroadcastEvent::Shutdown(ShutdownNotice::new(reason)));
     }
+
+    /// Publishes an external-config feature flag change to all signed-in clients.
+    pub fn publish_external_config_changed(&self, notice: ExternalConfigNotice) {
+        self.publish(BroadcastEvent::ExternalConfigChanged(notice));
+    }
+
+    /// Publishes an AO3 translation progress event scoped to `account_id`.
+    pub fn publish_ao3_translation(&self, account_id: String, payload: serde_json::Value) {
+        self.publish(BroadcastEvent::Ao3Translation {
+            account_id,
+            payload,
+        });
+    }
 }
 
 /// The `/api/v1/events` route.
@@ -237,6 +293,7 @@ async fn events_stream(
     Authenticated(session): Authenticated,
 ) -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>> {
     let is_admin = session.account.role.is_admin();
+    let account_id = session.account.id.clone();
     let write_epoch = state.databases.write_epoch();
     let hello = serde_json::json!({
         "type": "hello",
@@ -248,15 +305,15 @@ async fn events_stream(
 
     let receiver = services.events.subscribe();
     let updates = stream::unfold(
-        (receiver, is_admin),
-        |(mut receiver, is_admin)| async move {
+        (receiver, is_admin, account_id),
+        |(mut receiver, is_admin, account_id)| async move {
             loop {
                 match receiver.recv().await {
                     Ok(event) => {
-                        if !is_admin && !event.visible_to_users() {
+                        if !event.visible_to_account(is_admin, &account_id) {
                             continue;
                         }
-                        return Some((Ok(event.to_sse()), (receiver, is_admin)));
+                        return Some((Ok(event.to_sse()), (receiver, is_admin, account_id)));
                     }
                     // A slow client missed a burst: skip the gap, keep the stream.
                     Err(broadcast::error::RecvError::Lagged(skipped)) => {

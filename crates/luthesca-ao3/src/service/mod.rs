@@ -1,0 +1,639 @@
+//! High-level `Ao3Service` facade for `luthesca-server`.
+
+mod browse;
+mod translate_api;
+mod works_db;
+mod writes_api;
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
+
+use parking_lot::RwLock;
+use serde::{Deserialize, Serialize};
+use tokio::sync::Mutex as AsyncMutex;
+
+use crate::client::{Ao3Client, ErrorSink, Response};
+use crate::config::Ao3Config;
+use crate::cookie_file::parse_cookie_file;
+use crate::crypto::{SecretCipher, SecretString};
+use crate::db::{Ao3Db, CheckpointMode};
+use crate::diag::{HttpErrorEvent, list_http_errors, record_http_error};
+use crate::error::{Ao3Error, Result};
+use crate::governor::WriteGovernor;
+use crate::images::{CachedImage, ImageFetcher, load_cached_image, rewrite_image_srcs};
+use crate::parser::comments::{ParsedComments, parse_comments_page};
+use crate::parser::html::sanitize_userstuff_html;
+use crate::parser::work::{Chapter, WorkPage, parse_work_page};
+use crate::session::{AccountSession, SessionState, SessionStatus};
+use crate::time::now_secs;
+use crate::translate::jobs::TranslationRunner;
+
+pub use browse::{AutocompleteHit, LiveListKind, LiveListPayload};
+pub use writes_api::{BookmarkCreateRequest, CommentEditGuard};
+
+/// Reading progress for one `(account_id, work_id)`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReadingProgress {
+    pub account_id: i64,
+    pub work_id: String,
+    pub chapter_idx: i64,
+    pub block_idx: i64,
+    pub char_offset: i64,
+    pub pct: f64,
+    pub updated_at: i64,
+}
+
+/// Continue-reading item joining `ao3_progress` with `ao3_works`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ContinueReadingItem {
+    pub progress: ReadingProgress,
+    pub title: String,
+    pub authors: Vec<String>,
+    pub chapter_count: usize,
+}
+
+/// Cached work summary for library/search listings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CachedWorkSummary {
+    pub work_id: String,
+    pub title: String,
+    pub authors: Vec<String>,
+    pub fandoms: Vec<String>,
+    pub rating: Option<String>,
+    pub language: Option<String>,
+    pub word_count: Option<u64>,
+    pub chapter_count: usize,
+    pub restricted: bool,
+    pub fetched_at: i64,
+}
+
+/// Facade managing AO3 database, per-account sessions, HTTP client, write
+/// governor, image cache, and translation jobs.
+pub struct Ao3Service {
+    db: Ao3Db,
+    cipher: Arc<dyn SecretCipher>,
+    config: RwLock<Ao3Config>,
+    governor: WriteGovernor,
+    sessions: AsyncMutex<HashMap<i64, Arc<AsyncMutex<AccountSession>>>>,
+    anon_client: AsyncMutex<Ao3Client>,
+    translation: TranslationRunner,
+    error_sink: ErrorSink,
+}
+
+impl Ao3Service {
+    /// Opens `ao3.db` and initializes `Ao3Service`.
+    pub async fn open(
+        db_path: &Path,
+        config: Ao3Config,
+        cipher: Arc<dyn SecretCipher>,
+    ) -> Result<Self> {
+        let db = Ao3Db::open(db_path).await?;
+        Self::from_db(db, config, cipher)
+    }
+
+    pub(crate) fn from_db(
+        db: Ao3Db,
+        config: Ao3Config,
+        cipher: Arc<dyn SecretCipher>,
+    ) -> Result<Self> {
+        let pool_for_sink = db.pool().clone();
+        let error_sink: ErrorSink = Arc::new(move |event: HttpErrorEvent| {
+            let pool = pool_for_sink.clone();
+            tokio::spawn(async move {
+                let _ = record_http_error(&pool, &event).await;
+            });
+        });
+
+        let mut anon_client = Ao3Client::new(
+            &config.normalized_base_url(),
+            &config.user_agent,
+            config.min_spacing(),
+        )?;
+        anon_client.set_error_sink(Arc::clone(&error_sink));
+
+        let governor = WriteGovernor::new(config.min_spacing());
+        Ok(Self {
+            db,
+            cipher,
+            config: RwLock::new(config),
+            governor,
+            sessions: AsyncMutex::new(HashMap::new()),
+            anon_client: AsyncMutex::new(anon_client),
+            translation: TranslationRunner::new(),
+            error_sink,
+        })
+    }
+
+    pub fn db(&self) -> &Ao3Db {
+        &self.db
+    }
+
+    pub async fn checkpoint(&self, mode: CheckpointMode) -> Result<(i64, i64, i64)> {
+        self.db.checkpoint(mode).await
+    }
+
+    pub fn config(&self) -> Ao3Config {
+        self.config.read().clone()
+    }
+
+    pub async fn update_config(&self, next: Ao3Config) {
+        {
+            let mut cfg = self.config.write();
+            *cfg = next.clone();
+        }
+        let mut anon = self.anon_client.lock().await;
+        anon.set_base_url(&next.normalized_base_url());
+        anon.set_user_agent(&next.user_agent);
+        anon.set_spacing(next.min_spacing());
+    }
+
+    pub async fn diagnostics(&self, limit: i64) -> Result<Vec<HttpErrorEvent>> {
+        list_http_errors(self.db.pool(), limit).await
+    }
+
+    pub(crate) fn ensure_enabled(&self) -> Result<Ao3Config> {
+        let cfg = self.config();
+        if !cfg.enabled {
+            return Err(Ao3Error::Disabled);
+        }
+        Ok(cfg)
+    }
+
+    pub(crate) async fn get_or_load_session(
+        &self,
+        account_id: i64,
+    ) -> Result<Arc<AsyncMutex<AccountSession>>> {
+        let mut map = self.sessions.lock().await;
+        if let Some(existing) = map.get(&account_id) {
+            return Ok(Arc::clone(existing));
+        }
+        let cfg = self.config();
+        let loaded = AccountSession::load_from_db(
+            account_id,
+            self.db.pool(),
+            self.cipher.as_ref(),
+            &cfg,
+            Some(Arc::clone(&self.error_sink)),
+        )
+        .await?;
+        let arc = Arc::new(AsyncMutex::new(loaded));
+        map.insert(account_id, Arc::clone(&arc));
+        Ok(arc)
+    }
+
+    /// Returns the AO3 session status for `account_id`.
+    pub async fn session_status(&self, account_id: i64) -> Result<SessionStatus> {
+        let sess_arc = self.get_or_load_session(account_id).await?;
+        let sess = sess_arc.lock().await;
+        Ok(sess.status())
+    }
+
+    /// Imports cookies (Netscape `cookies.txt`, Cookie-Editor JSON, or raw `Cookie:` header),
+    /// verifies against AO3, and persists encrypted for `account_id`.
+    pub async fn import_cookies(
+        &self,
+        account_id: i64,
+        username_hint: Option<&str>,
+        cookie_text: &str,
+    ) -> Result<SessionStatus> {
+        let _cfg = self.ensure_enabled()?;
+        let imported = parse_cookie_file(cookie_text)?;
+        let sess_arc = self.get_or_load_session(account_id).await?;
+        let mut sess = sess_arc.lock().await;
+        let _state = sess.import_jar(username_hint, imported.jar).await?;
+        sess.save_to_db(self.db.pool(), self.cipher.as_ref())
+            .await?;
+        Ok(sess.status())
+    }
+
+    /// Logs in with AO3 username + password (password is never stored).
+    pub async fn login_password(
+        &self,
+        account_id: i64,
+        username: &str,
+        password: SecretString,
+    ) -> Result<SessionStatus> {
+        let _cfg = self.ensure_enabled()?;
+        let sess_arc = self.get_or_load_session(account_id).await?;
+        let mut sess = sess_arc.lock().await;
+        let _state = sess.login_password(username, password).await?;
+        sess.save_to_db(self.db.pool(), self.cipher.as_ref())
+            .await?;
+        Ok(sess.status())
+    }
+
+    /// Wipes local AO3 session for `account_id`.
+    pub async fn logout(&self, account_id: i64) -> Result<SessionStatus> {
+        let sess_arc = self.get_or_load_session(account_id).await?;
+        let mut sess = sess_arc.lock().await;
+        sess.logout_local();
+        sess.save_to_db(self.db.pool(), self.cipher.as_ref())
+            .await?;
+        Ok(sess.status())
+    }
+
+    /// Fetches a work (from SQLite cache unless `force_refresh` is true, or
+    /// fetches live from AO3 and caches all chapters + optional images).
+    pub async fn get_work(
+        &self,
+        account_id: Option<i64>,
+        work_id: &str,
+        force_refresh: bool,
+    ) -> Result<WorkPage> {
+        let work_id = work_id.trim();
+        if work_id.is_empty() || !work_id.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(Ao3Error::Validation("invalid AO3 work id".into()));
+        }
+
+        if !force_refresh && let Some(cached) = self.load_cached_work(work_id).await? {
+            if cached.restricted {
+                self.verify_restricted_access(account_id, work_id).await?;
+            }
+            return Ok(cached);
+        }
+
+        let cfg = self.ensure_enabled()?;
+        let path = format!("/works/{work_id}?view_adult=true&view_full_work=true");
+        let resp = self.fetch_get(account_id, &path).await?;
+        if resp.is_redirect() && resp.location_contains("/users/login") {
+            return Err(Ao3Error::RestrictedWork);
+        }
+        if resp.status == 404 {
+            return Err(Ao3Error::NotFound(format!("work {work_id} not found")));
+        }
+        if resp.status != 200 {
+            return Err(status_to_error(&resp, "work fetch"));
+        }
+
+        let mut work = parse_work_page(&resp.body)?;
+        if work.ao3_id.is_empty() {
+            work.ao3_id = work_id.to_string();
+        }
+
+        // Sanitize HTML & optionally cache images.
+        let referer = format!("{}/works/{work_id}", cfg.normalized_base_url());
+        let fetcher = cfg
+            .image_cache_enabled
+            .then(|| ImageFetcher::new(&cfg.user_agent));
+
+        if let Some(summary) = work.summary.take() {
+            work.summary = Some(sanitize_userstuff_html(&summary));
+        }
+        for ch in &mut work.chapters {
+            if let Some(ref f) = fetcher {
+                let map = f
+                    .cache_html_images(
+                        self.db.pool(),
+                        &ch.body_html,
+                        &cfg.normalized_base_url(),
+                        &referer,
+                    )
+                    .await;
+                ch.body_html = rewrite_image_srcs(&ch.body_html, &map);
+            }
+            ch.body_html = sanitize_userstuff_html(&ch.body_html);
+            if let Some(s) = ch.summary_html.take() {
+                ch.summary_html = Some(sanitize_userstuff_html(&s));
+            }
+            if let Some(n) = ch.notes_before_html.take() {
+                ch.notes_before_html = Some(sanitize_userstuff_html(&n));
+            }
+            if let Some(n) = ch.notes_after_html.take() {
+                ch.notes_after_html = Some(sanitize_userstuff_html(&n));
+            }
+        }
+
+        self.save_work_to_db(&work).await?;
+        if work.restricted
+            && let Some(aid) = account_id
+        {
+            sqlx::query(
+                "INSERT OR REPLACE INTO ao3_restricted_access (account_id, work_id, verified_at) \
+                 VALUES (?, ?, ?)",
+            )
+            .bind(aid)
+            .bind(&work.ao3_id)
+            .bind(now_secs())
+            .execute(self.db.pool())
+            .await
+            .map_err(|e| Ao3Error::Db(format!("save ao3_restricted_access: {e}")))?;
+        }
+        Ok(work)
+    }
+
+    /// Returns one chapter (1-based `chapter_idx`), fetching the work if needed.
+    pub async fn get_chapter(
+        &self,
+        account_id: Option<i64>,
+        work_id: &str,
+        chapter_idx: usize,
+    ) -> Result<Chapter> {
+        let work = self.get_work(account_id, work_id, false).await?;
+        work.chapters
+            .into_iter()
+            .find(|c| c.index == chapter_idx)
+            .ok_or_else(|| Ao3Error::NotFound(format!("chapter {chapter_idx} of work {work_id}")))
+    }
+
+    /// Lists cached works ordered by most recently fetched.
+    pub async fn list_cached_works(
+        &self,
+        limit: i64,
+        offset: i64,
+    ) -> Result<Vec<CachedWorkSummary>> {
+        #[allow(
+            clippy::type_complexity,
+            reason = "SQLite tuple projection for cached works"
+        )]
+        let rows: Vec<(
+            String,
+            String,
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+            Option<i64>,
+            i64,
+            i64,
+            i64,
+        )> = sqlx::query_as(
+            "SELECT work_id, title, authors_json, fandoms_json, rating, language, \
+                    word_count, chapter_count, restricted, fetched_at \
+             FROM ao3_works ORDER BY fetched_at DESC LIMIT ? OFFSET ?",
+        )
+        .bind(limit.clamp(1, 200))
+        .bind(offset.max(0))
+        .fetch_all(self.db.pool())
+        .await
+        .map_err(|e| Ao3Error::Db(format!("list ao3_works: {e}")))?;
+
+        Ok(rows
+            .into_iter()
+            .map(
+                |(
+                    work_id,
+                    title,
+                    authors_json,
+                    fandoms_json,
+                    rating,
+                    language,
+                    word_count,
+                    chapter_count,
+                    restricted,
+                    fetched_at,
+                )| CachedWorkSummary {
+                    work_id,
+                    title,
+                    authors: serde_json::from_str(&authors_json).unwrap_or_default(),
+                    fandoms: serde_json::from_str(&fandoms_json).unwrap_or_default(),
+                    rating,
+                    language,
+                    word_count: word_count.and_then(|v| u64::try_from(v).ok()),
+                    chapter_count: usize::try_from(chapter_count).unwrap_or(1),
+                    restricted: restricted != 0,
+                    fetched_at,
+                },
+            )
+            .collect())
+    }
+
+    /// Searches cached works offline via SQLite FTS5.
+    pub async fn search_cached_fts(
+        &self,
+        query: &str,
+        limit: i64,
+    ) -> Result<Vec<CachedWorkSummary>> {
+        let ids = self.db.search_fts(query, limit).await?;
+        let mut results = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(work) = self.load_cached_work(&id).await? {
+                results.push(CachedWorkSummary {
+                    work_id: work.ao3_id,
+                    title: work.title,
+                    authors: work.authors,
+                    fandoms: work.fandoms,
+                    rating: work.rating,
+                    language: work.language,
+                    word_count: work.word_count,
+                    chapter_count: work.chapter_count,
+                    restricted: work.restricted,
+                    fetched_at: now_secs(),
+                });
+            }
+        }
+        Ok(results)
+    }
+
+    /// Fetches comments for a work (or chapter) and caches in `ao3_comments`.
+    pub async fn get_comments(
+        &self,
+        account_id: Option<i64>,
+        work_id: &str,
+        chapter_idx: i64,
+        force_refresh: bool,
+    ) -> Result<ParsedComments> {
+        if !force_refresh {
+            let row: Option<(Option<i64>, i64, String)> = sqlx::query_as(
+                "SELECT total_count, has_more, comments_json FROM ao3_comments \
+                 WHERE work_id = ? AND chapter_idx = ?",
+            )
+            .bind(work_id)
+            .bind(chapter_idx)
+            .fetch_optional(self.db.pool())
+            .await
+            .map_err(|e| Ao3Error::Db(format!("load ao3_comments: {e}")))?;
+            if let Some((total, has_more, json)) = row {
+                return Ok(ParsedComments {
+                    comments: serde_json::from_str(&json).unwrap_or_default(),
+                    total: total.and_then(|v| u64::try_from(v).ok()),
+                    has_more: has_more != 0,
+                });
+            }
+        }
+
+        let _cfg = self.ensure_enabled()?;
+        let path = format!("/works/{work_id}?show_comments=true&view_adult=true");
+        let resp = self.fetch_get(account_id, &path).await?;
+        if resp.status != 200 {
+            return Err(status_to_error(&resp, "comments fetch"));
+        }
+        let mut parsed = parse_comments_page(&resp.body)?;
+        for c in &mut parsed.comments {
+            c.body_html = sanitize_userstuff_html(&c.body_html);
+        }
+        let json = serde_json::to_string(&parsed.comments).unwrap_or_else(|_| "[]".into());
+        sqlx::query(
+            "INSERT OR REPLACE INTO ao3_comments \
+             (work_id, chapter_idx, total_count, has_more, comments_json, fetched_at) \
+             VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind(work_id)
+        .bind(chapter_idx)
+        .bind(parsed.total.and_then(|v| i64::try_from(v).ok()))
+        .bind(i64::from(parsed.has_more))
+        .bind(&json)
+        .bind(now_secs())
+        .execute(self.db.pool())
+        .await
+        .map_err(|e| Ao3Error::Db(format!("save ao3_comments: {e}")))?;
+
+        Ok(parsed)
+    }
+
+    /// Loads a cached author-embedded image by SHA-256 hash.
+    pub async fn get_image(&self, hash: &str) -> Result<Option<CachedImage>> {
+        load_cached_image(self.db.pool(), hash).await
+    }
+
+    /// Saves reading progress for `(account_id, work_id)`.
+    pub async fn save_progress(
+        &self,
+        account_id: i64,
+        work_id: &str,
+        chapter_idx: i64,
+        block_idx: i64,
+        char_offset: i64,
+        pct: f64,
+    ) -> Result<ReadingProgress> {
+        let updated_at = now_secs();
+        let clamped_pct = pct.clamp(0.0, 100.0);
+        sqlx::query(
+            "INSERT OR REPLACE INTO ao3_progress \
+             (account_id, work_id, chapter_idx, block_idx, char_offset, pct, updated_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(account_id)
+        .bind(work_id)
+        .bind(chapter_idx.max(1))
+        .bind(block_idx.max(0))
+        .bind(char_offset.max(0))
+        .bind(clamped_pct)
+        .bind(updated_at)
+        .execute(self.db.pool())
+        .await
+        .map_err(|e| Ao3Error::Db(format!("save ao3_progress: {e}")))?;
+
+        Ok(ReadingProgress {
+            account_id,
+            work_id: work_id.to_string(),
+            chapter_idx: chapter_idx.max(1),
+            block_idx: block_idx.max(0),
+            char_offset: char_offset.max(0),
+            pct: clamped_pct,
+            updated_at,
+        })
+    }
+
+    /// Returns recently read works for `account_id`.
+    pub async fn continue_reading(
+        &self,
+        account_id: i64,
+        limit: i64,
+    ) -> Result<Vec<ContinueReadingItem>> {
+        #[allow(
+            clippy::type_complexity,
+            reason = "SQLite join tuple for continue_reading"
+        )]
+        let rows: Vec<(String, i64, i64, i64, f64, i64, String, String, i64)> = sqlx::query_as(
+            "SELECT p.work_id, p.chapter_idx, p.block_idx, p.char_offset, p.pct, p.updated_at, \
+                    w.title, w.authors_json, w.chapter_count \
+             FROM ao3_progress p \
+             JOIN ao3_works w ON w.work_id = p.work_id \
+             WHERE p.account_id = ? \
+             ORDER BY p.updated_at DESC LIMIT ?",
+        )
+        .bind(account_id)
+        .bind(limit.clamp(1, 100))
+        .fetch_all(self.db.pool())
+        .await
+        .map_err(|e| Ao3Error::Db(format!("continue_reading: {e}")))?;
+
+        Ok(rows
+            .into_iter()
+            .map(
+                |(
+                    work_id,
+                    chapter_idx,
+                    block_idx,
+                    char_offset,
+                    pct,
+                    updated_at,
+                    title,
+                    authors_json,
+                    chapter_count,
+                )| ContinueReadingItem {
+                    progress: ReadingProgress {
+                        account_id,
+                        work_id,
+                        chapter_idx,
+                        block_idx,
+                        char_offset,
+                        pct,
+                        updated_at,
+                    },
+                    title,
+                    authors: serde_json::from_str(&authors_json).unwrap_or_default(),
+                    chapter_count: usize::try_from(chapter_count).unwrap_or(1),
+                },
+            )
+            .collect())
+    }
+
+    pub(crate) async fn fetch_get(&self, account_id: Option<i64>, path: &str) -> Result<Response> {
+        if let Some(aid) = account_id {
+            let sess_arc = self.get_or_load_session(aid).await?;
+            let mut sess = sess_arc.lock().await;
+            if sess.state() != SessionState::LoggedOut && sess.client().jar().is_complete() {
+                let resp = sess.client_mut().get(path).await?;
+                sess.sync_csrf_from_response(&resp);
+                if resp.jar_changed {
+                    let _ = sess.save_to_db(self.db.pool(), self.cipher.as_ref()).await;
+                }
+                return Ok(resp);
+            }
+        }
+        let mut anon = self.anon_client.lock().await;
+        anon.get(path).await
+    }
+
+    async fn verify_restricted_access(&self, account_id: Option<i64>, work_id: &str) -> Result<()> {
+        let Some(aid) = account_id else {
+            return Err(Ao3Error::RestrictedWork);
+        };
+        let verified: Option<i64> = sqlx::query_scalar(
+            "SELECT verified_at FROM ao3_restricted_access WHERE account_id = ? AND work_id = ?",
+        )
+        .bind(aid)
+        .bind(work_id)
+        .fetch_optional(self.db.pool())
+        .await
+        .map_err(|e| Ao3Error::Db(format!("check restricted_access: {e}")))?;
+        if verified.is_some() {
+            return Ok(());
+        }
+        let sess_arc = self.get_or_load_session(aid).await?;
+        let sess = sess_arc.lock().await;
+        if sess.state().is_usable() {
+            Ok(())
+        } else {
+            Err(Ao3Error::RestrictedWork)
+        }
+    }
+}
+
+pub(crate) fn status_to_error(resp: &Response, context: &str) -> Ao3Error {
+    match resp.status {
+        302 | 303 if resp.location_contains("/users/login") => Ao3Error::LoggedOut,
+        302 | 303 if resp.location_contains("/lost_cookie") => Ao3Error::SessionIncomplete,
+        302 | 303 if resp.location_contains("/auth_error") => Ao3Error::CsrfExpired,
+        429 => Ao3Error::RateLimited {
+            retry_after: resp.retry_after,
+        },
+        403 | 503 => Ao3Error::BlockedByEdge {
+            status: resp.status,
+        },
+        404 => Ao3Error::NotFound(format!("{context}: not found")),
+        s => Ao3Error::UpstreamChanged(format!("{context} returned HTTP {s}")),
+    }
+}

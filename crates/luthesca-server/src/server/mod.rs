@@ -50,6 +50,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 
 pub mod admin;
+pub mod ao3;
 pub mod assets;
 pub mod auth;
 pub mod catalog;
@@ -188,6 +189,15 @@ pub enum ApiError {
     /// already running, removal of the last administrator, ...).
     #[error("conflict")]
     Conflict,
+    /// AO3 external integration is disabled by administrator policy.
+    #[error("AO3 integration is disabled")]
+    Ao3Disabled,
+    /// AO3 write actions are disabled by administrator policy.
+    #[error("AO3 write actions are disabled")]
+    Ao3WritesDisabled,
+    /// Upstream external service failure (never carries upstream secrets/bodies).
+    #[error("{0}")]
+    BadGateway(&'static str),
     /// Internal failure: logged in full, reported opaquely.
     #[error("internal server error")]
     Internal,
@@ -229,6 +239,9 @@ impl ApiError {
             Self::TooManyRequests { .. } => "rate_limited",
             Self::NotFound => "not_found",
             Self::Conflict => "conflict",
+            Self::Ao3Disabled => "ao3_disabled",
+            Self::Ao3WritesDisabled => "ao3_writes_disabled",
+            Self::BadGateway(_) => "upstream_error",
             Self::Internal => "internal_error",
         }
     }
@@ -249,6 +262,9 @@ impl ApiError {
             Self::TooManyRequests { .. } => StatusCode::TOO_MANY_REQUESTS,
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::Conflict | Self::LibraryExists | Self::ConfiguredLibrary => StatusCode::CONFLICT,
+            Self::Ao3Disabled => StatusCode::SERVICE_UNAVAILABLE,
+            Self::Ao3WritesDisabled => StatusCode::FORBIDDEN,
+            Self::BadGateway(_) => StatusCode::BAD_GATEWAY,
             Self::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -304,6 +320,7 @@ pub fn api_router() -> Router<AppState> {
         .merge(media::router())
         .merge(user_state::router())
         .merge(admin::router())
+        .merge(ao3::router())
         .merge(events::router())
 }
 

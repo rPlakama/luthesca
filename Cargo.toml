@@ -11,6 +11,7 @@ members = [
     "crates/luthesca-theme",
     "crates/luthesca-wasm",
     "crates/luthesca-server",
+    "crates/luthesca-ao3",
 ]
 
 [workspace.package]

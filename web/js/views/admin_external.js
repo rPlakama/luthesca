@@ -1,0 +1,393 @@
+/**
+ * Luthesca — Admin -> External tab (AO3 integration & translation policy).
+ *
+ * Manages `GET /api/v1/admin/external/ao3` and `PATCH /api/v1/admin/external/ao3`,
+ * updates live shell feature flags immediately on save, and displays AO3
+ * governor / cache / upstream-error / audit diagnostics.
+ *
+ * No bundler, no framework, no inline handlers.
+ */
+
+import { admin } from "../api.js";
+import { badge, button, clear, errorState, formatCount, formatTime, h } from "./ui.js";
+
+const ENGINE_OPTIONS = [
+  { value: "none", label: "None (user-configured only)" },
+  { value: "openai_compat", label: "OpenAI-compatible" },
+  { value: "gemini", label: "Google Gemini" },
+  { value: "anthropic", label: "Anthropic Claude" },
+  { value: "nanogpt", label: "NanoGPT" },
+  { value: "openrouter", label: "OpenRouter" },
+  { value: "opencode", label: "OpenCode" },
+  { value: "ollama", label: "Ollama (local)" },
+  { value: "libretranslate", label: "LibreTranslate" },
+];
+
+function errorText(error) {
+  if (!error) return "Unknown error";
+  if (error.status === 401) return "Your session expired — sign in again.";
+  if (error.status === 403) return "This account does not have administrator rights.";
+  if (error.status === 0) return "The server is unreachable.";
+  return error.message || "Unexpected response from the server.";
+}
+
+function normalizeConfig(raw) {
+  const src = raw?.config && typeof raw.config === "object" ? raw.config : (raw ?? {});
+  return {
+    enabled: Boolean(src.enabled ?? src.ao3_enabled),
+    allowWrites: Boolean(src.allow_writes ?? src.allowWrites ?? src.ao3_writes_enabled),
+    baseUrl: String(src.base_url ?? src.baseUrl ?? "https://archiveofourown.org"),
+    minSpacingMs: Number(src.min_spacing_ms ?? src.minSpacingMs ?? 2000) || 2000,
+    cacheImages: src.cache_images !== undefined ? Boolean(src.cache_images) : (src.cacheImages !== undefined ? Boolean(src.cacheImages) : true),
+    userAgent: String(src.user_agent ?? src.userAgent ?? ""),
+    translationEnabled: Boolean(src.translation_enabled ?? src.translationEnabled ?? src.ao3_translation_enabled),
+    allowRemoteLocalModels: Boolean(src.allow_remote_local_models ?? src.allowRemoteLocalModels),
+    defaultEngine: String(src.default_translation_engine ?? src.defaultTranslationEngine ?? "none") || "none",
+    defaultEndpoint: String(src.default_translation_endpoint ?? src.defaultTranslationEndpoint ?? ""),
+    defaultModel: String(src.default_translation_model ?? src.defaultTranslationModel ?? ""),
+    hasDefaultApiKey: Boolean(
+      src.has_default_api_key ?? src.hasDefaultApiKey ?? src.default_translation_api_key_set,
+    ),
+  };
+}
+
+function normalizeDiagnostics(raw) {
+  const diag = raw?.diagnostics && typeof raw.diagnostics === "object"
+    ? raw.diagnostics
+    : (raw?.stats && typeof raw.stats === "object" ? raw.stats : {});
+  const gov = diag.governor && typeof diag.governor === "object" ? diag.governor : {};
+  const recentErrors = Array.isArray(diag.recent_errors ?? diag.recentErrors)
+    ? (diag.recent_errors ?? diag.recentErrors)
+    : [];
+  return {
+    governorState: String(gov.state ?? diag.governor_state ?? diag.governorState ?? "idle"),
+    spacingMs: Number(gov.min_spacing_ms ?? diag.min_spacing_ms ?? raw?.config?.min_spacing_ms ?? raw?.min_spacing_ms ?? 2000) || 2000,
+    cachedWorks: Number(diag.cached_works ?? diag.cachedWorks ?? 0) || 0,
+    cachedImages: Number(diag.cached_images ?? diag.cachedImages ?? 0) || 0,
+    errorCount: Number(diag.recent_error_count ?? diag.recentErrorCount ?? recentErrors.length) || 0,
+    recentErrors,
+    auditEntries: Number(diag.audit_entries ?? diag.auditEntries ?? diag.audit_count ?? 0) || 0,
+  };
+}
+
+function switchRow({ id, label, hint, checked }) {
+  const input = h("input", {
+    class: "ao3-switch__input",
+    id,
+    type: "checkbox",
+    attrs: { role: "switch" },
+  });
+  input.checked = Boolean(checked);
+  const track = h("span", { class: "ao3-switch__track", attrs: { "aria-hidden": "true" } },
+    h("span", { class: "ao3-switch__thumb" }),
+  );
+  const text = h("span", { class: "ao3-switch__text" },
+    h("span", { class: "ao3-switch__label", text: label }),
+    hint ? h("span", { class: "ao3-switch__hint", text: hint }) : null,
+  );
+  const row = h("label", { class: "ao3-switch", attrs: { for: id } },
+    text,
+    h("span", { class: "ao3-switch__control" }, input, track),
+  );
+  return { row, input };
+}
+
+function textField({ id, label, value, type = "text", placeholder = "", hint = "", attrs = {} }) {
+  const input = h("input", {
+    class: "text-field",
+    id,
+    type,
+    attrs: { placeholder, ...attrs },
+  });
+  input.value = String(value ?? "");
+  const wrapper = h("div", { class: "field" },
+    h("label", { class: "field__label", attrs: { for: id }, text: label }),
+    input,
+    hint ? h("p", { class: "field__hint", text: hint }) : null,
+  );
+  return { wrapper, input };
+}
+
+export async function renderAdminExternal({ panel, ctx }) {
+  clear(panel);
+  panel.append(h("p", { class: "muted", text: "Loading external integration settings…" }));
+
+  let payload;
+  try {
+    payload = await admin.external.ao3.get({ signal: ctx.signal });
+  } catch (error) {
+    if (error?.name === "AbortError") return;
+    clear(panel);
+    panel.append(errorState({
+      title: "Could not load external settings",
+      text: errorText(error),
+      onRetry: () => renderAdminExternal({ panel, ctx }),
+    }));
+    return;
+  }
+
+  let cfg = normalizeConfig(payload);
+  let diag = normalizeDiagnostics(payload);
+
+  clear(panel);
+  const form = h("form", { class: "stack", attrs: { novalidate: "" } });
+
+  // 1. AO3 Integration Card
+  const ao3Card = h("section", { class: "settings-card", attrs: { "aria-label": "AO3 integration" } });
+  ao3Card.append(
+    h("h2", { class: "settings-card__title", text: "AO3 integration" }),
+    h("p", { class: "settings-card__subtitle", text: "Configure Archive of Our Own browsing, caching, and reader write permissions." }),
+  );
+
+  const enabledSwitch = switchRow({
+    id: "ao3-enabled",
+    label: "Enable AO3",
+    hint: "Shows the AO3 destination in navigation, Home Continue reading, and Global Search.",
+    checked: cfg.enabled,
+  });
+  const writesSwitch = switchRow({
+    id: "ao3-allow-writes",
+    label: "Allow reader writes",
+    hint: "Allows signed-in AO3 readers to send kudos, post/edit/delete comments, manage bookmarks, subscribe, and mark works for later.",
+    checked: cfg.allowWrites,
+  });
+  const cacheImagesSwitch = switchRow({
+    id: "ao3-cache-images",
+    label: "Cache embedded images",
+    hint: "Proxies and caches work images locally to avoid leaking reader IP addresses to third-party image hosts.",
+    checked: cfg.cacheImages,
+  });
+
+  const baseUrlField = textField({
+    id: "ao3-base-url",
+    label: "Base URL",
+    type: "url",
+    value: cfg.baseUrl,
+    placeholder: "https://archiveofourown.org",
+    hint: "Upstream AO3 origin or mirror.",
+  });
+  const spacingField = textField({
+    id: "ao3-min-spacing",
+    label: "Min request spacing (ms)",
+    type: "number",
+    value: String(cfg.minSpacingMs),
+    placeholder: "2000",
+    hint: "Minimum polite delay between upstream requests (default 2000 ms).",
+    attrs: { min: "500", max: "60000", step: "100" },
+  });
+  const uaField = textField({
+    id: "ao3-user-agent",
+    label: "User-Agent string",
+    value: cfg.userAgent,
+    placeholder: "Luthesca/0.1 (+https://example.org)",
+    hint: "Optional custom User-Agent sent to AO3.",
+  });
+
+  const upstreamGrid = h("div", { class: "ao3-form-grid" }, baseUrlField.wrapper, spacingField.wrapper);
+  ao3Card.append(enabledSwitch.row, writesSwitch.row, upstreamGrid, uaField.wrapper, cacheImagesSwitch.row);
+
+  // 2. Translation Policy & Default Engine Card
+  const trCard = h("section", { class: "settings-card", attrs: { "aria-label": "Translation policy and default engine" } });
+  trCard.append(
+    h("h2", { class: "settings-card__title", text: "Translation policy & default engine" }),
+    h("p", { class: "settings-card__subtitle", text: "Control in-reader AO3 chapter translation and optionally provide a server-wide default engine." }),
+  );
+
+  const trEnabledSwitch = switchRow({
+    id: "ao3-translation-enabled",
+    label: "Enable in-reader translation",
+    hint: "Allows readers to translate AO3 chapters inside the reader view.",
+    checked: cfg.translationEnabled,
+  });
+  const remoteLocalSwitch = switchRow({
+    id: "ao3-remote-local-models",
+    label: "Allow remote local-model URLs",
+    hint: "Permits non-loopback endpoints for Ollama or LibreTranslate (e.g. a LAN GPU host).",
+    checked: cfg.allowRemoteLocalModels,
+  });
+
+  const engineSelect = h("select", { class: "select-field", id: "ao3-default-engine" },
+    ...ENGINE_OPTIONS.map((opt) => h("option", { value: opt.value, text: opt.label })),
+  );
+  engineSelect.value = ENGINE_OPTIONS.some((opt) => opt.value === cfg.defaultEngine) ? cfg.defaultEngine : "none";
+  const engineField = h("div", { class: "field" },
+    h("label", { class: "field__label", attrs: { for: "ao3-default-engine" }, text: "Admin default engine" }),
+    engineSelect,
+  );
+
+  const endpointField = textField({
+    id: "ao3-default-endpoint",
+    label: "Endpoint URL",
+    type: "url",
+    value: cfg.defaultEndpoint,
+    placeholder: "https://api.openai.com/v1",
+  });
+  const modelField = textField({
+    id: "ao3-default-model",
+    label: "Model name",
+    value: cfg.defaultModel,
+    placeholder: "gpt-4o-mini",
+  });
+  const apiKeyField = textField({
+    id: "ao3-default-api-key",
+    label: "API key",
+    type: "password",
+    value: "",
+    placeholder: cfg.hasDefaultApiKey ? "Configured (leave blank to keep)" : "Enter API key (optional)",
+    attrs: { autocomplete: "new-password" },
+  });
+
+  const clearKeyCheckbox = h("input", { type: "checkbox", id: "ao3-clear-api-key" });
+  const clearKeyRow = h("label", { class: "checkbox-field", attrs: { for: "ao3-clear-api-key" } },
+    clearKeyCheckbox,
+    h("span", { text: "Clear saved API key" }),
+  );
+  clearKeyRow.hidden = !cfg.hasDefaultApiKey;
+
+  const trGrid = h("div", { class: "ao3-form-grid" },
+    engineField,
+    endpointField.wrapper,
+    modelField.wrapper,
+    apiKeyField.wrapper,
+  );
+  trCard.append(trEnabledSwitch.row, remoteLocalSwitch.row, trGrid, clearKeyRow);
+
+  const errorBox = h("p", { class: "form-error", attrs: { role: "alert" }, hidden: true });
+  const saveButton = button("Save settings", { variant: "filled", icon: "check", type: "submit" });
+  const saveActions = h("div", { class: "page-actions" }, saveButton);
+
+  form.append(ao3Card, trCard, errorBox, saveActions);
+
+  // 3. AO3 Diagnostics Card
+  const diagCard = h("section", { class: "settings-card", attrs: { "aria-label": "AO3 diagnostics" } });
+  const diagGrid = h("dl", { class: "stat-grid" });
+  const errorsHost = h("div", {});
+  const refreshButton = button("Refresh", {
+    variant: "text",
+    icon: "refresh",
+    onClick: () => refreshDiagnostics(),
+  });
+  diagCard.append(
+    h("div", { class: "section__header" },
+      h("div", {},
+        h("h2", { class: "settings-card__title", text: "AO3 diagnostics" }),
+        h("p", { class: "settings-card__subtitle", text: "Governor spacing, local cache counts, recent upstream HTTP errors, and audit activity." }),
+      ),
+      refreshButton,
+    ),
+    diagGrid,
+    errorsHost,
+  );
+
+  function renderDiagnostics() {
+    clear(diagGrid);
+    const stats = [
+      ["Governor", `${diag.governorState} · ${formatCount(diag.spacingMs)} ms`],
+      ["Cached works", formatCount(diag.cachedWorks)],
+      ["Cached images", formatCount(diag.cachedImages)],
+      ["Recent HTTP errors", formatCount(diag.errorCount)],
+      ["Audit log entries", formatCount(diag.auditEntries)],
+    ];
+    for (const [label, value] of stats) {
+      diagGrid.append(h("div", { class: "stat-card" }, h("dt", { text: label }), h("dd", { text: value })));
+    }
+    clear(errorsHost);
+    if (diag.recentErrors.length > 0) {
+      const details = h("details", { class: "ao3-errors-details" });
+      details.append(h("summary", { text: `Recent upstream HTTP errors (${diag.recentErrors.length})` }));
+      const list = h("ul", { class: "ao3-errors-list" });
+      for (const err of diag.recentErrors) {
+        const status = err?.status ?? err?.http_status ?? "ERR";
+        const path = err?.path ?? err?.url ?? "";
+        const message = err?.message ?? err?.error ?? "";
+        const at = err?.at ?? err?.timestamp ?? err?.created_at ?? null;
+        list.append(h("li", {},
+          badge(`HTTP ${status}`),
+          path ? h("code", { text: String(path) }) : null,
+          message ? h("span", { text: String(message) }) : null,
+          at ? h("span", { class: "muted", text: formatTime(at) }) : null,
+        ));
+      }
+      details.append(list);
+      errorsHost.append(details);
+    }
+  }
+
+  async function refreshDiagnostics() {
+    refreshButton.disabled = true;
+    try {
+      const fresh = await admin.external.ao3.get({ signal: ctx.signal });
+      diag = normalizeDiagnostics(fresh);
+      renderDiagnostics();
+    } catch (error) {
+      if (error?.name !== "AbortError") ctx.shell?.reportError(error, "Could not refresh AO3 diagnostics");
+    } finally {
+      refreshButton.disabled = false;
+    }
+  }
+
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    errorBox.hidden = true;
+    const baseUrl = String(baseUrlField.input.value ?? "").trim() || "https://archiveofourown.org";
+    const minSpacingMs = Number(spacingField.input.value);
+    if (!Number.isFinite(minSpacingMs) || minSpacingMs < 500) {
+      errorBox.textContent = "Minimum request spacing must be at least 500 ms.";
+      errorBox.hidden = false;
+      spacingField.input.focus();
+      return;
+    }
+    const patchBody = {
+      enabled: enabledSwitch.input.checked,
+      allow_writes: writesSwitch.input.checked,
+      base_url: baseUrl,
+      min_spacing_ms: Math.round(minSpacingMs),
+      cache_images: cacheImagesSwitch.input.checked,
+      user_agent: String(uaField.input.value ?? "").trim(),
+      translation_enabled: trEnabledSwitch.input.checked,
+      allow_remote_local_models: remoteLocalSwitch.input.checked,
+      default_translation_engine: engineSelect.value,
+      default_translation_endpoint: String(endpointField.input.value ?? "").trim(),
+      default_translation_model: String(modelField.input.value ?? "").trim(),
+    };
+    const typedKey = String(apiKeyField.input.value ?? "").trim();
+    if (typedKey !== "") {
+      patchBody.default_translation_api_key = typedKey;
+    } else if (clearKeyCheckbox.checked) {
+      patchBody.clear_default_translation_api_key = true;
+    }
+
+    saveButton.disabled = true;
+    saveButton.textContent = "Saving…";
+    try {
+      const saved = await admin.external.ao3.patch(patchBody, { signal: ctx.signal });
+      cfg = normalizeConfig(saved ?? patchBody);
+      diag = normalizeDiagnostics(saved ?? payload);
+      apiKeyField.input.value = "";
+      apiKeyField.input.placeholder = cfg.hasDefaultApiKey ? "Configured (leave blank to keep)" : "Enter API key (optional)";
+      clearKeyCheckbox.checked = false;
+      clearKeyRow.hidden = !cfg.hasDefaultApiKey;
+      ctx.setFeatures?.({
+        ao3Enabled: cfg.enabled,
+        ao3WritesEnabled: cfg.allowWrites,
+        ao3TranslationEnabled: cfg.translationEnabled,
+      });
+      renderDiagnostics();
+      ctx.shell?.notify("External AO3 settings saved");
+      await refreshDiagnostics();
+    } catch (error) {
+      if (error?.name === "AbortError") return;
+      errorBox.textContent = errorText(error);
+      errorBox.hidden = false;
+    } finally {
+      saveButton.disabled = false;
+      saveButton.textContent = "Save settings";
+    }
+  });
+
+  renderDiagnostics();
+  panel.append(form, diagCard);
+  if (ctx.debug) ctx.debug.patch("admin", { tab: "external", ao3Enabled: cfg.enabled });
+}
+
+export default renderAdminExternal;

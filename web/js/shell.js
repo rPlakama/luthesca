@@ -38,6 +38,8 @@ export const PRIMARY_DESTINATIONS = [
   { id: "history", path: "/history", label: "History", icon: "history" },
 ];
 
+export const AO3_DESTINATION = { id: "ao3", path: "/ao3", label: "AO3", icon: "archive" };
+
 /** Secondary destinations (rail/drawer footers). */
 export const SECONDARY_DESTINATIONS = [
   { id: "admin", path: "/admin", label: "Admin", icon: "admin", adminOnly: true },
@@ -174,6 +176,7 @@ export function createShell(handlers = {}) {
   const state = {
     account: null,
     libraries: [],
+    features: { ao3Enabled: false, ao3WritesEnabled: false, ao3TranslationEnabled: false },
     route: null,
     theme: effectiveTheme(),
   };
@@ -248,9 +251,15 @@ export function createShell(handlers = {}) {
     return button;
   }
 
+  function primaryDestinations() {
+    return state.features?.ao3Enabled
+      ? [...PRIMARY_DESTINATIONS, AO3_DESTINATION]
+      : PRIMARY_DESTINATIONS;
+  }
+
   function destinationsFor(includeAdmin) {
     const secondary = SECONDARY_DESTINATIONS.filter((item) => includeAdmin || !item.adminOnly);
-    return [...PRIMARY_DESTINATIONS, ...secondary];
+    return [...primaryDestinations(), ...secondary];
   }
 
   /* ---- Per-library navigation (drawer "Libraries" group) ---------------- */
@@ -330,13 +339,14 @@ export function createShell(handlers = {}) {
         ? activePath === "/"
         : activePath === destination.path || activePath.startsWith(`${destination.path}/`);
 
-    // Compact bottom bar: the four §B.1.4 destinations
-    // (Home, Library, Search, Account); Collections/History live in the account
-    // menu on phones so labels never truncate.
+    // Compact bottom bar: Home, Library, optional AO3, Search, Account.
     if (refs.bottomList) {
       refs.bottomList.replaceChildren();
       refs.bottomList.append(navItem(PRIMARY_DESTINATIONS[0], "bottom", isActive(PRIMARY_DESTINATIONS[0])));
       refs.bottomList.append(navItem(PRIMARY_DESTINATIONS[1], "bottom", isActive(PRIMARY_DESTINATIONS[1])));
+      if (state.features?.ao3Enabled) {
+        refs.bottomList.append(navItem(AO3_DESTINATION, "bottom", isActive(AO3_DESTINATION)));
+      }
       refs.bottomList.append(
         actionItem({ action: "search", label: "Search", icon: "search" }, "bottom"),
         actionItem({ action: "account", label: "Account", icon: "account" }, "bottom"),
@@ -355,7 +365,7 @@ export function createShell(handlers = {}) {
     // then the secondary admin/settings rows (footer keeps account + scan HUD).
     if (refs.drawerList) {
       refs.drawerList.replaceChildren();
-      for (const destination of PRIMARY_DESTINATIONS) {
+      for (const destination of primaryDestinations()) {
         refs.drawerList.append(navItem(destination, "drawer", isActive(destination)));
       }
       const librariesGroup = renderLibrariesGroup();
@@ -522,6 +532,15 @@ export function createShell(handlers = {}) {
     renderAccount();
   }
 
+  function setFeatures(features) {
+    state.features = {
+      ao3Enabled: Boolean(features?.ao3Enabled ?? features?.ao3_enabled),
+      ao3WritesEnabled: Boolean(features?.ao3WritesEnabled ?? features?.ao3_writes_enabled),
+      ao3TranslationEnabled: Boolean(features?.ao3TranslationEnabled ?? features?.ao3_translation_enabled),
+    };
+    renderNavigation();
+  }
+
   function setRoute(context) {
     state.route = context ?? null;
     renderNavigation();
@@ -621,6 +640,7 @@ export function createShell(handlers = {}) {
     refs,
     boot,
     setAccount,
+    setFeatures,
     setRoute,
     focusMain,
     updateScan: scanHud.updateScan,

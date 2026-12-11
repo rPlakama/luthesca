@@ -1,0 +1,68 @@
+//! Crate-wide constants for timeouts, paths, cookie names, and caps.
+
+use std::time::Duration;
+
+/// Default AO3 upstream origin.
+pub const BASE_URL: &str = "https://archiveofourown.org";
+
+/// Honest default User-Agent (never spoofs a browser).
+pub const USER_AGENT: &str = concat!(
+    "Luthesca-AO3/",
+    env!("CARGO_PKG_VERSION"),
+    " (self-hosted AO3 reader)"
+);
+
+/// Rails session cookie name.
+pub const SESSION_COOKIE: &str = "_otwarchive_session";
+/// Companion cookie required by AO3; missing it triggers `/lost_cookie`.
+pub const CREDENTIALS_COOKIE: &str = "user_credentials";
+
+pub const LOGIN_PATH: &str = "/users/login";
+pub const LOGOUT_PATH: &str = "/users/logout";
+pub const TOKEN_PATH: &str = "/token_dispenser.json";
+
+/// TCP connect timeout for AO3 requests.
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Whole-request timeout for ordinary reads.
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// Tighter timeout for CSRF token fetch.
+pub const TOKEN_TIMEOUT: Duration = Duration::from_secs(15);
+/// Hard cap on an AO3 response body (16 MiB).
+pub const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
+/// Default minimum spacing between upstream requests (2000 ms).
+pub const DEFAULT_MIN_SPACING_MS: u64 = 2_000;
+
+/// Rows kept in `ao3_http_errors` before the oldest are pruned.
+pub const HTTP_ERROR_LOG_RETENTION: i64 = 500;
+
+/// AO3 comment length limit.
+pub const COMMENT_MAX_CHARS: usize = 10_000;
+/// AO3 bookmark notes length limit.
+pub const BOOKMARK_NOTES_MAX: usize = 5_000;
+/// AO3 single tag length limit.
+pub const TAG_MAX_CHARS: usize = 100;
+
+/// Freshness window for cached search / list pages (30 minutes).
+pub const PAGE_CACHE_TTL_SECS: i64 = 30 * 60;
+
+/// Image cache timeouts and caps.
+pub const IMAGE_REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+pub const IMAGE_MAX_BYTES: usize = 8 * 1024 * 1024;
+pub const IMAGE_MAX_PER_WORK: usize = 50;
+pub const IMAGE_MAX_TOTAL_BYTES_PER_WORK: usize = 32 * 1024 * 1024;
+pub const IMAGE_REDIRECT_LIMIT: usize = 3;
+pub const IMAGE_MAX_URL_CHARS: usize = 2_048;
+
+/// Translation timeouts, caps, and batch limits.
+pub const TRANSLATION_REQUEST_TIMEOUT: Duration = Duration::from_secs(180);
+pub const TRANSLATION_MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+pub const TRANSLATION_MAX_CHAPTER_CHARS: usize = 240_000;
+pub const TRANSLATION_MAX_BLOCK_CHARS: usize = 20_000;
+pub const TRANSLATION_CHUNK_DEFAULT_LOCAL: usize = 1_800;
+pub const TRANSLATION_CHUNK_DEFAULT_INFERENCE: usize = 4_000;
+pub const TRANSLATION_CHUNK_MIN: usize = 1_000;
+pub const TRANSLATION_CHUNK_MAX: usize = 12_000;
+pub const TRANSLATION_MAX_GLOSSARY_BYTES: usize = 8_000;
+pub const TRANSLATION_MAX_BATCH_BLOCKS: usize = 20;
+pub const TRANSLATION_SEGMENT_MAX_TRIES: usize = 4;
+pub const TRANSLATION_MAX_RETRIES_TRANSIENT: usize = 3;
