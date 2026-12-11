@@ -81,25 +81,33 @@ function samplePaginatedAnchor({ clip, blockNodes, blocks }) {
   const rightBound = clipRect.right - 2;
   const topBound = clipRect.top + 2;
 
-  for (let index = 0; index < blockNodes.length; index += 1) {
+  // O(log N) binary search for the first block whose right edge reaches into
+  // the visible page clip (blocks flow monotonically left-to-right across columns).
+  const count = blockNodes.length;
+  let lo = 0;
+  let hi = count;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    const node = blockNodes[mid];
+    const rect = node?.getBoundingClientRect?.();
+    if (rect && rect.right > leftBound) hi = mid;
+    else lo = mid + 1;
+  }
+
+  for (let index = Math.max(0, lo - 1); index < count; index += 1) {
     const node = blockNodes[index];
     if (!node || typeof node.getBoundingClientRect !== "function") continue;
     const rect = node.getBoundingClientRect();
     if (!(rect.width > 0 || rect.height > 0)) continue;
-    // Block lies completely to the left of the current page.
     if (rect.right <= leftBound) continue;
-    // Block lies completely to the right of the current page; stop searching.
     if (rect.left >= rightBound) {
       return { blockIdx: Math.max(0, index - 1), charOffset: 0 };
     }
     const block = blocks?.[index];
     const text = block?.text ?? node.textContent ?? "";
-    // If the whole block starts inside the current page, offset 0 is exact.
     if (rect.left >= leftBound - 4 && rect.top >= topBound - 4) {
       return { blockIdx: index, charOffset: 0 };
     }
-    // Block spans across a previous column into this page: binary-search the
-    // first character whose rect lands inside the visible page clip.
     if (text.length > 0) {
       const unit = findFirstVisibleUnit(node, text.length, (r) => (
         r.right > leftBound && r.left < rightBound && r.bottom > topBound
@@ -110,8 +118,7 @@ function samplePaginatedAnchor({ clip, blockNodes, blocks }) {
     }
     return { blockIdx: index, charOffset: 0 };
   }
-  const last = blockNodes.length - 1;
-  return { blockIdx: last, charOffset: 0 };
+  return { blockIdx: count - 1, charOffset: 0 };
 }
 
 function sampleContinuousAnchor({ stage, blockNodes, blocks }) {
@@ -119,7 +126,19 @@ function sampleContinuousAnchor({ stage, blockNodes, blocks }) {
   const stageRect = stage.getBoundingClientRect();
   const targetY = stageRect.top + continuousReadingOffset(stage);
 
-  for (let index = 0; index < blockNodes.length; index += 1) {
+  // O(log N) binary search for the first block whose bottom crosses targetY.
+  const count = blockNodes.length;
+  let lo = 0;
+  let hi = count;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    const node = blockNodes[mid];
+    const rect = node?.getBoundingClientRect?.();
+    if (rect && rect.bottom > targetY) hi = mid;
+    else lo = mid + 1;
+  }
+
+  for (let index = Math.max(0, lo - 1); index < count; index += 1) {
     const node = blockNodes[index];
     if (!node || typeof node.getBoundingClientRect !== "function") continue;
     const rect = node.getBoundingClientRect();
@@ -138,8 +157,7 @@ function sampleContinuousAnchor({ stage, blockNodes, blocks }) {
     }
     return { blockIdx: index, charOffset: 0 };
   }
-  const last = blockNodes.length - 1;
-  return { blockIdx: last, charOffset: 0 };
+  return { blockIdx: count - 1, charOffset: 0 };
 }
 
 /**

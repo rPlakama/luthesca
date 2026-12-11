@@ -560,23 +560,24 @@ export class TextCache {
       await this._touch(S.chapters, cached, 'chapter', index);
       return this._cachedResult(cached, 'cache-offline', { error: 'offline' });
     }
+    if (cached && options.cacheFirst === true && options.force !== true) {
+      await this._touch(S.chapters, cached, 'chapter', index);
+      if (this._autoPrefetch > 0 && options.prefetchNext !== false) {
+        this._trackBackground(this.prefetch({ accountId: account, workId: work, chapterIdx: index, count: this._autoPrefetch, format, chapterCount: options.chapterCount }));
+      }
+      return this._cachedResult(cached, 'cache-hit');
+    }
     const headers = { Accept: ACCEPT };
     if (cached?.etag && options.force !== true) headers['If-None-Match'] = cached.etag;
     let response;
     try {
       response = await this._fetch(url, { method: 'GET', headers, credentials: 'same-origin' });
     } catch (error) {
-      if (!cached) {
-        throw new TextCacheOfflineError(`network failed and chapter ${index} of work ${work} is not cached`, {
-          cause: error,
-        });
-      }
+      if (!cached) throw new TextCacheOfflineError(`network failed and chapter ${index} of work ${work} is not cached`, { cause: error });
       await this._touch(S.chapters, cached, 'chapter', index);
       return this._cachedResult(cached, 'cache-offline', { error: String(error?.message ?? error) });
     }
-    if (!response || typeof response.status !== 'number') {
-      throw new TextCacheProtocolError('chapter fetch returned no HTTP response');
-    }
+    if (!response || typeof response.status !== 'number') throw new TextCacheProtocolError('chapter fetch returned no HTTP response');
     if (response.status === 304) {
       if (!cached) throw new TextCacheProtocolError('server returned 304 but no cached chapter exists');
       await this._touch(S.chapters, cached, 'chapter', index);
@@ -590,14 +591,9 @@ export class TextCache {
     const contentType = headerValue(response, 'content-type') ?? options.contentType ?? 'text/html';
     const etag = assertEtag(headerValue(response, 'etag') ?? options.etag);
     const body = await parseChapterResponse(response);
-    const stored = await this.putChapter({
-      accountId: account, workId: work, chapterIdx: index, renderPipeline: PIPE, format, body, etag, contentType, url,
-    });
+    const stored = await this.putChapter({ accountId: account, workId: work, chapterIdx: index, renderPipeline: PIPE, format, body, etag, contentType, url });
     if (this._autoPrefetch > 0 && options.prefetchNext !== false) {
-      this._trackBackground(this.prefetch({
-        accountId: account, workId: work, chapterIdx: index, count: this._autoPrefetch,
-        format, chapterCount: options.chapterCount,
-      }));
+      this._trackBackground(this.prefetch({ accountId: account, workId: work, chapterIdx: index, count: this._autoPrefetch, format, chapterCount: options.chapterCount }));
     }
     return {
       ...this._publicChapter({

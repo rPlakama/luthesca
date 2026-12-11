@@ -481,6 +481,9 @@ pub struct InspectedWork {
     pub chapter_count: u32,
     /// Per-chapter metadata, 1-based `idx`, ordered.
     pub chapters: Vec<ChapterInfo>,
+    /// Pre-sanitized reflowable chapters populated by text adapters so the
+    /// scanner can persist them directly into `media.db:chapter_cache`.
+    pub chapter_payloads: Vec<super::SanitizedChapter>,
     /// Flattened TOC (may be empty; clients fall back to `chapters`).
     pub toc: Vec<TocEntry>,
     /// Embedded cover art, when present.
@@ -510,6 +513,7 @@ impl InspectedWork {
             page_count: 0,
             chapter_count: 0,
             chapters: Vec::new(),
+            chapter_payloads: Vec::new(),
             toc: Vec::new(),
             cover: None,
             tags: Vec::new(),

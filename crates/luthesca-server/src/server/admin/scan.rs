@@ -594,6 +594,23 @@ async fn prepare_file(
         .clone()
         .unwrap_or_else(|| crate::server::services::sort_title(&title));
     let mut warnings = Vec::new();
+    // Persist pre-sanitized reflowable chapters into `media.db:chapter_cache`
+    // immediately so chapter payloads are never held in RAM across the batch.
+    let chapter_payloads = std::mem::take(&mut inspected.chapter_payloads);
+    if !chapter_payloads.is_empty() {
+        let fs_size = i64::try_from(file.fingerprint.size).unwrap_or(i64::MAX);
+        if let Err(error) = crate::server::chapter_cache::put_chapters(
+            &state.databases.media,
+            &work_id,
+            file.fingerprint.mtime_ns,
+            fs_size,
+            &chapter_payloads,
+        )
+        .await
+        {
+            tracing::warn!(%error, work_id, "failed to pre-index chapters into chapter_cache");
+        }
+    }
     let cover = inspected.cover.take();
     let cover_id = match (cover, services.covers.as_ref()) {
         (Some(cover), Some(store)) => {

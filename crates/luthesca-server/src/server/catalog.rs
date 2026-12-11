@@ -122,6 +122,10 @@ pub(crate) struct WorkAccess {
     pub pipeline: crate::formats::RenderPipeline,
     /// `works.fs_path` as stored.
     pub fs_path: PathBuf,
+    /// `works.fs_size` as stored.
+    pub fs_size: i64,
+    /// `works.fs_mtime_ns` as stored.
+    pub fs_mtime_ns: i64,
     /// `works.page_count`.
     pub page_count: u32,
     /// `works.chapter_count`.
@@ -142,8 +146,8 @@ pub(crate) async fn load_work(
     work_id: &str,
 ) -> Result<WorkAccess, ApiError> {
     let row = sqlx::query(
-        "SELECT id, library_id, format, render_pipeline, fs_path, page_count, chapter_count, \
-         cover_id, content_hash FROM works WHERE id = ?1",
+        "SELECT id, library_id, format, render_pipeline, fs_path, fs_size, fs_mtime_ns, \
+         page_count, chapter_count, cover_id, content_hash FROM works WHERE id = ?1",
     )
     .bind(work_id)
     .fetch_optional(&state.databases.library_read)
@@ -160,6 +164,8 @@ pub(crate) async fn load_work(
         format: decode(&row, "format")?,
         pipeline: parse_pipeline(&render_pipeline)?,
         fs_path: PathBuf::from(decode::<String>(&row, "fs_path")?),
+        fs_size: decode(&row, "fs_size")?,
+        fs_mtime_ns: decode(&row, "fs_mtime_ns")?,
         page_count: u32::try_from(decode::<i64>(&row, "page_count")?).unwrap_or(u32::MAX),
         chapter_count: u32::try_from(decode::<i64>(&row, "chapter_count")?).unwrap_or(u32::MAX),
         cover_id: decode_opt(&row, "cover_id")?,

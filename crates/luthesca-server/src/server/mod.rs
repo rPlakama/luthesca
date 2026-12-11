@@ -53,6 +53,7 @@ pub mod admin;
 pub mod assets;
 pub mod auth;
 pub mod catalog;
+pub(crate) mod chapter_cache;
 pub mod events;
 pub mod media;
 pub mod middleware;

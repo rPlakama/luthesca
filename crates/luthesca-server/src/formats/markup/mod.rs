@@ -30,6 +30,7 @@ use super::{
 
 mod html;
 mod markdown;
+mod split;
 
 #[cfg(test)]
 mod tests;
@@ -162,6 +163,15 @@ impl TextBook {
                 "no readable chapter content found",
             ));
         }
+        if self.chapters.iter().any(split::needs_split) {
+            let mut expanded = Vec::with_capacity(self.chapters.len());
+            for chapter in self.chapters.drain(..) {
+                expanded.extend(split::split_oversized_chapter(chapter));
+            }
+            self.chapters = expanded;
+            self.declared_chapter_count = None;
+            self.toc.clear();
+        }
         let readable_chapters = u32::try_from(self.chapters.len()).unwrap_or(u32::MAX);
         let declared_chapters = self.declared_chapter_count.unwrap_or(readable_chapters);
         let chapter_cap = u32::try_from(MAX_TEXT_CHAPTERS).unwrap_or(u32::MAX);
@@ -248,6 +258,7 @@ impl TextBook {
             .declared_chapter_count
             .unwrap_or_else(|| u32::try_from(self.chapters.len()).unwrap_or(u32::MAX));
         work.chapters = self.chapter_infos();
+        work.chapter_payloads = self.chapters.iter().map(TextChapter::sanitized).collect();
         work.toc = self.toc.clone();
         work.cover = self.cover.clone();
         work.tags = self.tags.clone();

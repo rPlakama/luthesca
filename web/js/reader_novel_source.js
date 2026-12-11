@@ -8,7 +8,7 @@
  */
 
 import { TextCacheOfflineError } from "./text_cache.js";
-import { clamp, progressAnchorOf } from "./reader_novel_config.js";
+import { clamp, isReadableChapterAt, progressAnchorOf } from "./reader_novel_config.js";
 import { byteOffsetsToUnits, tokenizeChapter } from "./reader_novel_engine.js";
 import { clearNode, element } from "./reader_novel_chrome.js";
 
@@ -43,9 +43,17 @@ async function cacheWorkMetadata(reader) {
   try { await reader.cache.putToc({ accountId: reader.accountId, workId: reader.opts.workId, toc: reader.work.chapters ?? [] }); } catch { /* best effort */ }
 }
 
+const HOT_CHAPTER_LIMIT = 6;
+
+function chapterUrlFor(reader, chapterIdx) {
+  const base = `${reader.apiBase}/works/${encodeURIComponent(reader.opts.workId)}/chapters/${chapterIdx}`;
+  const version = reader.work?.fs_mtime_ns ?? reader.work?.fsMtimeNs ?? null;
+  return version ? `${base}?v=${encodeURIComponent(String(version))}` : base;
+}
+
 async function fetchChapterBody(reader, chapterIdx) {
   if (!reader.opts.fetch) throw new Error("fetch is unavailable");
-  const response = await reader.opts.fetch(`${reader.apiBase}/works/${encodeURIComponent(reader.opts.workId)}/chapters/${chapterIdx}`, {
+  const response = await reader.opts.fetch(chapterUrlFor(reader, chapterIdx), {
     headers: { Accept: "text/html, application/json;q=0.9" }, credentials: "same-origin", signal: reader.opts.signal ?? undefined,
   });
   if (!response || response.ok === false) throw new Error(`HTTP ${response?.status ?? "error"}`);
@@ -60,12 +68,13 @@ async function fetchChapterBody(reader, chapterIdx) {
   } catch { return raw; }
 }
 
-async function fetchChapter(reader, chapterIdx) {
+async function fetchChapter(reader, chapterIdx, { prefetchNext = true } = {}) {
   if (reader.cache && reader.accountId) {
     try {
       const result = await reader.cache.getChapter({
         accountId: reader.accountId, workId: reader.opts.workId, chapterIdx, renderPipeline: "text",
-        format: reader.work?.format ?? undefined, chapterCount: reader.chapterCount(), prefetchNext: true,
+        format: reader.work?.format ?? undefined, chapterCount: reader.chapterCount(),
+        prefetchNext, cacheFirst: true,
       });
       if (result?.body) return { body: result.body, source: result.source ?? "network", offline: Boolean(result.offline) };
     } catch (error) {
@@ -77,16 +86,63 @@ async function fetchChapter(reader, chapterIdx) {
   return { body: await fetchChapterBody(reader, chapterIdx), source: "network-uncached", offline: false };
 }
 
+function rememberHotChapter(reader, chapterIdx, entry) {
+  if (!reader.hotChapters) reader.hotChapters = new Map();
+  reader.hotChapters.delete(chapterIdx);
+  reader.hotChapters.set(chapterIdx, entry);
+  while (reader.hotChapters.size > HOT_CHAPTER_LIMIT) {
+    const oldest = reader.hotChapters.keys().next().value;
+    reader.hotChapters.delete(oldest);
+  }
+}
+
+/** Warms adjacent chapters `[N+1, N+2, N-1]` into the in-memory hot window. */
+export function warmAdjacentChapters(reader, centerIdx) {
+  if (reader.disposed || !reader.opts.isOnline()) return;
+  const max = reader.chapterCount();
+  const targets = [centerIdx + 1, centerIdx + 2, centerIdx - 1]
+    .filter((idx) => idx >= 1 && idx <= max && isReadableChapterAt(reader.work, idx) && !reader.hotChapters?.has(idx));
+  if (targets.length === 0) return;
+  const schedule = typeof requestIdleCallback === "function"
+    ? (fn) => requestIdleCallback(fn, { timeout: 600 })
+    : (fn) => setTimeout(fn, 80);
+  schedule(async () => {
+    for (const idx of targets) {
+      if (reader.disposed || reader.hotChapters?.has(idx)) continue;
+      try {
+        const result = await fetchChapter(reader, idx, { prefetchNext: false });
+        if (reader.disposed || !result?.body) return;
+        const chapter = tokenizeChapter(reader.engine, idx, result.body);
+        rememberHotChapter(reader, idx, {
+          html: result.body, source: result.source, offline: result.offline, chapter,
+        });
+      } catch { /* best-effort background warm-up */ }
+    }
+  });
+}
+
 /** Loads + tokenizes + renders one chapter into the reader's DOM. */
 export async function loadReaderChapter(reader, chapterIdx, { restore = false } = {}) {
   reader.chapterIdx = clamp(Math.floor(chapterIdx), 1, reader.chapterCount());
-  reader.setStatus(`Loading chapter ${reader.chapterIdx}…`);
-  const result = await fetchChapter(reader, reader.chapterIdx);
-  if (reader.disposed) return;
-  reader.html = result.body;
-  reader.source = result.source;
-  reader.offline = result.offline || !reader.opts.isOnline();
-  reader.chapter = tokenizeChapter(reader.engine, reader.chapterIdx, reader.html);
+  const hot = reader.hotChapters?.get(reader.chapterIdx) ?? null;
+  if (hot) {
+    rememberHotChapter(reader, reader.chapterIdx, hot);
+    reader.html = hot.html;
+    reader.source = hot.source;
+    reader.offline = hot.offline || !reader.opts.isOnline();
+    reader.chapter = hot.chapter;
+  } else {
+    reader.setStatus(`Loading chapter ${reader.chapterIdx}…`);
+    const result = await fetchChapter(reader, reader.chapterIdx);
+    if (reader.disposed) return;
+    reader.html = result.body;
+    reader.source = result.source;
+    reader.offline = result.offline || !reader.opts.isOnline();
+    reader.chapter = tokenizeChapter(reader.engine, reader.chapterIdx, reader.html);
+    rememberHotChapter(reader, reader.chapterIdx, {
+      html: reader.html, source: reader.source, offline: reader.offline, chapter: reader.chapter,
+    });
+  }
   reader.pageIdx = 0;
   renderReaderProse(reader);
   reader.applySessionMetrics();
@@ -96,6 +152,7 @@ export async function loadReaderChapter(reader, chapterIdx, { restore = false } 
   reader.closeSearch();
   reader.onChapter?.(reader.chapterIdx);
   reader.setStatus(reader.offline ? "Showing cached chapter — you are offline." : "");
+  warmAdjacentChapters(reader, reader.chapterIdx);
 }
 
 function renderReaderProse(reader) {
@@ -107,16 +164,17 @@ function renderReaderProse(reader) {
   const offsets = [];
   for (const block of reader.chapter.blocks) offsets.push(block.html_start, block.html_end);
   const units = byteOffsetsToUnits(html, offsets);
+  const fragment = document.createDocumentFragment();
   let cursor = 0;
   for (const block of reader.chapter.blocks) {
     const start = units.get(block.html_start) ?? 0;
     const end = Math.max(start, units.get(block.html_end) ?? html.length);
     if (start > cursor) {
       const gap = gapNode(html.slice(cursor, start));
-      if (gap) node.append(gap);
+      if (gap) fragment.append(gap);
     }
     const wrapper = element("div", { class: "novel-block", dataset: { blockIdx: block.block_idx, blockTag: block.tag }, html: html.slice(start, end) });
-    node.append(wrapper);
+    fragment.append(wrapper);
     reader.wrappers.push(wrapper);
     reader.blockNodes[block.block_idx] = wrapper;
     block.node = wrapper;
@@ -124,12 +182,13 @@ function renderReaderProse(reader) {
   }
   if (cursor < html.length) {
     const gap = gapNode(html.slice(cursor));
-    if (gap) node.append(gap);
+    if (gap) fragment.append(gap);
   }
   if (reader.wrappers.length === 0) {
     const fallback = gapNode(html);
-    if (fallback) node.append(fallback);
+    if (fallback) fragment.append(fallback);
   }
+  node.append(fragment);
   if (reader.backend !== "wasm") syncFallbackText(reader);
 }
 

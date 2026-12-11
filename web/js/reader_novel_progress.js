@@ -83,9 +83,9 @@ const SAVE_MIN_INTERVAL_MS = 3000;
  * chatty reader cannot amplify server writes. Deliberate navigation and unload
  * flush immediately through `flushReaderBeacon`/`saveReaderProgress`.
  */
-export function queueReaderProgress(reader) {
+export function queueReaderProgress(reader, preSampledAnchor = null) {
   if (!reader.ready || reader.phase !== "ready" || reader.restoring || reader.disposed) return;
-  const immediate = reader.currentPayload();
+  const immediate = reader.currentPayload(preSampledAnchor);
   if (immediate) {
     reader.lastPayload = immediate;
     writeLocalProgress(reader.accountId, reader.opts.workId, immediate);

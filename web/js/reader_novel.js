@@ -92,7 +92,8 @@ class NovelReader {
     this.dirty = false;
     this.lastPayload = null;
     this.search = { open: false, query: "", hits: [], index: -1 };
-    this.timers = { progress: 0, prefs: 0, search: 0, resize: 0 };
+    this.timers = { progress: 0, prefs: 0, search: 0, resize: 0, anchor: 0 };
+    this.hotChapters = new Map();
     this.wrappers = [];
     this.blockNodes = [];
     this.clip = null;
@@ -100,10 +101,8 @@ class NovelReader {
     this.detachPager = null;
     this.resizeObserver = null;
     this.lastWheelAt = 0;
-    this.onChapter = this.opts.onChapter;
-    this.onProgress = this.opts.onProgress;
-    this.onPrefs = this.opts.onPrefs;
-    this.onStatus = this.opts.onStatus;
+    this.onChapter = this.opts.onChapter; this.onProgress = this.opts.onProgress;
+    this.onPrefs = this.opts.onPrefs; this.onStatus = this.opts.onStatus;
     this.listeners = [];
   }
 
@@ -142,23 +141,19 @@ class NovelReader {
     } else {
       const anchor = this.pendingRestore;
       this.pendingRestore = null;
-      if (anchor && this.progressBelongsToChapter()) {
-        this.restoreAnchor(anchor, { instant: true });
-      } else if (this.mode === "paginated") {
-        this.goToPage(0, { save: false, instant: true });
-      } else if (this.stage) {
-        this.stage.scrollTop = 0;
-      }
+      if (anchor && this.progressBelongsToChapter()) this.restoreAnchor(anchor, { instant: true });
+      else if (this.mode === "paginated") this.goToPage(0, { save: false, instant: true });
+      else if (this.stage) this.stage.scrollTop = 0;
     }
-
     await nextFrame();
     await nextFrame();
     if (this.isStaleLoad(seq)) return;
     this.restoring = false;
     this.phase = "ready";
     this.ready = true;
-    this.lastAnchor = this.currentAnchor();
-    this.updateHud();
+    const settled = this.currentAnchor();
+    this.lastAnchor = settled;
+    this.updateHud(settled);
     const requestedChapter = Math.min(Math.max(1, this.opts.chapterIdx), this.chapterCount());
     if (this.chapterIdx !== requestedChapter && !this.usedLocalChapter()) {
       this.setStatus(`No readable text in the requested chapter — opened chapter ${this.chapterIdx}.`);
@@ -167,25 +162,18 @@ class NovelReader {
 
   resolveInitialChapter() {
     if (!this.usedLocalSnapshot) return this.opts.chapterIdx;
-    const savedChapter = Number(this.effectiveProgress?.chapterIdx ?? this.effectiveProgress?.chapter_idx ?? 0);
-    const serverChapter = Number(this.opts.progress?.chapterIdx ?? this.opts.progress?.chapter_idx ?? 1) || 1;
-    // Only override when a fresher local snapshot exists and the caller didn't
-    // explicitly request a different chapter from the server's saved chapter.
-    if (savedChapter >= 1 && this.opts.chapterIdx === serverChapter) {
-      return savedChapter;
-    }
-    return this.opts.chapterIdx;
+    const saved = Number(this.effectiveProgress?.chapterIdx ?? this.effectiveProgress?.chapter_idx ?? 0);
+    const server = Number(this.opts.progress?.chapterIdx ?? this.opts.progress?.chapter_idx ?? 1) || 1;
+    return (saved >= 1 && this.opts.chapterIdx === server) ? saved : this.opts.chapterIdx;
   }
 
   usedLocalChapter() {
     if (!this.usedLocalSnapshot) return false;
-    const savedChapter = Number(this.effectiveProgress?.chapterIdx ?? this.effectiveProgress?.chapter_idx ?? 0);
-    return savedChapter >= 1 && savedChapter === this.chapterIdx;
+    const saved = Number(this.effectiveProgress?.chapterIdx ?? this.effectiveProgress?.chapter_idx ?? 0);
+    return saved >= 1 && saved === this.chapterIdx;
   }
 
-  isStaleLoad(seq) {
-    return this.disposed || seq !== this.loadSeq;
-  }
+  isStaleLoad(seq) { return this.disposed || seq !== this.loadSeq; }
 
   progressBelongsToChapter() {
     const chapter = Number(this.effectiveProgress?.chapterIdx ?? this.effectiveProgress?.chapter_idx ?? 0);
@@ -312,9 +300,10 @@ class NovelReader {
         this.pinnedAnchor = null;
       }
       this.dirty = true;
-      this.lastAnchor = this.currentAnchor();
-      this.updateHud();
-      this.queueProgress();
+      const anchor = this.currentAnchor();
+      this.lastAnchor = anchor;
+      this.updateHud(anchor);
+      this.queueProgress(anchor);
     });
     this.listen(this.stage, "scroll", this.onScroll, { passive: true });
     this.listen(this.stage, "wheel", (event) => this.onPageWheel(event), { passive: false });
@@ -437,13 +426,12 @@ class NovelReader {
     this.phase = "layout";
     await this.whenFontsReady();
     if (this.isStaleLoad(seq)) return;
-    await waitForImages(this.prose);
+    await waitForImages(this.prose, 250);
     if (this.isStaleLoad(seq)) return;
     await this.measure();
   }
 
   async measure() {
-    await nextFrame();
     await nextFrame();
     if (this.disposed || !this.chapter) return;
     this.applySessionMetrics();
@@ -487,7 +475,7 @@ class NovelReader {
     event.preventDefault();
     event.stopPropagation();
     const now = Date.now();
-    if (now - (this.lastWheelAt ?? 0) < 280) return;
+    if (now - (this.lastWheelAt ?? 0) < 140) return;
     this.lastWheelAt = now;
     this.turnPage(delta > 0 ? 1 : -1);
   }
@@ -583,6 +571,28 @@ class NovelReader {
     }
   }
 
+  /** Zero-reflow HUD page-label update for instant GPU page turns. */
+  syncPageHudFast() {
+    if (!this.hudRefs) return;
+    this.hudRefs.pageLabel.textContent = `${this.pageIdx + 1} / ${this.pageCount}`;
+    this.hudRefs.prevPageButton.disabled = this.pageIdx <= 0;
+    this.hudRefs.nextPageButton.disabled = this.pageIdx >= this.pageCount - 1;
+    this.shell.dataset.page = String(this.pageIdx + 1);
+  }
+
+  /** Defers DOM anchor sampling until rapid page flipping settles (~120 ms). */
+  scheduleAnchorSync() {
+    clearTimeout(this.timers.anchor);
+    this.timers.anchor = setTimeout(() => {
+      this.timers.anchor = 0;
+      if (this.disposed || this.phase !== "ready") return;
+      const anchor = this.currentAnchor();
+      this.lastAnchor = anchor;
+      this.updateHud(anchor);
+      this.queueProgress(anchor);
+    }, 120);
+  }
+
   goToPage(page, { save = true, instant = false } = {}) {
     if (this.mode !== "paginated") return this.pageIdx;
     this.pageIdx = clamp(Math.floor(Number(page) || 0), 0, Math.max(0, this.pageCount - 1));
@@ -592,9 +602,12 @@ class NovelReader {
     this.prose.style.setProperty("--novel-page-x", `${x}px`);
     this.prose.style.transform = `translate3d(${-x}px, 0, 0)`;
     if (instant) { void this.prose.offsetWidth; this.prose.classList.remove("novel-prose--instant"); }
-    this.lastAnchor = this.currentAnchor();
-    this.updateHud();
-    if (save) { this.dirty = true; this.queueProgress(); }
+    // Pure GPU flip: update only the page counter synchronously (zero reflow!).
+    this.syncPageHudFast();
+    if (save) {
+      this.dirty = true;
+      this.scheduleAnchorSync();
+    }
     return this.pageIdx;
   }
 
@@ -647,8 +660,8 @@ class NovelReader {
     return this.stage.scrollTop + this.stage.clientHeight >= this.stage.scrollHeight - 16;
   }
 
-  currentPayload() {
-    const anchor = this.currentAnchor();
+  currentPayload(preSampledAnchor = null) {
+    const anchor = preSampledAnchor ?? this.currentAnchor();
     if (!anchor) return null;
     return {
       chapter_idx: this.chapterIdx,
@@ -661,7 +674,7 @@ class NovelReader {
     };
   }
 
-  queueProgress() { return queueReaderProgress(this); }
+  queueProgress(preSampledAnchor = null) { return queueReaderProgress(this, preSampledAnchor); }
   saveProgress() { return saveReaderProgress(this); }
   flushBeacon() { return flushReaderBeacon(this); }
   putProgress(payload, workId) { return putReaderProgress(this, payload, workId); }
@@ -747,9 +760,9 @@ class NovelReader {
     this.shell.dataset.chapter = String(this.chapterIdx);
   }
 
-  updateHud() {
+  updateHud(preSampledAnchor = null) {
     if (!this.hudRefs) return;
-    const anchor = this.phase === "ready" ? (this.currentAnchor() ?? this.lastAnchor) : this.lastAnchor;
+    const anchor = preSampledAnchor ?? (this.phase === "ready" ? (this.currentAnchor() ?? this.lastAnchor) : this.lastAnchor);
     const chapterPct = clamp(anchor?.pct ?? 0, 0, 1);
     const workPct = workProgression(this.work?.chapters, this.chapterIdx, chapterPct);
     syncHud(this.hudRefs, { mode: this.mode, pageIdx: this.pageIdx, pageCount: this.pageCount, pct: workPct });

@@ -41,14 +41,15 @@ use axum::extract::{Extension, Path as AxumPath, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::get;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use super::ApiError;
 use super::AppState;
 use super::auth::Authenticated;
 use super::catalog::{WorkAccess, load_work};
+use super::chapter_cache;
 use super::services::{Services, content_hash, decode, decode_opt, is_safe_cache_file};
-use crate::formats::{AcceptCaps, FormatError, RenderPipeline, SanitizedChapter, WorkRecord};
+use crate::formats::{AcceptCaps, FormatError, RenderPipeline, WorkRecord};
 
 /// The media routes.
 pub fn router() -> Router<AppState> {
@@ -383,25 +384,10 @@ async fn work_page_text(
 // Chapters
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Serialize)]
-struct ChapterResponse {
-    chapter: ChapterView,
-}
-
-#[derive(Debug, Serialize)]
-struct ChapterView {
-    work_id: String,
-    chapter_idx: u32,
-    title: String,
-    html: String,
-    word_count: u32,
-    blocks: Vec<BlockView>,
-}
-
-#[derive(Debug, Serialize)]
-struct BlockView {
-    block_idx: u32,
-    char_offset: u32,
+#[derive(Debug, Default, Deserialize)]
+struct ChapterQuery {
+    /// Optional work version (`fs_mtime_ns`) enabling immutable browser caching.
+    v: Option<String>,
 }
 
 /// `GET /works/{id}/chapters/{idx}`: sanitized chapter HTML + block anchors.
@@ -410,6 +396,7 @@ async fn work_chapter(
     Extension(services): Extension<Arc<Services>>,
     Authenticated(session): Authenticated,
     AxumPath((work_id, idx)): AxumPath<(String, String)>,
+    Query(query): Query<ChapterQuery>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let chapter_idx = parse_index(&idx)?;
@@ -420,6 +407,30 @@ async fn work_chapter(
     if chapter_idx == 0 || chapter_idx > work.chapter_count {
         return Err(ApiError::NotFound);
     }
+    let versioned = query
+        .v
+        .as_deref()
+        .is_some_and(|v| v == work.fs_mtime_ns.to_string());
+    let cache_control = if versioned {
+        "private, max-age=31536000, immutable"
+    } else {
+        "private, no-cache"
+    };
+
+    if headers.contains_key(header::IF_NONE_MATCH)
+        && let Ok(Some(etag)) = chapter_cache::get_etag(
+            &state.databases.media,
+            &work_id,
+            chapter_idx,
+            work.fs_mtime_ns,
+            work.fs_size,
+        )
+        .await
+        && if_none_match_matches(&headers, &etag)
+    {
+        return Ok(not_modified_chapter(etag, cache_control));
+    }
+
     let adapter = services
         .formats
         .get_by_format_id(&work.format)
@@ -428,42 +439,34 @@ async fn work_chapter(
             ApiError::NotFound
         })?;
     let record = work_record(&work);
-    let chapter = adapter
-        .read_chapter(&record, chapter_idx)
-        .await
-        .map_err(|error| map_format_error("read chapter", error))?;
+    let cached = chapter_cache::load_or_read(
+        &state.databases.media,
+        &adapter,
+        &record,
+        chapter_idx,
+        work.fs_mtime_ns,
+        work.fs_size,
+    )
+    .await
+    .map_err(|error| map_format_error("read chapter", error))?;
 
-    let etag = chapter_etag(&chapter);
-    let cache_control = "private, no-cache";
-    if if_none_match_matches(&headers, &etag) {
-        let mut response = StatusCode::NOT_MODIFIED.into_response();
-        apply_headers(
-            &mut response,
-            &[
-                (header::ETAG, etag),
-                (header::CACHE_CONTROL, cache_control.to_owned()),
-            ],
-        );
-        return Ok(response);
+    if if_none_match_matches(&headers, &cached.etag) {
+        return Ok(not_modified_chapter(cached.etag, cache_control));
     }
-    let body = ChapterResponse {
-        chapter: ChapterView {
-            work_id,
-            chapter_idx: chapter.chapter_idx,
-            title: chapter.title,
-            html: chapter.html,
-            word_count: chapter.word_count,
-            blocks: chapter
-                .blocks
-                .into_iter()
-                .map(|block| BlockView {
-                    block_idx: block.block_idx,
-                    char_offset: block.char_offset,
-                })
-                .collect(),
-        },
-    };
-    let mut response = Json(body).into_response();
+    let mut response =
+        Json(chapter_cache::chapter_response(work_id, cached.chapter)).into_response();
+    apply_headers(
+        &mut response,
+        &[
+            (header::ETAG, cached.etag),
+            (header::CACHE_CONTROL, cache_control.to_owned()),
+        ],
+    );
+    Ok(response)
+}
+
+fn not_modified_chapter(etag: String, cache_control: &str) -> Response {
+    let mut response = StatusCode::NOT_MODIFIED.into_response();
     apply_headers(
         &mut response,
         &[
@@ -471,16 +474,7 @@ async fn work_chapter(
             (header::CACHE_CONTROL, cache_control.to_owned()),
         ],
     );
-    Ok(response)
-}
-
-/// Strong ETag over the sanitized chapter (title + HTML + anchors).
-fn chapter_etag(chapter: &SanitizedChapter) -> String {
-    let mut material = Vec::with_capacity(chapter.html.len() + 16);
-    material.extend_from_slice(chapter.title.as_bytes());
-    material.extend_from_slice(b"\x00");
-    material.extend_from_slice(chapter.html.as_bytes());
-    format!("\"chapter-{}\"", content_hash(&material))
+    response
 }
 
 // ---------------------------------------------------------------------------
