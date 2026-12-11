@@ -62,3 +62,7 @@ Runs `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo te
 - [`docs/operator.md`](docs/operator.md) — config, systemd/NixOS, backups, troubleshooting
 - [`env.yaml.example`](env.yaml.example) — annotated config schema
 - [`InitialIMPL.md`](InitialIMPL.md) — architecture & API contract
+
+## License
+
+[GPLv3](LICENSE)
