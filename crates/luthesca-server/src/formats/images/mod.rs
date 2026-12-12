@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 use std::sync::Arc;
 
+use super::parse_cache::{FileCache, FileVersion};
 use super::{
     AcceptCaps, CoverImage, FormatAdapter, FormatError, FormatResult, InspectedWork, PagePayload,
     Registry, RenderPipeline, WorkRecord, natural_cmp,
@@ -24,9 +25,12 @@ mod raster;
 mod tests;
 
 pub use cache::{Tile, TileCache};
+#[cfg(test)]
+pub(crate) use raster::render_page_bytes;
 pub(crate) use raster::{
-    decode_jxl, encode_dynamic, is_jxl_bytes, is_page_image_name, jxl_dimensions, read_file_capped,
-    read_stream_capped, render_page_bytes, sniff_image_mime,
+    decode_jxl, encode_dynamic, is_jxl_bytes, is_page_image_name, jxl_dimensions, probe_dimensions,
+    read_file_capped, read_stream_capped, render_page_bytes_cached, rendered_page_key,
+    sniff_image_mime,
 };
 
 use raster::MAX_SOURCE_BYTES;
@@ -64,14 +68,31 @@ impl ImageDir {
 /// The scanner classifies parent directories/paths before this adapter is
 /// reached; `inspect` merely re-reads the directory to build the page list and
 /// the cover.
-#[derive(Debug, Default)]
-pub struct ImageDirAdapter;
+const DIR_CACHE_MAX_ENTRIES: usize = 64;
+const DIR_CACHE_MAX_BYTES: u64 = 8 * 1024 * 1024;
+
+#[derive(Debug)]
+pub struct ImageDirAdapter {
+    dir_cache: Arc<FileCache<Arc<ImageDir>>>,
+}
+
+impl Default for ImageDirAdapter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl ImageDirAdapter {
     /// Create the adapter.
     #[must_use]
     pub fn new() -> Self {
-        Self
+        Self {
+            dir_cache: Arc::new(FileCache::new(
+                "img_dir",
+                DIR_CACHE_MAX_ENTRIES,
+                DIR_CACHE_MAX_BYTES,
+            )),
+        }
     }
 
     /// Build the natural-sorted page list of one `img_dir` work (synchronous).
@@ -120,7 +141,8 @@ impl FormatAdapter for ImageDirAdapter {
     ) -> FormatResult<PagePayload> {
         let path = work.fs_path.clone();
         let accept = *accept;
-        tokio::task::spawn_blocking(move || read_image_page(&path, page_idx, &accept))
+        let dir_cache = Arc::clone(&self.dir_cache);
+        tokio::task::spawn_blocking(move || read_image_page(&path, page_idx, &accept, &dir_cache))
             .await
             .map_err(join_error)?
     }
@@ -197,7 +219,7 @@ fn scan_single_image(path: &Path) -> FormatResult<ImageDir> {
 }
 
 fn inspect_images(path: &Path) -> FormatResult<InspectedWork> {
-    let images = ImageDirAdapter.scan(path)?;
+    let images = ImageDirAdapter::new().scan(path)?;
     let title = if path.is_dir() {
         file_name_lossy(path)
     } else {
@@ -214,8 +236,23 @@ fn inspect_images(path: &Path) -> FormatResult<InspectedWork> {
     Ok(work)
 }
 
-fn read_image_page(path: &Path, page_idx: u32, accept: &AcceptCaps) -> FormatResult<PagePayload> {
-    let images = ImageDirAdapter.scan(path)?;
+fn read_image_page(
+    path: &Path,
+    page_idx: u32,
+    accept: &AcceptCaps,
+    dir_cache: &FileCache<Arc<ImageDir>>,
+) -> FormatResult<PagePayload> {
+    let version = FileVersion::capture(path)?;
+    let images = if let Some(hit) = dir_cache.get(&version) {
+        hit
+    } else {
+        let scanned = Arc::new(ImageDirAdapter::new().scan(path)?);
+        let approx_bytes = u64::try_from(scanned.pages.len())
+            .unwrap_or(0)
+            .saturating_mul(128);
+        dir_cache.insert(version, Arc::clone(&scanned), approx_bytes);
+        scanned
+    };
     let page_count = images.page_count();
     let Some(page_path) = images.pages.get(page_idx as usize) else {
         return Err(FormatError::PageOutOfRange {
@@ -225,7 +262,8 @@ fn read_image_page(path: &Path, page_idx: u32, accept: &AcceptCaps) -> FormatRes
     };
     let bytes = read_file_capped(page_path, MAX_SOURCE_BYTES)?;
     let name = file_name_lossy(page_path);
-    let rendered = render_page_bytes(&bytes, &name, accept)?;
+    let key = rendered_page_key(page_path, page_idx, accept);
+    let rendered = render_page_bytes_cached(key.as_deref(), &bytes, &name, accept)?;
     Ok(PagePayload::new(
         page_idx,
         rendered.bytes,

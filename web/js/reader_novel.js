@@ -26,7 +26,9 @@ import {
 import { createSession, loadNovelEngine } from "./reader_novel_engine.js";
 import { loadReaderChapter, loadReaderWork, requestReaderJson } from "./reader_novel_source.js";
 import { locateAnchorPosition, sampleVisibleAnchor, waitForImages } from "./reader_novel_measure.js";
-import { measureReaderSurface, paintWasmCanvasPage, readCanvasPalette } from "./reader_novel_canvas.js";
+import { measureReaderSurface } from "./reader_novel_canvas.js";
+import { attachNovelLinkHandlers } from "./reader_novel_links.js";
+import { attachNovelAnnotations } from "./reader_novel_annotations.js";
 import { attachPointerPager, setImmersiveDocument } from "./reader_novel_pager.js";
 import {
   closeReaderSearch, clearReaderHighlights, jumpReaderMatch, openReaderSearch, runReaderSearch,
@@ -120,6 +122,8 @@ class NovelReader {
     setImmersiveDocument(document, true);
     this.applyTypography();
     this.bindEvents();
+    this.disposeLinks = attachNovelLinkHandlers(this);
+    this.annotationsHandle = attachNovelAnnotations(this);
     await this.attachCache();
     if (this.isStaleLoad(seq)) return;
     try {
@@ -157,6 +161,7 @@ class NovelReader {
     const settled = this.currentAnchor();
     this.lastAnchor = settled;
     this.updateHud(settled);
+    this.annotationsHandle?.refresh?.();
     const requestedChapter = Math.min(Math.max(1, this.opts.chapterIdx), this.chapterCount());
     if (this.chapterIdx !== requestedChapter && !this.usedLocalChapter()) {
       this.setStatus(`No readable text in the requested chapter — opened chapter ${this.chapterIdx}.`);
@@ -583,26 +588,13 @@ class NovelReader {
     }, 120);
   }
 
-  repaintCanvasPage() {
-    if (!this.canvasActive || !this.canvasLayout) return false;
-    const hit = this.search.index >= 0 ? this.search.hits[this.search.index] : null;
-    return paintWasmCanvasPage({
-      session: this.session, ctx: this.canvasCtx, pageIdx: this.pageIdx,
-      layout: this.canvasLayout, palette: readCanvasPalette(this.shell), highlight: hit,
-    });
-  }
-
   goToPage(page, { save = true, instant = false } = {}) {
     if (this.mode !== "paginated") return this.pageIdx;
     this.pageIdx = clamp(Math.floor(Number(page) || 0), 0, Math.max(0, this.pageCount - 1));
-    if (this.canvasActive) {
-      this.repaintCanvasPage();
-    } else {
-      const x = this.pageIdx * (this.columnLayout?.pageStride || 648);
-      if (instant) this.prose.classList.add("novel-prose--instant");
-      this.prose.style.transform = `translate3d(${-x}px, 0, 0)`;
-      if (instant) { void this.prose.offsetWidth; this.prose.classList.remove("novel-prose--instant"); }
-    }
+    const x = this.pageIdx * (this.columnLayout?.pageStride || 648);
+    if (instant) this.prose.classList.add("novel-prose--instant");
+    this.prose.style.transform = `translate3d(${-x}px, 0, 0)`;
+    if (instant) { void this.prose.offsetWidth; this.prose.classList.remove("novel-prose--instant"); }
     this.syncPageHudFast();
     if (save) { this.dirty = true; this.scheduleAnchorSync(); }
     return this.pageIdx;

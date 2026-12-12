@@ -16,10 +16,12 @@
 use std::path::Path;
 use std::sync::Arc;
 
-mod book;
+pub mod book;
+pub(crate) mod css;
 mod nav;
 mod opf;
 mod pages;
+pub(crate) mod rewrite;
 mod skeleton;
 mod zip;
 
@@ -28,12 +30,14 @@ mod tests;
 
 #[cfg(test)]
 pub(crate) use book::parse_epub_book;
-pub(crate) use zip::{Archive, ReadBudget, entry_names, open_text_archive};
 #[cfg(test)]
-pub(crate) use zip::{resolve_path, safe_entry_name};
+pub(crate) use zip::resolve_path;
+pub(crate) use zip::{
+    Archive, ReadBudget, entry_names, open_text_archive, read_text_zip_entry, safe_entry_name,
+};
 
 use opf::open_package;
-pub(crate) use opf::resolve_xml_reference;
+pub(crate) use opf::{opf_manifest_map, resolve_xml_reference};
 use pages::{inspect_fixed_layout, read_fixed_layout_page};
 
 use crate::formats::{

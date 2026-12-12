@@ -428,3 +428,30 @@
   height: 100%;
   min-height: 0;
 }
+
+.manga-reader--webtoon .manga-reader__stage {
+  overflow-y: auto;
+  touch-action: pan-y;
+}
+.manga-reader--webtoon .manga-reader__layer,
+.manga-reader--webtoon .manga-reader__tap-zone {
+  display: none;
+}
+.manga-webtoon__strip {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  max-width: 960px;
+  margin-inline: auto;
+  gap: 0;
+}
+.manga-webtoon__slot {
+  width: 100%;
+  background: var(--manga-stage-bg);
+}
+.manga-webtoon__img {
+  display: block;
+  width: 100%;
+  height: auto;
+}

@@ -20,3 +20,4 @@ pub mod providers;
 pub mod scanner;
 pub mod search;
 pub mod server;
+pub mod util;

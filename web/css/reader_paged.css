@@ -216,3 +216,47 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+.novel-back-chip {
+  position: fixed;
+  bottom: calc(var(--novel-hud-height, 64px) + 28px);
+  right: 24px;
+  z-index: 20;
+  padding: 8px 16px;
+  border-radius: 999px;
+  border: 1px solid var(--reading-border, #e0dbd2);
+  background: var(--reading-bg, #faf8f5);
+  color: var(--reading-fg, #2a241d);
+  cursor: pointer;
+}
+.novel-popover-dialog {
+  max-width: min(480px, 90vw);
+  border-radius: 16px;
+  border: 1px solid var(--reading-border, #e0dbd2);
+  background: var(--reading-bg, #faf8f5);
+  color: var(--reading-fg, #2a241d);
+  padding: 16px;
+}
+.novel-popover-dialog__header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 10px;
+}
+.novel-lightbox {
+  max-width: 96vw;
+  max-height: 96vh;
+  padding: 0;
+  border: none;
+  background: transparent;
+}
+.novel-lightbox img {
+  max-width: 96vw;
+  max-height: 96vh;
+  object-fit: contain;
+}
+::highlight(luthesca-hl-0) { background-color: rgba(255, 235, 59, 0.35); }
+::highlight(luthesca-hl-1) { background-color: rgba(129, 212, 250, 0.35); }
+::highlight(luthesca-hl-2) { background-color: rgba(165, 214, 167, 0.35); }
+::highlight(luthesca-hl-3) { background-color: rgba(244, 143, 177, 0.35); }
+::highlight(luthesca-hl-4) { background-color: rgba(206, 147, 216, 0.35); }

@@ -17,11 +17,9 @@
 //! registry can register them as `formats::markup::HtmlAdapter` /
 //! `formats::markup::MarkdownAdapter`.
 
-use std::collections::HashSet;
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
-use std::sync::LazyLock;
 
 use super::{
     BlockRef, ChapterInfo, CoverImage, FormatError, FormatResult, InspectedWork, RenderPipeline,
@@ -30,6 +28,7 @@ use super::{
 
 mod html;
 mod markdown;
+mod sanitize;
 mod split;
 
 #[cfg(test)]
@@ -42,6 +41,7 @@ pub(crate) use html::{chapter_from_html_source, html_chapters_from_source, parse
 pub use markdown::MarkdownAdapter;
 #[cfg(test)]
 pub(crate) use markdown::{parse_markdown_bytes, parse_markdown_file};
+pub(crate) use sanitize::sanitize_html;
 
 /// Hard cap on bytes read for any single text/XML entry (threat **T2**).
 pub(crate) const MAX_TEXT_BYTES: u64 = 16 * 1024 * 1024;
@@ -82,8 +82,12 @@ pub(crate) struct TextChapter {
     pub href: Option<String>,
     /// Strictly sanitized HTML fragment.
     pub html: String,
+    /// Scoped, sanitized CSS rules for this chapter.
+    pub css: String,
     /// Word count over the extracted text.
     pub word_count: u32,
+    /// Whether the sanitized HTML contains non-text media (`<img>`, `<svg>`, `<table>`, `<hr>`).
+    pub has_media: bool,
     /// Deterministic block anchors (byte offsets into [`Self::html`]).
     pub blocks: Vec<BlockRef>,
 }
@@ -99,6 +103,7 @@ impl TextChapter {
                 .unwrap_or_else(|| format!("Chapter {}", self.chapter_idx)),
             self.html.clone(),
         );
+        chapter.css = self.css.clone();
         chapter.word_count = self.word_count;
         chapter.blocks = self.blocks.clone();
         chapter
@@ -156,7 +161,8 @@ impl TextBook {
     /// `<img>` URLs are denied) or entity-only whitespace, and persisting it as
     /// a reader row would make the reader open on an empty chapter.
     pub(crate) fn finalize(mut self) -> FormatResult<Self> {
-        self.chapters.retain(|chapter| chapter.word_count > 0);
+        self.chapters
+            .retain(|chapter| chapter.word_count > 0 || chapter.has_media);
         if self.chapters.is_empty() {
             return Err(text_error(
                 self.format_id,
@@ -254,9 +260,7 @@ impl TextBook {
         work.series_order = self.series_index;
         work.summary = self.summary.clone();
         work.language = self.language.clone();
-        work.chapter_count = self
-            .declared_chapter_count
-            .unwrap_or_else(|| u32::try_from(self.chapters.len()).unwrap_or(u32::MAX));
+        work.chapter_count = u32::try_from(self.chapters.len()).unwrap_or(u32::MAX);
         work.chapters = self.chapter_infos();
         work.chapter_payloads = self.chapters.iter().map(TextChapter::sanitized).collect();
         work.toc = self.toc.clone();
@@ -264,25 +268,6 @@ impl TextBook {
         work.tags = self.tags.clone();
         work
     }
-}
-
-/// Strict `ammonia` sanitizer shared by every reflowable adapter.
-static SANITIZER: LazyLock<ammonia::Builder<'static>> = LazyLock::new(|| {
-    let mut builder = ammonia::Builder::default();
-    builder
-        .link_rel(Some("noopener noreferrer"))
-        .url_schemes(HashSet::from(["http", "https"]))
-        .url_relative(ammonia::UrlRelative::Deny);
-    builder
-});
-
-/// Sanitizes an untrusted HTML fragment for server-side serving (threat T1).
-///
-/// The allowlist is `ammonia`'s conservative default minus relative URLs and
-/// every scheme except `http`/`https`; `<script>`/`<style>` contents are
-/// stripped entirely and event-handler attributes never survive.
-pub(crate) fn sanitize_html(fragment: &str) -> String {
-    SANITIZER.clean(fragment).to_string()
 }
 
 /// Collapses HTML whitespace and trims an untrusted metadata string.
@@ -344,12 +329,18 @@ pub(crate) fn make_chapter(
     let html = sanitize_html(raw_html);
     let blocks = block_refs(&html);
     let word_count = count_words(&plain_text(&html));
+    let has_media = html.contains("<img")
+        || html.contains("<svg")
+        || html.contains("<table")
+        || html.contains("<hr");
     TextChapter {
         chapter_idx: 0,
         title: title.and_then(|title| clean_meta(&title)),
         href,
         html,
+        css: String::new(),
         word_count,
+        has_media,
         blocks,
     }
 }

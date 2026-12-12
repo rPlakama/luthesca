@@ -65,7 +65,9 @@ pub(super) fn split_oversized_chapter(chapter: TextChapter) -> Vec<TextChapter> 
             title,
             href: chapter.href.clone(),
             html: fragment.to_owned(),
+            css: chapter.css.clone(),
             word_count: words,
+            has_media: chapter.has_media,
             blocks: block_refs(fragment),
         });
     }

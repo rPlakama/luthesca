@@ -9,6 +9,8 @@
 //! lookup (< 1 ms) validated against `(fs_mtime_ns, fs_size)`, avoiding zip
 //! opens, full-book re-parses, `ammonia` sanitization and `block_refs` scans.
 
+use std::sync::LazyLock;
+
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
@@ -16,9 +18,14 @@ use sqlx::sqlite::SqlitePool;
 
 use crate::formats::{BlockRef, SanitizedChapter};
 use crate::server::services::{content_hash, now_ms};
+use crate::util::Singleflight;
 
 /// Fast zstd compression level: strong HTML ratio (~5×) with minimal scan CPU.
 const ZSTD_LEVEL: i32 = 3;
+
+/// Deduplicates background `chapter_cache` backfills per `(work_id, fs_mtime_ns, fs_size)`.
+static BACKFILL_FLIGHT: LazyLock<Singleflight<(String, i64, i64), ()>> =
+    LazyLock::new(Singleflight::new);
 
 /// Compact on-disk representation of [`BlockRef`] inside `blocks_json`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -39,10 +46,15 @@ pub(crate) struct CachedChapter {
 /// Strong ETag over the sanitized chapter (title + HTML).
 #[must_use]
 pub(crate) fn chapter_etag(chapter: &SanitizedChapter) -> String {
-    let mut material = Vec::with_capacity(chapter.html.len() + chapter.title.len() + 1);
+    let mut material =
+        Vec::with_capacity(chapter.html.len() + chapter.title.len() + chapter.css.len() + 2);
     material.extend_from_slice(chapter.title.as_bytes());
     material.push(0);
     material.extend_from_slice(chapter.html.as_bytes());
+    if !chapter.css.is_empty() {
+        material.push(0);
+        material.extend_from_slice(chapter.css.as_bytes());
+    }
     format!("\"chapter-{}\"", content_hash(&material))
 }
 
@@ -79,7 +91,7 @@ pub(crate) async fn get_chapter(
     fs_size: i64,
 ) -> Result<Option<CachedChapter>> {
     let row = sqlx::query(
-        "SELECT title, word_count, etag, blocks_json, html_zstd FROM chapter_cache \
+        "SELECT title, word_count, etag, blocks_json, html_zstd, css_zstd FROM chapter_cache \
          WHERE work_id = ?1 AND chapter_idx = ?2 AND fs_mtime_ns = ?3 AND fs_size = ?4",
     )
     .bind(work_id)
@@ -97,13 +109,22 @@ pub(crate) async fn get_chapter(
     let etag: String = row.try_get("etag")?;
     let blocks_json: String = row.try_get("blocks_json")?;
     let compressed: Vec<u8> = row.try_get("html_zstd")?;
+    let css_compressed: Vec<u8> = row.try_get("css_zstd")?;
 
     let html_bytes = zstd::stream::decode_all(compressed.as_slice())
         .context("chapter_cache: zstd decompress failed")?;
     let html = String::from_utf8(html_bytes).context("chapter_cache: non-utf8 chapter html")?;
+    let css = if css_compressed.is_empty() {
+        String::new()
+    } else {
+        let css_bytes = zstd::stream::decode_all(css_compressed.as_slice())
+            .context("chapter_cache: zstd css decompress failed")?;
+        String::from_utf8(css_bytes).context("chapter_cache: non-utf8 chapter css")?
+    };
     let stored_blocks: Vec<StoredBlock> =
         serde_json::from_str(&blocks_json).context("chapter_cache: decode blocks_json")?;
     let mut chapter = SanitizedChapter::new(chapter_idx, title, html);
+    chapter.css = css;
     chapter.word_count = u32::try_from(word_count_raw).unwrap_or(0);
     chapter.blocks = stored_blocks
         .into_iter()
@@ -125,17 +146,17 @@ pub(crate) async fn put_chapters(
     }
     let prepared = encode_chapters(chapters)?;
     let cached_at = now_ms();
+    let max_idx = prepared
+        .iter()
+        .map(|entry| i64::from(entry.chapter_idx))
+        .max()
+        .unwrap_or(0);
     let mut tx = pool.begin().await.context("chapter_cache: begin tx")?;
-    sqlx::query("DELETE FROM chapter_cache WHERE work_id = ?1")
-        .bind(work_id)
-        .execute(&mut *tx)
-        .await
-        .context("chapter_cache: delete stale rows")?;
     for entry in &prepared {
         sqlx::query(
             "INSERT OR REPLACE INTO chapter_cache \
-             (work_id, chapter_idx, fs_mtime_ns, fs_size, title, word_count, etag, blocks_json, html_zstd, cached_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+             (work_id, chapter_idx, fs_mtime_ns, fs_size, title, word_count, etag, blocks_json, html_zstd, css_zstd, cached_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         )
         .bind(work_id)
         .bind(i64::from(entry.chapter_idx))
@@ -146,11 +167,23 @@ pub(crate) async fn put_chapters(
         .bind(&entry.etag)
         .bind(&entry.blocks_json)
         .bind(&entry.html_zstd)
+        .bind(&entry.css_zstd)
         .bind(cached_at)
         .execute(&mut *tx)
         .await
         .context("chapter_cache: insert chapter")?;
     }
+    sqlx::query(
+        "DELETE FROM chapter_cache \
+         WHERE work_id = ?1 AND (fs_mtime_ns != ?2 OR fs_size != ?3 OR chapter_idx > ?4)",
+    )
+    .bind(work_id)
+    .bind(fs_mtime_ns)
+    .bind(fs_size)
+    .bind(max_idx)
+    .execute(&mut *tx)
+    .await
+    .context("chapter_cache: prune stale rows")?;
     tx.commit().await.context("chapter_cache: commit tx")?;
     Ok(())
 }
@@ -167,8 +200,8 @@ pub(crate) async fn put_chapter(
     let cached_at = now_ms();
     sqlx::query(
         "INSERT OR REPLACE INTO chapter_cache \
-         (work_id, chapter_idx, fs_mtime_ns, fs_size, title, word_count, etag, blocks_json, html_zstd, cached_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+         (work_id, chapter_idx, fs_mtime_ns, fs_size, title, word_count, etag, blocks_json, html_zstd, css_zstd, cached_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
     )
     .bind(work_id)
     .bind(i64::from(encoded.chapter_idx))
@@ -179,6 +212,7 @@ pub(crate) async fn put_chapter(
     .bind(&encoded.etag)
     .bind(&encoded.blocks_json)
     .bind(&encoded.html_zstd)
+    .bind(&encoded.css_zstd)
     .bind(cached_at)
     .execute(pool)
     .await
@@ -196,7 +230,11 @@ pub(crate) fn spawn_backfill(
     fs_mtime_ns: i64,
     fs_size: i64,
 ) {
+    let Some(claim) = BACKFILL_FLIGHT.try_claim((work_id.clone(), fs_mtime_ns, fs_size)) else {
+        return;
+    };
     drop(tokio::spawn(async move {
+        let _claim = claim;
         let Ok(inspected) = adapter.inspect(&fs_path).await else {
             return;
         };
@@ -257,6 +295,8 @@ pub(crate) struct ChapterView {
     pub chapter_idx: u32,
     pub title: String,
     pub html: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub css: String,
     pub word_count: u32,
     pub blocks: Vec<BlockView>,
 }
@@ -270,12 +310,16 @@ pub(crate) struct BlockView {
 /// Builds the JSON wire payload from a [`SanitizedChapter`].
 #[must_use]
 pub(crate) fn chapter_response(work_id: String, chapter: SanitizedChapter) -> ChapterResponse {
+    let prefix = format!("/api/v1/works/{work_id}/resources/");
+    let html = chapter.html.replace("__LUTHESCA_RES__/", &prefix);
+    let css = chapter.css.replace("__LUTHESCA_RES__/", &prefix);
     ChapterResponse {
         chapter: ChapterView {
             work_id,
             chapter_idx: chapter.chapter_idx,
             title: chapter.title,
-            html: chapter.html,
+            html,
+            css,
             word_count: chapter.word_count,
             blocks: chapter
                 .blocks
@@ -296,6 +340,7 @@ struct EncodedChapter {
     etag: String,
     blocks_json: String,
     html_zstd: Vec<u8>,
+    css_zstd: Vec<u8>,
 }
 
 fn encode_chapters(chapters: &[SanitizedChapter]) -> Result<Vec<EncodedChapter>> {
@@ -320,6 +365,12 @@ fn encode_one(chapter: &SanitizedChapter) -> Result<EncodedChapter> {
         serde_json::to_string(&stored).context("chapter_cache: serialize blocks_json")?;
     let html_zstd = zstd::stream::encode_all(chapter.html.as_bytes(), ZSTD_LEVEL)
         .context("chapter_cache: zstd compress failed")?;
+    let css_zstd = if chapter.css.is_empty() {
+        Vec::new()
+    } else {
+        zstd::stream::encode_all(chapter.css.as_bytes(), ZSTD_LEVEL)
+            .context("chapter_cache: zstd css compress failed")?
+    };
     Ok(EncodedChapter {
         chapter_idx: chapter.chapter_idx,
         title: chapter.title.clone(),
@@ -327,6 +378,7 @@ fn encode_one(chapter: &SanitizedChapter) -> Result<EncodedChapter> {
         etag,
         blocks_json,
         html_zstd,
+        css_zstd,
     })
 }
 
@@ -381,5 +433,115 @@ mod tests {
                 .expect("stale size")
                 .is_none()
         );
+    }
+
+    #[tokio::test]
+    async fn concurrent_load_or_read_deduplicates_backfill_inspect() {
+        use std::path::Path;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use async_trait::async_trait;
+
+        use crate::formats::{
+            AcceptCaps, FormatAdapter, FormatResult, InspectedWork, PagePayload, RenderPipeline,
+            WorkRecord,
+        };
+
+        struct SpyAdapter {
+            inspects: AtomicUsize,
+            reads: AtomicUsize,
+        }
+
+        #[async_trait]
+        impl FormatAdapter for SpyAdapter {
+            fn format_id(&self) -> &'static str {
+                "epub"
+            }
+
+            fn pipeline(&self) -> RenderPipeline {
+                RenderPipeline::Text
+            }
+
+            async fn inspect(&self, _path: &Path) -> FormatResult<InspectedWork> {
+                self.inspects.fetch_add(1, Ordering::SeqCst);
+                tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+                let chapters = (1..=5)
+                    .map(|idx| SanitizedChapter::new(idx, format!("Ch {idx}"), "<p>Hello</p>"))
+                    .collect();
+                let mut work = InspectedWork::new("epub", RenderPipeline::Text, "Book");
+                work.chapter_count = 5;
+                work.chapter_payloads = chapters;
+                Ok(work)
+            }
+
+            async fn read_page(
+                &self,
+                _work: &WorkRecord,
+                _page: u32,
+                _accept: &AcceptCaps,
+            ) -> FormatResult<PagePayload> {
+                unreachable!("text work")
+            }
+
+            async fn read_chapter(
+                &self,
+                _work: &WorkRecord,
+                chapter: u32,
+            ) -> FormatResult<SanitizedChapter> {
+                self.reads.fetch_add(1, Ordering::SeqCst);
+                Ok(SanitizedChapter::new(
+                    chapter,
+                    format!("Ch {chapter}"),
+                    "<p>Hello</p>",
+                ))
+            }
+        }
+
+        let dir = TempDir::new().expect("tempdir");
+        let dbs = Databases::open(DbPaths {
+            library: dir.path().join("library.db"),
+            media: dir.path().join("media.db"),
+        })
+        .await
+        .expect("open dbs");
+
+        let spy = Arc::new(SpyAdapter {
+            inspects: AtomicUsize::new(0),
+            reads: AtomicUsize::new(0),
+        });
+        let adapter: Arc<dyn FormatAdapter> = spy.clone();
+        let record = WorkRecord::new(
+            "work-backfill",
+            "epub",
+            RenderPipeline::Text,
+            dir.path().join("book.epub"),
+        );
+
+        let mut joins = Vec::new();
+        for ch in 1..=5 {
+            let pool = dbs.media.clone();
+            let adapter = Arc::clone(&adapter);
+            let record = record.clone();
+            joins.push(tokio::spawn(async move {
+                load_or_read(&pool, &adapter, &record, ch, 12345, 67890).await
+            }));
+        }
+        for join in joins {
+            assert!(join.await.expect("join").is_ok());
+        }
+        // Wait for the single background backfill task to finish.
+        for _ in 0..40 {
+            if spy.inspects.load(Ordering::SeqCst) == 1
+                && get_chapter(&dbs.media, "work-backfill", 5, 12345, 67890)
+                    .await
+                    .expect("check cached")
+                    .is_some()
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+        }
+        assert_eq!(spy.inspects.load(Ordering::SeqCst), 1);
     }
 }

@@ -103,15 +103,15 @@ impl MangaRing {
         self.current
     }
 
-    /// Moves the prefetch ring to `page` and returns the pages whose
-    /// `bitmap.close()` should run because they left the ring window.
+    /// Moves the prefetch ring to `page` and evicts only if the decoded-bitmap
+    /// budget exceeds its ceiling.
     pub fn set_page(&mut self, page: u32) -> Vec<u32> {
         self.current = if self.page_count == 0 {
             0
         } else {
             page.min(self.page_count - 1)
         };
-        self.evict_outside()
+        self.evict()
     }
 
     /// Closes bitmaps outside the active ring window.

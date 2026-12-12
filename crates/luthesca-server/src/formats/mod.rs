@@ -58,7 +58,7 @@ pub mod office;
 pub mod plain;
 pub mod rtf;
 
-mod parse_cache;
+pub(crate) mod parse_cache;
 mod payload;
 mod registry;
 mod traits;
@@ -67,7 +67,7 @@ mod types;
 #[cfg(test)]
 mod tests;
 
-pub use payload::{AcceptCaps, BlockRef, PagePayload, SanitizedChapter};
+pub use payload::{AcceptCaps, BlockRef, EDGE_BUCKETS, PagePayload, SanitizedChapter, snap_edge};
 pub use registry::Registry;
 pub use traits::{FormatAdapter, FormatError, FormatResult};
 pub use types::{

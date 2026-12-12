@@ -72,6 +72,7 @@ pub(super) struct Package {
     pub(super) manifest: Vec<ManifestItem>,
     pub(super) spine: Vec<SpineEntry>,
     pub(super) spine_toc: Option<String>,
+    pub(super) page_progression_direction: Option<String>,
     pub(super) cover_meta_id: Option<String>,
     pub(super) guide_cover_href: Option<String>,
     pub(super) nav_href: Option<String>,
@@ -248,6 +249,10 @@ fn handle_package_start(package: &mut Package, element: &BytesStart<'_>, local: 
         }
         "spine" => {
             package.spine_toc = xml_attribute(element, "toc");
+            package.page_progression_direction =
+                xml_attribute(element, "page-progression-direction")
+                    .map(|v| v.trim().to_ascii_lowercase())
+                    .filter(|v| v == "rtl" || v == "ltr" || v == "default");
         }
         "item" => {
             package.manifest.push(ManifestItem {
@@ -460,6 +465,21 @@ pub(super) fn open_package(zip: &mut Archive, budget: &mut ReadBudget) -> Format
     };
     let opf = budget.read_entry(zip, &opf_path, MAX_XML_BYTES)?;
     parse_package(&decode_text(&opf), &opf_path)
+}
+
+/// Returns a map of resolved manifest `href -> media_type` for resource serving.
+pub(crate) fn opf_manifest_map(
+    zip: &mut Archive,
+    budget: &mut ReadBudget,
+) -> FormatResult<HashMap<String, String>> {
+    let package = open_package(zip, budget)?;
+    let mut map = HashMap::with_capacity(package.manifest.len());
+    for item in &package.manifest {
+        if let Ok(resolved) = package.resolved(&item.href) {
+            map.insert(resolved, item.media_type.clone());
+        }
+    }
+    Ok(map)
 }
 
 fn find_opf_path(container_xml: &str) -> Option<String> {

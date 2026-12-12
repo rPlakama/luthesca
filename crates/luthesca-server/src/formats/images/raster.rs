@@ -3,6 +3,9 @@
 use std::fs;
 use std::io::{Cursor, Read};
 use std::path::Path;
+use std::sync::{Arc, LazyLock};
+
+use super::cache::Tile;
 
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::PngEncoder;
@@ -144,6 +147,83 @@ pub(crate) fn read_stream_capped(
     Ok(bytes)
 }
 
+/// Shared 256 MiB LRU for downscaled/transcoded raster pages.
+static RENDERED_PAGE_CACHE: LazyLock<super::cache::TileCache> =
+    LazyLock::new(super::cache::TileCache::with_default_budget);
+
+/// Builds a versioned cache key for [`render_page_bytes_cached`].
+#[must_use]
+pub(crate) fn rendered_page_key(path: &Path, page_idx: u32, accept: &AcceptCaps) -> Option<String> {
+    let meta = fs::metadata(path).ok()?;
+    let modified_ns = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0u128, |d| d.as_nanos());
+    let edge = if accept.raw {
+        "raw".to_owned()
+    } else {
+        accept.max_edge.to_string()
+    };
+    Some(format!(
+        "{}#{}#{}#{page_idx}#{edge}#{}",
+        path.display(),
+        modified_ns,
+        meta.len(),
+        accept.preferred_image_mime()
+    ))
+}
+
+/// Like [`render_page_bytes`], but caches transcoded/downscaled variants in
+/// [`RENDERED_PAGE_CACHE`] keyed by `(path, mtime, size, page_idx, edge, mime)`.
+pub(crate) fn render_page_bytes_cached(
+    cache_key: Option<&str>,
+    bytes: &[u8],
+    name_hint: &str,
+    accept: &AcceptCaps,
+) -> FormatResult<RenderedPage> {
+    let mime = sniff_image_mime(bytes, name_hint);
+    let max_edge = if accept.raw {
+        u32::MAX
+    } else {
+        accept.max_edge.max(1)
+    };
+    if accept.supports(mime)
+        && let Some((width, height)) = probe_dimensions(bytes, mime)
+        && (accept.raw || (width <= max_edge && height <= max_edge))
+    {
+        return Ok(RenderedPage {
+            bytes: bytes.to_vec(),
+            mime,
+            width,
+            height,
+        });
+    }
+    if let Some(key) = cache_key
+        && let Some(tile) = RENDERED_PAGE_CACHE.get(key)
+    {
+        return Ok(RenderedPage {
+            bytes: tile.bytes.as_ref().clone(),
+            mime: tile.mime,
+            width: tile.width,
+            height: tile.height,
+        });
+    }
+    let rendered = render_page_bytes(bytes, name_hint, accept)?;
+    if let Some(key) = cache_key {
+        RENDERED_PAGE_CACHE.insert(
+            key.to_owned(),
+            Tile {
+                bytes: Arc::new(rendered.bytes.clone()),
+                mime: rendered.mime,
+                width: rendered.width,
+                height: rendered.height,
+            },
+        );
+    }
+    Ok(rendered)
+}
+
 /// Render one encoded raster page into a MIME the client accepts.
 ///
 /// Native pass-through is used when `accept` supports the detected MIME, the
@@ -157,11 +237,14 @@ pub(crate) fn render_page_bytes(
     accept: &AcceptCaps,
 ) -> FormatResult<RenderedPage> {
     let mime = sniff_image_mime(bytes, name_hint);
-    let max_edge = accept.max_edge.max(1);
+    let max_edge = if accept.raw {
+        u32::MAX
+    } else {
+        accept.max_edge.max(1)
+    };
     if accept.supports(mime)
         && let Some((width, height)) = probe_dimensions(bytes, mime)
-        && width <= max_edge
-        && height <= max_edge
+        && (accept.raw || (width <= max_edge && height <= max_edge))
     {
         return Ok(RenderedPage {
             bytes: bytes.to_vec(),
@@ -172,7 +255,11 @@ pub(crate) fn render_page_bytes(
     }
 
     let decoded = decode_raster(bytes, mime)?;
-    let decoded = downscale_to_edge(decoded, max_edge);
+    let decoded = if accept.raw {
+        decoded
+    } else {
+        downscale_to_edge(decoded, max_edge)
+    };
     let (width, height) = (decoded.width(), decoded.height());
     check_decode_limits(width, height)?;
     let target = accept.preferred_image_mime();

@@ -6,9 +6,9 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use super::{
-    ArchiveKind, ArchiveProbe, ComicInfo, MAX_MAGIC_PROBE_BYTES, MAX_META_ENTRY_BYTES,
-    MAX_PAGE_ENTRY_BYTES, check_entry_limits, is_comic_info_name, map_unrar_error,
-    parse_comic_info, validate_entry_name,
+    ArchiveKind, ArchiveProbe, ComicInfo, EntryCompression, MAX_MAGIC_PROBE_BYTES,
+    MAX_META_ENTRY_BYTES, MAX_PAGE_ENTRY_BYTES, check_entry_limits, is_comic_info_name,
+    map_unrar_error, parse_comic_info, validate_entry_name,
 };
 use crate::formats::images::read_stream_capped;
 use crate::formats::{FormatError, FormatResult};
@@ -228,11 +228,24 @@ fn probe_zip(path: &Path) -> FormatResult<ArchiveProbe> {
         }
         let (uncompressed, compressed) = (entry.size(), entry.compressed_size());
         check_entry_limits(&name, uncompressed, compressed)?;
+        let data_start = entry.data_start().unwrap_or(0);
+        let compression = match entry.compression() {
+            zip::CompressionMethod::Stored => EntryCompression::Stored,
+            zip::CompressionMethod::Deflated => EntryCompression::Deflated,
+            _ => EntryCompression::Other,
+        };
         if is_comic_info_name(&name) {
             let bytes = read_stream_capped(&mut entry, MAX_META_ENTRY_BYTES, path)?;
             probe.comic_info = Some(parse_comic_info(&bytes));
         }
-        probe.note(name, index, uncompressed, compressed);
+        probe.note_at(
+            name,
+            index,
+            uncompressed,
+            compressed,
+            data_start,
+            compression,
+        );
     }
     probe.finish()?;
     Ok(probe)
@@ -295,11 +308,19 @@ fn probe_tar(path: &Path) -> FormatResult<ArchiveProbe> {
         }
         let size = entry.header().size().map_err(FormatError::Io)?;
         check_entry_limits(&name, size, size)?;
+        let data_start = entry.raw_file_position();
         if is_comic_info_name(&name) {
             let bytes = read_stream_capped(&mut entry, MAX_META_ENTRY_BYTES, path)?;
             probe.comic_info = Some(parse_comic_info(&bytes));
         }
-        probe.note(name, index, size, size);
+        probe.note_at(
+            name,
+            index,
+            size,
+            size,
+            data_start,
+            EntryCompression::Stored,
+        );
     }
     probe.finish()?;
     Ok(probe)

@@ -18,7 +18,9 @@
  * single-page fit as Single mode with vertical-scroll key steps; the
  * continuous long-strip compositor is deferred to a later task.
  */
-import { api } from "./api.js"; const DEFAULT_CEILING_BYTES = 150 * 1024 * 1024; // §A.1.7 strict ceiling
+import { api } from "./api.js";
+import { WebtoonScroller } from "./reader_manga_webtoon.js";
+const DEFAULT_CEILING_BYTES = 150 * 1024 * 1024; // §A.1.7 strict ceiling
 const HUD_IDLE_MS = 2800; const PROGRESS_DEBOUNCE_MS = 700;
 /** U6-09: honour the OS reduced-motion preference in the JS camera physics. */
 const prefersReducedMotion = () => typeof matchMedia === "function"
@@ -117,6 +119,10 @@ const TEMPLATE = `
           <button role="menuitem" type="button" data-menu-action="direction-ltr">Direction: Left to Right</button>
           <button role="menuitem" type="button" data-menu-action="direction-rtl">Direction: Right to Left</button>
           <button role="menuitem" type="button" data-menu-action="toggle-cover">Cover page alone</button>
+          <button role="menuitem" type="button" data-menu-action="fit-0">Fit: Screen</button>
+          <button role="menuitem" type="button" data-menu-action="fit-1">Fit: Width</button>
+          <button role="menuitem" type="button" data-menu-action="fit-2">Fit: Height</button>
+          <button role="menuitem" type="button" data-menu-action="fit-3">Fit: Original (1:1)</button>
           <button role="menuitem" type="button" data-menu-action="zoom-in">Zoom in</button>
           <button role="menuitem" type="button" data-menu-action="zoom-out">Zoom out</button>
           <button role="menuitem" type="button" data-menu-action="reset-view">Reset zoom</button>
@@ -254,12 +260,12 @@ export async function mountMangaReader(options = {}) {
         offscreen = null; }
     } view.worker.offscreen = Boolean(offscreen);
     send("init", {
-      workId, apiBase,
+      workId, workVersion: work.fsMtimeNs ?? work.fs_mtime_ns ?? null, apiBase,
       pageCount, page: view.page, mode: view.mode, direction: view.direction,
       coverAlone: view.coverAlone, dpr: devicePixelRatio || 1,
       width: stage.clientWidth || window.innerWidth, height: stage.clientHeight || window.innerHeight,
       canvas: offscreen, ceilingBytes: Number(options.memoryCeilingBytes) > 0 ? Number(options.memoryCeilingBytes) : DEFAULT_CEILING_BYTES,
-      night: { enabled: view.night, strength: 0.55, warmth: 0.6 }, crop: options.crop !== false,
+      night: { enabled: view.night, strength: 0.55, warmth: 0.6 }, crop: Boolean(options.crop),
       forceFallback: Boolean(options.forceFallback), stageColor: getComputedStyle(stage).getPropertyValue("--manga-stage-bg").trim() || "#101014",
       wasmUrl: options.wasmUrl ?? "/wasm/luthesca_wasm.js", }, offscreen ? [offscreen] : []);
   }; const progressPayload = () => ({
@@ -327,13 +333,35 @@ export async function mountMangaReader(options = {}) {
     clearTimeout(view.hudTimer); view.hudTimer = setTimeout(() => {
       if (view.hudVisible) showHud(false); }, HUD_IDLE_MS);
   }; const stageRect = () => stage.getBoundingClientRect();
+  let zoomHdTimer = 0;
+  let zoomHdActive = false;
+  const scheduleZoomHd = (scale) => {
+    clearTimeout(zoomHdTimer);
+    if (scale <= 1.05) {
+      if (zoomHdActive) {
+        zoomHdActive = false;
+        send("set_zoom_hd", { active: false });
+      }
+      return;
+    }
+    if (scale > 1.35) {
+      zoomHdTimer = setTimeout(() => {
+        if (!view.destroyed && view.zoom > 1.35) {
+          zoomHdActive = true;
+          send("set_zoom_hd", { active: true, zoom: view.zoom });
+        }
+      }, 150);
+    }
+  };
   const applyCameraTransform = () => {
     const currentCamera = ensureCamera(); const rect = stageRect();
     currentCamera.clamp(rect.width || 1, rect.height || 1, rect.width || 1, rect.height || 1); const matrix = currentCamera.matrix();
     const scale = matrix[0]; layer.style.transform = `matrix(${matrix[0]}, ${matrix[1]}, ${matrix[2]}, ${matrix[3]}, ${matrix[4]}, ${matrix[5]})`;
     layer.classList.toggle("manga-reader__layer--zoomed", scale > 1.001); element.dataset.zoom = scale.toFixed(2);
     view.zoom = scale; view.panX = matrix[4];
-    view.panY = matrix[5]; };
+    view.panY = matrix[5];
+    scheduleZoomHd(scale);
+  };
   let animationFrame = 0; const animateCamera = () => {
     if (view.destroyed) return; const currentCamera = ensureCamera();
     const animating = currentCamera.step(1000 / 60); applyCameraTransform();
@@ -432,8 +460,48 @@ export async function mountMangaReader(options = {}) {
   const setTextOverlay = (visible) => {
     view.textOverlay = Boolean(visible); if (!view.textOverlay) clearTextOverlay();
     updateHud(); if (view.textOverlay) void maybeLoadTextOverlay();
-  }; const setMode = (mode) => {
+  };
+  let webtoon = null;
+  let manifestPages = [];
+  let neighbors = null;
+  let nextPrefetched = false;
+  const syncWebtoonMode = () => {
+    const isWebtoon = view.mode === 2;
+    element.classList.toggle("manga-reader--webtoon", isWebtoon);
+    if (isWebtoon && !webtoon) {
+      webtoon = new WebtoonScroller({
+        stage,
+        apiBase,
+        workId,
+        workVersion: work.fsMtimeNs ?? work.fs_mtime_ns ?? null,
+        pageCount: view.pageCount,
+        pages: manifestPages,
+        initialPage: view.page,
+        onPageChange: (idx) => {
+          view.page = idx;
+          updateHud();
+          queueProgress();
+          maybePrefetchNextWork();
+        },
+      });
+    } else if (!isWebtoon && webtoon) {
+      webtoon.destroy();
+      webtoon = null;
+    }
+  };
+  const maybePrefetchNextWork = () => {
+    if (nextPrefetched || !neighbors?.next_work_id || view.page < Math.max(0, view.pageCount - 6)) return;
+    nextPrefetched = true;
+    const nextId = encodeURIComponent(String(neighbors.next_work_id));
+    const base = apiBase.replace(/\/$/, "");
+    void fetch(`${base}/works/${nextId}/page-manifest`, { credentials: "same-origin" }).catch(() => {});
+    for (let p = 0; p < 3; p += 1) {
+      void fetch(`${base}/works/${nextId}/pages/${p}?max_edge=1440`, { credentials: "same-origin" }).catch(() => {});
+    }
+  };
+  const setMode = (mode) => {
     view.mode = modeValue(mode); send("set_mode", { mode: view.mode });
+    syncWebtoonMode();
     view.spread = normalizeSpread(spreadPair(view.page)); updateHud();
     send("render", { page: view.page }); return view.mode;
   }; const setDirection = (direction) => {
@@ -445,10 +513,8 @@ export async function mountMangaReader(options = {}) {
     view.spread = normalizeSpread(spreadPair(view.page)); updateHud();
     send("render", { page: view.page }); };
   const updateNightEffect = () => {
-    // The WASM LUT grades pixels in the Worker on the OffscreenCanvas path; the
-    // CSS filter is only a fallback for main-thread/JS-engine rendering (R8).
-    const gradedInWorker = view.worker.offscreen && view.worker.wasm;
-    canvas.classList.toggle("manga-reader__canvas--night", view.night && !gradedInWorker);
+    layer.classList.toggle("manga-reader__layer--night", view.night);
+    canvas.classList.toggle("manga-reader__canvas--night", view.night);
   };
   const setNightMode = (enabled) => {
     view.night = Boolean(enabled); send("set_night", { enabled: view.night, strength: 0.55, warmth: 0.6 });
@@ -514,6 +580,10 @@ export async function mountMangaReader(options = {}) {
     if (action === "direction-ltr") setDirection(0);
     if (action === "direction-rtl") setDirection(1);
     if (action === "toggle-cover") setCoverAlone(!view.coverAlone);
+    if (action === "fit-0") send("set_fit_mode", { fitMode: 0 });
+    if (action === "fit-1") send("set_fit_mode", { fitMode: 1 });
+    if (action === "fit-2") send("set_fit_mode", { fitMode: 2 });
+    if (action === "fit-3") send("set_fit_mode", { fitMode: 3 });
     if (action === "zoom-in") zoomBy(1.35);
     if (action === "zoom-out") zoomBy(1 / 1.35);
     if (action === "reset-view") resetView();
@@ -660,6 +730,26 @@ export async function mountMangaReader(options = {}) {
   if (options.keyboard !== false) document.addEventListener("keydown", onKeyDown); updateHud();
   updatePrefetchBadge(); ensureCamera();
   applyCameraTransform(); startWorker();
+  const manifestUrl = `${apiBase.replace(/\/$/, "")}/works/${encodeURIComponent(String(workId))}/page-manifest`;
+  void fetch(manifestUrl, { credentials: "same-origin", signal: options.signal })
+    .then((resp) => (resp.ok ? resp.json() : null))
+    .then((manifest) => {
+      if (!manifest || view.destroyed) return;
+      if (Array.isArray(manifest.pages)) {
+        manifestPages = manifest.pages;
+        send("set_manifest", { pages: manifest.pages });
+      }
+      if (!options.direction && manifest.reading_direction === "rtl" && view.direction !== 1) {
+        setDirection(1);
+      }
+    })
+    .catch(() => { /* manifest optional */ });
+  const neighborsUrl = `${apiBase.replace(/\/$/, "")}/works/${encodeURIComponent(String(workId))}/neighbors`;
+  void fetch(neighborsUrl, { credentials: "same-origin", signal: options.signal })
+    .then((resp) => (resp.ok ? resp.json() : null))
+    .then((data) => { if (data && !view.destroyed) neighbors = data; })
+    .catch(() => {});
+  syncWebtoonMode();
   queueProgress(); const controller = {
     element, root,
     work, workId,
@@ -688,6 +778,7 @@ export async function mountMangaReader(options = {}) {
     if (view.destroyed) return; view.destroyed = true;
     clearTimeout(view.progressTimer); clearTimeout(view.hudTimer); clearTimeout(view.progressRetryTimer);
     if (view.progressDirty) { view.progressTimer = 0; void flushProgress(true); }
+    webtoon?.destroy(); webtoon = null;
     cancelAnimationFrame(animationFrame); window.removeEventListener("resize", onResize);
     window.removeEventListener("online", onOnline); window.removeEventListener("pagehide", onPageHide); document.removeEventListener("visibilitychange", onVisibility);
     document.removeEventListener("keydown", onKeyDown); for (const pointerId of [...pointers.keys()]) {

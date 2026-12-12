@@ -25,34 +25,6 @@ import { clear, errorState, h } from "./ui.js";
 
 const API_BASE = "/api/v1";
 
-/**
- * `mountNovelReader` fetches chapters itself for the network fallback path and
- * expects a top-level `html`/`body` field, while the Axum handler returns
- * `{"chapter":{"html":…}}`. Rewrite the envelope (preserving ETag/status) so
- * the T5.3 reader works against the real server as well as the fixture.
- */
-async function chapterFetch(url, init) {
-  const response = await fetch(url, init);
-  if (!response || !response.ok || response.status === 304) return response;
-  const contentType = response.headers?.get?.("content-type") ?? "";
-  if (!/json/i.test(contentType) || !/\/chapters\//.test(String(url))) return response;
-  try {
-    const payload = await response.clone().json();
-    const chapter = payload?.chapter;
-    const html = chapter?.html ?? payload?.html ?? payload?.body;
-    if (typeof html !== "string") return response;
-    const headers = new Headers(response.headers);
-    headers.set("content-type", "application/json; charset=utf-8");
-    return new Response(JSON.stringify({ html, title: chapter?.title ?? null }), {
-      status: response.status,
-      statusText: response.statusText,
-      headers,
-    });
-  } catch {
-    return response;
-  }
-}
-
 function idempotentDispose(handle) {
   let disposed = false;
   return () => {
@@ -116,7 +88,10 @@ async function mountPagesReader(ctx, view, work) {
   const requestedPage = ctx.query.page !== undefined && ctx.query.page !== ""
     ? Math.max(0, Number(ctx.query.page) || 0)
     : (work.progress?.pageIdx ?? 0);
-  const handle = await mountMangaReader({
+  const mountFn = work.format === "pdf"
+    ? (await import("../reader_pdf.js")).mountPdfReader
+    : mountMangaReader;
+  const handle = await mountFn({
     root,
     apiBase: API_BASE,
     workId: work.id,
@@ -155,7 +130,7 @@ async function mountTextReader(ctx, view, work) {
     progress: work.progress,
     initialAnchor,
     signal: ctx.signal,
-    fetch: chapterFetch,
+    fetch: (...args) => fetch(...args),
     onPrefs: (patch) => {
       if (ctx.account && patch && typeof patch === "object") {
         ctx.account.prefs = {

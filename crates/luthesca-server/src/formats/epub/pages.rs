@@ -11,8 +11,8 @@
 //! belongs to T3.3/T3.5.
 
 use std::collections::HashMap;
-use std::io::Cursor;
 use std::path::Path;
+use std::sync::{Arc, LazyLock};
 
 use scraper::Selector;
 
@@ -20,14 +20,17 @@ use super::FORMAT_EPUB_FXL;
 use super::book::{extract_cover, spine_entries, titles_by_path};
 use super::nav::toc_entries;
 use super::opf::{Package, open_package};
-use super::zip::{Archive, ReadBudget, open_pages_archive, parent_dir, resolve_path};
-use crate::formats::markup::{
-    MAX_IMAGE_BYTES, MAX_TEXT_BYTES, clean_meta, decode_text, sniff_image_media_type,
-};
+use super::zip::{open_pages_archive, parent_dir, resolve_path};
+use crate::formats::images::{render_page_bytes_cached, rendered_page_key};
+use crate::formats::markup::{MAX_IMAGE_BYTES, MAX_TEXT_BYTES, clean_meta, decode_text};
+use crate::formats::parse_cache::{FileCache, FileVersion};
 use crate::formats::{
     AcceptCaps, ChapterInfo, FormatError, FormatResult, InspectedWork, PagePayload, RenderPipeline,
     TocEntry,
 };
+
+static FXL_SPINE_CACHE: LazyLock<FileCache<Arc<Vec<Option<String>>>>> =
+    LazyLock::new(|| FileCache::new("epub_fxl_spine", 64, 8 * 1024 * 1024));
 
 /// Fixed-layout EPUB → Pages-pipeline [`InspectedWork`].
 pub(super) fn inspect_fixed_layout(
@@ -84,68 +87,64 @@ pub(super) fn read_fixed_layout_page(
     page_idx: u32,
     accept: &AcceptCaps,
 ) -> FormatResult<PagePayload> {
+    let version = FileVersion::capture(path)?;
     let (mut zip, mut budget) = open_pages_archive(path)?;
-    let package = open_package(&mut zip, &mut budget)?;
-    let spine = spine_entries(&package);
-    let page_count = u32::try_from(spine.len()).unwrap_or(u32::MAX);
-    let Some(entry) = spine.get(page_idx as usize) else {
+    let image_hrefs = if let Some(cached) = FXL_SPINE_CACHE.get(&version) {
+        cached
+    } else {
+        let package = open_package(&mut zip, &mut budget)?;
+        let spine = spine_entries(&package);
+        let mut hrefs = Vec::with_capacity(spine.len());
+        for entry in &spine {
+            let direct = package
+                .manifest
+                .iter()
+                .find(|item| {
+                    package.resolved(&item.href).ok().as_deref() == Some(entry.href.as_str())
+                })
+                .filter(|item| item.is_image())
+                .map(|_| entry.href.clone());
+            if direct.is_some() {
+                hrefs.push(direct);
+            } else if let Ok(html_bytes) = budget.read_entry(&mut zip, &entry.href, MAX_TEXT_BYTES)
+            {
+                let page_html = decode_text(&html_bytes);
+                hrefs.push(
+                    fixed_layout_image_href(&page_html, &entry.href, &package).map(|(h, _)| h),
+                );
+            } else {
+                hrefs.push(None);
+            }
+        }
+        let approx = u64::try_from(hrefs.len()).unwrap_or(0).saturating_mul(96);
+        let arc = Arc::new(hrefs);
+        FXL_SPINE_CACHE.insert(version, Arc::clone(&arc), approx);
+        arc
+    };
+    let page_count = u32::try_from(image_hrefs.len()).unwrap_or(u32::MAX);
+    let Some(slot) = image_hrefs.get(page_idx as usize) else {
         return Err(FormatError::PageOutOfRange {
             page_idx,
             page_count,
         });
     };
-    let direct = fixed_layout_image_from_entry(&mut zip, &package, &entry.href, &mut budget)?;
-    let (bytes, declared_mime) = if let Some(direct) = direct {
-        direct
-    } else {
-        // Full-page XHTML wrapper: pull the first referenced raster image out.
-        let html_bytes = budget.read_entry(&mut zip, &entry.href, MAX_TEXT_BYTES)?;
-        let page_html = decode_text(&html_bytes);
-        let (image_href, declared) = fixed_layout_image_href(&page_html, &entry.href, &package)
-            .ok_or_else(|| {
-                FormatError::Unsupported(format!(
-                    "fixed-layout EPUB page {} has no raster image (SVG needs a rasterizer)",
-                    page_idx + 1
-                ))
-            })?;
-        let image_bytes = budget.read_entry(&mut zip, &image_href, MAX_IMAGE_BYTES)?;
-        (image_bytes, declared)
-    };
-    let mime = sniff_image_media_type(&bytes)
-        .map(str::to_string)
-        .or(declared_mime)
-        .ok_or_else(|| FormatError::Unsupported("unsupported fixed-layout page image".into()))?;
-    if !accept.supports(&mime) {
+    let Some(image_href) = slot.as_deref() else {
         return Err(FormatError::Unsupported(format!(
-            "client does not accept {mime} for fixed-layout EPUB pages"
+            "fixed-layout EPUB page {} has no raster image (SVG needs a rasterizer)",
+            page_idx + 1
         )));
-    }
-    let (width, height) = image_dimensions(&bytes);
+    };
+    let bytes = budget.read_entry(&mut zip, image_href, MAX_IMAGE_BYTES)?;
+    let key = rendered_page_key(path, page_idx, accept);
+    let rendered = render_page_bytes_cached(key.as_deref(), &bytes, image_href, accept)?;
     Ok(PagePayload::new(
-        page_idx, bytes, mime, width, height, page_count,
+        page_idx,
+        rendered.bytes,
+        rendered.mime,
+        rendered.width,
+        rendered.height,
+        page_count,
     ))
-}
-
-/// Reads a spine entry when it is itself a raster image.
-fn fixed_layout_image_from_entry(
-    zip: &mut Archive,
-    package: &Package,
-    href: &str,
-    budget: &mut ReadBudget,
-) -> FormatResult<Option<(Vec<u8>, Option<String>)>> {
-    let declared = package
-        .manifest
-        .iter()
-        .find(|item| package.resolved(&item.href).ok().as_deref() == Some(href))
-        .filter(|item| item.is_image())
-        .map(|item| item.media_type.clone());
-    let Some(declared) = declared else {
-        return Ok(None);
-    };
-    let Some(bytes) = budget.try_read_entry(zip, href, MAX_IMAGE_BYTES)? else {
-        return Ok(None);
-    };
-    Ok(Some((bytes, Some(declared))))
 }
 
 /// Finds the first raster image referenced by a fixed-layout XHTML wrapper page.
@@ -179,12 +178,4 @@ fn fixed_layout_image_href(
         return Some((resolved, declared));
     }
     None
-}
-
-fn image_dimensions(bytes: &[u8]) -> (u32, u32) {
-    image::ImageReader::new(Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()
-        .and_then(|reader| reader.into_dimensions().ok())
-        .unwrap_or((0, 0))
 }

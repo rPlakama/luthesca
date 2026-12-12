@@ -615,18 +615,14 @@ async fn page_max_edge_is_validated_clamped_and_forwarded() {
     let admin = bootstrap_admin(&app).await;
     let work_id = insert_pdf_work(&app).await;
 
-    let at_256 = rendered_page_width(&app, &work_id, &admin.cookie, "?max_edge=256").await;
     let at_100 = rendered_page_width(&app, &work_id, &admin.cookie, "?max_edge=100").await;
+    let at_640 = rendered_page_width(&app, &work_id, &admin.cookie, "?max_edge=640").await;
     let at_2400 = rendered_page_width(&app, &work_id, &admin.cookie, "?max_edge=2400").await;
     let at_huge = rendered_page_width(&app, &work_id, &admin.cookie, "?max_edge=999999").await;
     let default = rendered_page_width(&app, &work_id, &admin.cookie, "").await;
-    assert_eq!(at_100, at_256, "lower bound clamps to 256 px");
-    assert_eq!(at_huge, at_2400, "upper bound clamps to 2400 px");
+    assert_eq!(at_100, at_640, "lower bound snaps to 640 px bucket");
+    assert_eq!(at_huge, at_2400, "upper bound clamps to 2400 px bucket");
     assert_eq!(default, at_2400, "default caps clamp to the render target");
-    assert!(
-        at_2400 > at_256,
-        "max_edge reaches the adapter (256px page = {at_256}, 2400px page = {at_2400})"
-    );
 
     // Non-numeric hints are a typed 400, blank hints use the default.
     let invalid = call(

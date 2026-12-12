@@ -139,51 +139,71 @@ pub(crate) fn parse_epub_book_with_skeleton(path: &Path) -> FormatResult<(TextBo
 
     let toc = toc_entries(&mut zip, &package, &mut budget);
     let titles = titles_by_path(&toc);
+    let allowed_css: std::collections::HashSet<String> = package
+        .manifest
+        .iter()
+        .filter(|item| item.media_type.eq_ignore_ascii_case("text/css"))
+        .filter_map(|item| package.resolved(&item.href).ok())
+        .collect();
+    let spine_list = spine_entries(&package);
+    let mut spine_map: HashMap<String, u32> = HashMap::new();
     let mut chapters: Vec<TextChapter> = Vec::new();
     let mut chapter_sources: Vec<ChapterSource> = Vec::new();
     let mut path_to_chapter: HashMap<String, u32> = HashMap::new();
-    let mut spine_html_items: u32 = 0;
-    for entry in spine_entries(&package) {
+    let mut raw_chapters: Vec<(String, Option<String>, String, String)> = Vec::new();
+
+    for entry in spine_list {
         if !media_type_is_html(&entry.media_type, &entry.href) {
             continue;
         }
-        spine_html_items = spine_html_items.saturating_add(1);
-        // A missing/renamed spine entry is skipped, not fatal: real books carry
-        // dangling manifest/spine references. Real read-limit errors (T2 caps)
-        // still propagate through `?`.
         let Some(bytes) = budget.try_read_entry(&mut zip, &entry.href, MAX_TEXT_BYTES)? else {
             continue;
         };
         let source = decode_text(&bytes);
         let title = titles.get(&entry.href).cloned();
-        let Ok(chapter) =
-            markup::chapter_from_html_source(&source, title.clone(), Some(entry.href.clone()))
+        let css = super::css::collect_chapter_css(
+            &mut zip,
+            &mut budget,
+            &entry.href,
+            &source,
+            &allowed_css,
+        );
+        raw_chapters.push((entry.href.clone(), title, source, css));
+    }
+
+    // Pre-assign provisional spine indices for cross-chapter link rewriting.
+    let mut next_idx = 1u32;
+    for (href, _, _, _) in &raw_chapters {
+        spine_map.insert(href.clone(), next_idx);
+        next_idx = next_idx.saturating_add(1);
+    }
+
+    for (href, title, source, css) in raw_chapters {
+        let rewritten = super::rewrite::rewrite_epub_html(&source, &href, &spine_map);
+        let Ok(mut chapter) =
+            markup::chapter_from_html_source(&rewritten, title.clone(), Some(href.clone()))
         else {
-            // Unsupported/unparsable item: keep the readable chapters.
-            tracing::debug!(href = %entry.href, "epub: skipping unparsable spine item");
+            tracing::debug!(href = %href, "epub: skipping unparsable spine item");
             continue;
         };
-        if chapter.word_count == 0 {
-            // Image-only/blank spine page: counted in `chapter_count`, never
-            // persisted as a reader row (§A17 + empty-chapter fix).
+        if chapter.word_count == 0 && !chapter.has_media {
             continue;
         }
+        chapter.css = css;
         let Ok(chapter_idx) = u32::try_from(chapters.len() + 1) else {
             break;
         };
-        path_to_chapter.insert(entry.href.clone(), chapter_idx);
+        path_to_chapter.insert(href.clone(), chapter_idx);
         chapter_sources.push(ChapterSource {
             chapter_idx,
-            href: entry.href.clone(),
+            href,
             toc_title: title,
             word_count: chapter.word_count,
+            has_media: chapter.has_media,
         });
         chapters.push(chapter);
     }
     book.chapters = chapters;
-    // Raw HTML-spine count (image-only pages included), matching the oracle's
-    // `spine_html` semantics; readable rows stay in `book.chapters`.
-    book.declared_chapter_count = Some(spine_html_items);
     book.toc = toc
         .iter()
         .filter_map(|(title, path)| {

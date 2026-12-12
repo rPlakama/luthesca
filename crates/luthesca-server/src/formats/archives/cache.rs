@@ -30,6 +30,27 @@ struct HotCacheInner {
     total: u64,
     tick: u64,
     works: HashMap<String, (u64, u64)>,
+    pins: HashMap<String, usize>,
+}
+
+/// RAII pin guard preventing LRU eviction of an unpacked work while a reader
+/// is actively reading pages from it.
+#[derive(Debug)]
+pub struct PinGuard<'a> {
+    cache: &'a HotUnpackCache,
+    key: String,
+}
+
+impl Drop for PinGuard<'_> {
+    fn drop(&mut self) {
+        let mut inner = self.cache.inner.lock();
+        if let Some(count) = inner.pins.get_mut(&self.key) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                let _ = inner.pins.remove(&self.key);
+            }
+        }
+    }
 }
 
 impl HotUnpackCache {
@@ -42,6 +63,17 @@ impl HotUnpackCache {
             budget,
             inner: Mutex::new(HotCacheInner::default()),
         })
+    }
+
+    /// Pins `key` against LRU eviction for the lifetime of the returned guard.
+    #[must_use]
+    pub fn pin(&self, key: &str) -> PinGuard<'_> {
+        let mut inner = self.inner.lock();
+        *inner.pins.entry(key.to_owned()).or_insert(0) += 1;
+        PinGuard {
+            cache: self,
+            key: key.to_owned(),
+        }
     }
 
     /// Resolve a complete work directory, promoting it to most-recently-used.
@@ -111,7 +143,10 @@ impl HotUnpackCache {
             let victim = inner
                 .works
                 .iter()
-                .filter(|(candidate, _)| candidate.as_str() != key)
+                .filter(|(candidate, _)| {
+                    candidate.as_str() != key
+                        && inner.pins.get(candidate.as_str()).copied().unwrap_or(0) == 0
+                })
                 .min_by_key(|(_, entry)| entry.1)
                 .map(|(candidate, _)| candidate.clone());
             let Some(victim) = victim else { break };

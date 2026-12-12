@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::thread;
 
 use mupdf::{Colorspace, Document, Matrix, TextExtractOptions};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Mutex, mpsc, oneshot};
 
 use super::images::{Tile, TileCache, encode_dynamic};
 use super::types::MIME_PNG;
@@ -26,6 +26,7 @@ use super::{
     AcceptCaps, CoverImage, FormatAdapter, FormatError, FormatResult, InspectedWork, PagePayload,
     Registry, RenderPipeline, TocEntry, WorkRecord, filename_title_fallback,
 };
+use crate::util::Singleflight;
 
 /// Long-edge render target in pixels (client DPR/zoom is honoured up to this).
 const RENDER_TARGET_EDGE: u32 = 2400;
@@ -62,10 +63,15 @@ enum Request {
 
 type Reply<T> = oneshot::Sender<FormatResult<T>>;
 
+/// Bounded queue capacity for MuPDF interactive and inspect channels.
+const MUPDF_QUEUE_CAP: usize = 64;
+
 /// Fixed-page adapter backed by the in-process MuPDF library.
 #[derive(Debug)]
 pub struct MupdfAdapter {
-    requests: mpsc::UnboundedSender<Request>,
+    interactive: mpsc::Sender<Request>,
+    inspect: mpsc::Sender<Request>,
+    render_flight: Singleflight<String, Result<PagePayload, Arc<FormatError>>>,
     #[cfg_attr(
         not(test),
         allow(dead_code, reason = "tile cache is inspected by tests")
@@ -74,7 +80,7 @@ pub struct MupdfAdapter {
 }
 
 impl MupdfAdapter {
-    /// Start the MuPDF worker thread and return the adapter.
+    /// Start the MuPDF worker pool and return the adapter.
     pub fn new() -> FormatResult<Self> {
         Self::with_tile_cache(Arc::new(TileCache::with_default_budget()))
     }
@@ -85,18 +91,46 @@ impl MupdfAdapter {
     /// `DjvuAdapter::with_tools_and_cache` gives them the single shared
     /// 256 MiB raster tile cache from InitialIMPL.md §A.1.6.
     pub fn with_tile_cache(tiles: Arc<TileCache>) -> FormatResult<Self> {
-        let (requests, mut inbox) = mpsc::unbounded_channel();
-        let worker_tiles = Arc::clone(&tiles);
+        let (interactive, interactive_rx) = mpsc::channel::<Request>(MUPDF_QUEUE_CAP);
+        let (inspect, mut inspect_rx) = mpsc::channel::<Request>(MUPDF_QUEUE_CAP);
+        let shared_rx = Arc::new(Mutex::new(interactive_rx));
+        let n_interactive = thread::available_parallelism()
+            .map_or(2, |n| n.get())
+            .clamp(2, 4);
+        for idx in 0..n_interactive {
+            let worker_tiles = Arc::clone(&tiles);
+            let rx = Arc::clone(&shared_rx);
+            thread::Builder::new()
+                .name(format!("luthesca-mupdf-{idx}"))
+                .spawn(move || {
+                    let mut worker = Worker::new(worker_tiles);
+                    loop {
+                        let req = {
+                            let mut guard = rx.blocking_lock();
+                            guard.blocking_recv()
+                        };
+                        let Some(request) = req else { break };
+                        worker.handle(request);
+                    }
+                })
+                .map_err(|error| FormatError::Other(anyhow::Error::new(error)))?;
+        }
+        let inspect_tiles = Arc::clone(&tiles);
         thread::Builder::new()
-            .name("luthesca-mupdf".to_owned())
+            .name("luthesca-mupdf-inspect".to_owned())
             .spawn(move || {
-                let mut worker = Worker::new(worker_tiles);
-                while let Some(request) = inbox.blocking_recv() {
+                let mut worker = Worker::new(inspect_tiles);
+                while let Some(request) = inspect_rx.blocking_recv() {
                     worker.handle(request);
                 }
             })
             .map_err(|error| FormatError::Other(anyhow::Error::new(error)))?;
-        Ok(Self { requests, tiles })
+        Ok(Self {
+            interactive,
+            inspect,
+            render_flight: Singleflight::new(),
+            tiles,
+        })
     }
 
     /// Shared rendered-tile cache (telemetry/tests).
@@ -115,17 +149,8 @@ impl MupdfAdapter {
         long_edge: u32,
         accept: &AcceptCaps,
     ) -> FormatResult<PagePayload> {
-        let path = path.to_path_buf();
-        let accept = *accept;
         let edge = Some(long_edge.clamp(RENDER_MIN_EDGE, MAX_REQUESTED_EDGE));
-        self.send(move |reply| Request::Render {
-            path,
-            page_idx,
-            accept,
-            edge,
-            reply,
-        })
-        .await
+        self.render_coalesced(path, page_idx, accept, edge).await
     }
 
     /// Selectable-text boxes for one page as JSON (PDF-point coordinates).
@@ -135,7 +160,7 @@ impl MupdfAdapter {
     /// with the returned `PagePayload` dimensions.
     pub async fn page_text_boxes(&self, path: &Path, page_idx: u32) -> FormatResult<String> {
         let path = path.to_path_buf();
-        self.send(move |reply| Request::TextBoxes {
+        self.send_interactive(move |reply| Request::TextBoxes {
             path,
             page_idx,
             reply,
@@ -143,12 +168,59 @@ impl MupdfAdapter {
         .await
     }
 
-    async fn send<T>(&self, make: impl FnOnce(Reply<T>) -> Request) -> FormatResult<T> {
+    async fn send_interactive<T>(&self, make: impl FnOnce(Reply<T>) -> Request) -> FormatResult<T> {
         let (reply, answer) = oneshot::channel();
-        self.requests
+        self.interactive
             .send(make(reply))
+            .await
             .map_err(|_| worker_unavailable())?;
         answer.await.map_err(|_| worker_unavailable())?
+    }
+
+    async fn send_inspect<T>(&self, make: impl FnOnce(Reply<T>) -> Request) -> FormatResult<T> {
+        let (reply, answer) = oneshot::channel();
+        self.inspect
+            .send(make(reply))
+            .await
+            .map_err(|_| worker_unavailable())?;
+        answer.await.map_err(|_| worker_unavailable())?
+    }
+
+    async fn render_coalesced(
+        &self,
+        path: &Path,
+        page_idx: u32,
+        accept: &AcceptCaps,
+        edge_override: Option<u32>,
+    ) -> FormatResult<PagePayload> {
+        let mime = accept.preferred_image_mime();
+        let edge = edge_override
+            .unwrap_or_else(|| accept.max_edge.clamp(RENDER_MIN_EDGE, RENDER_TARGET_EDGE));
+        let flight_key = format!("{}#{page_idx}#{mime}#{edge}", path.display());
+        let path_owned = path.to_path_buf();
+        let accept_copy = *accept;
+        let outcome = self
+            .render_flight
+            .do_work(flight_key, || async move {
+                let res = self
+                    .send_interactive(move |reply| Request::Render {
+                        path: path_owned,
+                        page_idx,
+                        accept: accept_copy,
+                        edge: edge_override,
+                        reply,
+                    })
+                    .await;
+                Ok::<Result<PagePayload, Arc<FormatError>>, std::convert::Infallible>(
+                    res.map_err(Arc::new),
+                )
+            })
+            .await;
+        match outcome {
+            Ok(Ok(payload)) => Ok(payload),
+            Ok(Err(err)) => Err(clone_format_error(&err)),
+            Err(err) => Err(FormatError::Other(anyhow::anyhow!("{err}"))),
+        }
     }
 }
 
@@ -164,7 +236,7 @@ impl FormatAdapter for MupdfAdapter {
 
     async fn inspect(&self, path: &Path) -> FormatResult<InspectedWork> {
         let path = path.to_path_buf();
-        self.send(move |reply| Request::Inspect { path, reply })
+        self.send_inspect(move |reply| Request::Inspect { path, reply })
             .await
     }
 
@@ -174,16 +246,8 @@ impl FormatAdapter for MupdfAdapter {
         page_idx: u32,
         accept: &AcceptCaps,
     ) -> FormatResult<PagePayload> {
-        let path = work.fs_path.clone();
-        let accept = *accept;
-        self.send(move |reply| Request::Render {
-            path,
-            page_idx,
-            accept,
-            edge: None,
-            reply,
-        })
-        .await
+        self.render_coalesced(&work.fs_path, page_idx, accept, None)
+            .await
     }
 }
 
@@ -211,6 +275,30 @@ fn worker_unavailable() -> FormatError {
 
 fn map_mupdf(error: mupdf::Error) -> FormatError {
     FormatError::invalid(format!("mupdf: {error}"))
+}
+
+fn clone_format_error(err: &FormatError) -> FormatError {
+    match err {
+        FormatError::PageOutOfRange {
+            page_idx,
+            page_count,
+        } => FormatError::PageOutOfRange {
+            page_idx: *page_idx,
+            page_count: *page_count,
+        },
+        FormatError::ChapterOutOfRange {
+            chapter_idx,
+            chapter_count,
+        } => FormatError::ChapterOutOfRange {
+            chapter_idx: *chapter_idx,
+            chapter_count: *chapter_count,
+        },
+        FormatError::InvalidData(msg) => FormatError::InvalidData(msg.clone()),
+        FormatError::Unsupported(msg) => FormatError::Unsupported(msg.clone()),
+        FormatError::TooLarge(msg) => FormatError::TooLarge(msg.clone()),
+        FormatError::PathTraversal(msg) => FormatError::PathTraversal(msg.clone()),
+        _ => FormatError::Other(anyhow::anyhow!("{err}")),
+    }
 }
 
 /// Open-document LRU entry owned by the worker thread.
@@ -242,6 +330,9 @@ impl Worker {
     fn handle(&mut self, request: Request) {
         match request {
             Request::Inspect { path, reply } => {
+                if reply.is_closed() {
+                    return;
+                }
                 let _ = reply.send(self.inspect(&path));
             }
             Request::Render {
@@ -251,6 +342,9 @@ impl Worker {
                 edge,
                 reply,
             } => {
+                if reply.is_closed() {
+                    return;
+                }
                 let _ = reply.send(self.render(&path, page_idx, &accept, edge));
             }
             Request::TextBoxes {
@@ -258,6 +352,9 @@ impl Worker {
                 page_idx,
                 reply,
             } => {
+                if reply.is_closed() {
+                    return;
+                }
                 let _ = reply.send(self.text_boxes(&path, page_idx));
             }
         }

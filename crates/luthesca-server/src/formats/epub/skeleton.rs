@@ -48,6 +48,7 @@ pub(crate) struct ChapterSource {
     pub(crate) href: String,
     pub(crate) toc_title: Option<String>,
     pub(crate) word_count: u32,
+    pub(crate) has_media: bool,
 }
 
 /// Immutable skeleton of one parsed reflowable EPUB.
@@ -140,7 +141,7 @@ pub(crate) fn read_epub_chapter(
                 chapter_count,
             });
         };
-        if let Ok(chapter) = read_skeleton_chapter(path, reference) {
+        if let Ok(chapter) = read_skeleton_chapter(path, reference, &skeleton) {
             return Ok(chapter);
         }
         // Stale/inconsistent skeleton: forget it and take the miss path.
@@ -151,7 +152,11 @@ pub(crate) fn read_epub_chapter(
 }
 
 /// Fetch + sanitize one chapter from the container using its cached skeleton.
-fn read_skeleton_chapter(path: &Path, reference: &ChapterSource) -> FormatResult<SanitizedChapter> {
+fn read_skeleton_chapter(
+    path: &Path,
+    reference: &ChapterSource,
+    skeleton: &EpubSkeleton,
+) -> FormatResult<SanitizedChapter> {
     let Some(bytes) = read_text_zip_entry(path, &reference.href, MAX_TEXT_BYTES)? else {
         return Err(FormatError::invalid(format!(
             "epub: cached spine entry {:?} is missing",
@@ -159,12 +164,19 @@ fn read_skeleton_chapter(path: &Path, reference: &ChapterSource) -> FormatResult
         )));
     };
     let source = decode_text(&bytes);
+    let spine_map: std::collections::HashMap<String, u32> = skeleton
+        .chapters
+        .iter()
+        .map(|c| (c.href.clone(), c.chapter_idx))
+        .collect();
+    let rewritten = super::rewrite::rewrite_epub_html(&source, &reference.href, &spine_map);
     let mut chapter = chapter_from_html_source(
-        &source,
+        &rewritten,
         reference.toc_title.clone(),
         Some(reference.href.clone()),
     )?;
-    if chapter.word_count == 0 || chapter.word_count != reference.word_count {
+    if (chapter.word_count == 0 && !chapter.has_media) || chapter.word_count != reference.word_count
+    {
         return Err(FormatError::invalid(format!(
             "epub: cached spine entry {:?} changed",
             reference.href
@@ -186,12 +198,14 @@ mod tests {
                 href: "text/ch1.xhtml".to_owned(),
                 toc_title: Some("One".to_owned()),
                 word_count: 10,
+                has_media: false,
             },
             ChapterSource {
                 chapter_idx: 2,
                 href: "text/ch2.xhtml".to_owned(),
                 toc_title: None,
                 word_count: 20,
+                has_media: false,
             },
         ]);
         // 64-byte header + per-chapter overhead + locator bytes.

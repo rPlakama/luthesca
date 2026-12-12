@@ -21,12 +21,11 @@
 //! Layout: `probes` (listing backends), `cache` (hot-unpack LRU), `unpack`
 //! (solid-archive streaming extraction), `comic_info` (ComicInfo.xml parser).
 
-use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::images::{
-    join_error, read_file_capped, read_stream_capped, render_page_bytes, sniff_image_mime,
+    join_error, read_file_capped, render_page_bytes_cached, rendered_page_key, sniff_image_mime,
 };
 use super::parse_cache::{FileCache, FileVersion};
 use super::{
@@ -41,6 +40,7 @@ mod probes;
 #[cfg(test)]
 mod tests;
 mod unpack;
+mod zip_index;
 
 pub use cache::HotUnpackCache;
 pub use comic_info::{ComicInfo, parse_comic_info};
@@ -150,6 +150,18 @@ impl ArchiveKind {
     }
 }
 
+/// Compression method for O(1) `pread`-based archive page reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EntryCompression {
+    /// Compression handled via container library fallback.
+    #[default]
+    Other,
+    /// Uncompressed (`STORE` / TAR).
+    Stored,
+    /// Raw DEFLATE (`zip::CompressionMethod::Deflated`).
+    Deflated,
+}
+
 /// One archive file entry tracked during inspection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArchiveEntryInfo {
@@ -161,6 +173,10 @@ pub struct ArchiveEntryInfo {
     pub uncompressed: u64,
     /// Declared compressed size (`0` if the backend does not expose it).
     pub compressed: u64,
+    /// Byte offset of entry data in the archive file (`0` when unknown).
+    pub data_start: u64,
+    /// Entry compression method for `pread` fast path.
+    pub compression: EntryCompression,
 }
 
 /// Result of listing and validating one archive without decompressing pages.
@@ -193,6 +209,25 @@ impl ArchiveProbe {
     }
 
     fn note(&mut self, name: String, raw_index: usize, uncompressed: u64, compressed: u64) {
+        self.note_at(
+            name,
+            raw_index,
+            uncompressed,
+            compressed,
+            0,
+            EntryCompression::Other,
+        );
+    }
+
+    fn note_at(
+        &mut self,
+        name: String,
+        raw_index: usize,
+        uncompressed: u64,
+        compressed: u64,
+        data_start: u64,
+        compression: EntryCompression,
+    ) {
         self.total_uncompressed = self.total_uncompressed.saturating_add(uncompressed);
         self.total_compressed = self.total_compressed.saturating_add(compressed);
         if is_page_image_name(&name) {
@@ -201,6 +236,8 @@ impl ArchiveProbe {
                 raw_index,
                 uncompressed,
                 compressed,
+                data_start,
+                compression,
             });
         }
         self.entry_names.push(name);
@@ -427,26 +464,13 @@ fn read_archive_page(
     let bytes = match probe.kind {
         ArchiveKind::Zip | ArchiveKind::Tar => read_direct_page(path, probe.kind, page)?,
         ArchiveKind::Rar | ArchiveKind::SevenZ => {
-            // A concurrent reader can evict the work between `ensure_unpacked`
-            // and the page open; re-unpack once on ENOENT instead of failing.
-            let mut directory = ensure_unpacked(path, probe.kind, &probe.pages, cache)?;
-            let mut retried = false;
-            loop {
-                let page_path = directory.join(PAGE_DIR).join(page_file_name(page_idx));
-                match read_file_capped(&page_path, MAX_PAGE_ENTRY_BYTES) {
-                    Ok(bytes) => break bytes,
-                    Err(FormatError::Io(error))
-                        if error.kind() == std::io::ErrorKind::NotFound && !retried =>
-                    {
-                        retried = true;
-                        directory = ensure_unpacked(path, probe.kind, &probe.pages, cache)?;
-                    }
-                    Err(error) => return Err(error),
-                }
-            }
+            let (directory, _pin) = ensure_unpacked(path, probe.kind, &probe.pages, cache)?;
+            let page_path = directory.join(PAGE_DIR).join(page_file_name(page_idx));
+            read_file_capped(&page_path, MAX_PAGE_ENTRY_BYTES)?
         }
     };
-    let rendered = render_page_bytes(&bytes, &page.name, accept)?;
+    let key = rendered_page_key(path, page_idx, accept);
+    let rendered = render_page_bytes_cached(key.as_deref(), &bytes, &page.name, accept)?;
     Ok(PagePayload::new(
         page_idx,
         rendered.bytes,
@@ -525,35 +549,7 @@ fn read_direct_page(
     kind: ArchiveKind,
     page: &ArchiveEntryInfo,
 ) -> FormatResult<Vec<u8>> {
-    match kind {
-        ArchiveKind::Zip => {
-            let file = File::open(path).map_err(FormatError::Io)?;
-            let mut archive = zip::ZipArchive::new(file)
-                .map_err(|error| FormatError::invalid(format!("{}: {error}", path.display())))?;
-            let mut entry = archive
-                .by_index(page.raw_index)
-                .map_err(|error| FormatError::invalid(format!("{}: {error}", path.display())))?;
-            read_stream_capped(&mut entry, MAX_PAGE_ENTRY_BYTES, path)
-        }
-        ArchiveKind::Tar => {
-            let file = File::open(path).map_err(FormatError::Io)?;
-            let mut archive = tar::Archive::new(file);
-            for (index, entry) in archive.entries().map_err(FormatError::Io)?.enumerate() {
-                if index != page.raw_index {
-                    continue;
-                }
-                let mut entry = entry.map_err(FormatError::Io)?;
-                return read_stream_capped(&mut entry, MAX_PAGE_ENTRY_BYTES, path);
-            }
-            Err(FormatError::invalid(format!(
-                "tar entry {} disappeared between listing and read",
-                page.name
-            )))
-        }
-        ArchiveKind::Rar | ArchiveKind::SevenZ => Err(FormatError::Unsupported(
-            "solid backend has no random access".to_owned(),
-        )),
-    }
+    zip_index::read_page_pread(path, kind, page)
 }
 
 // ---------------------------------------------------------------------------

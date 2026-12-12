@@ -12,20 +12,32 @@
  * handlers at the bottom of this file for every field.
  */
 
+import { FallbackRing } from "./worker_ring.js";
+
 const DEFAULT_CEILING_BYTES = 150 * 1024 * 1024; // §A.1.7 strict ceiling
-const RING_BEHIND = 1;
-const RING_AHEAD = 4;
-const MAX_PARALLEL_DECODES = 5;
+const EDGE_BUCKETS = [640, 1080, 1440, 1920, 2400];
+const RING_BEHIND = 2;
+const RING_AHEAD = 8;
+const MAX_PARALLEL_DECODES = 4;
 const MAX_FAILED_RETRY_MS = 5000;
 const CROP_ANALYSIS_EDGE = 96;
 const WASM_URL = new URL("../wasm/luthesca_wasm.js", import.meta.url).href;
+function snapEdge(edge) {
+  const target = Number(edge) || 1080;
+  for (const bucket of EDGE_BUCKETS) {
+    if (target <= bucket) return bucket;
+  }
+  return 2400;
+}
 const state = {
   workId: null,
+  workVersion: null,
   apiBase: "/api/v1",
   pageCount: 0,
   page: 0,
   mode: 0,
   direction: 0,
+  fitMode: 0,
   coverAlone: false,
   dpr: 1,
   width: 0,
@@ -34,16 +46,21 @@ const state = {
   ctx: null,
   offscreen: false,
   forceFallback: false,
-  crop: true,
+  crop: false,
   night: { enabled: false, strength: 0.55, warmth: 0.6, lut: null, key: "" },
   wasm: null,
   ring: null,
-  bitmaps: new Map(), // page -> {bitmap, bytes, width, height, wide}
+  bitmaps: new Map(), // page -> {bitmap, bytes, width, height, crop}
+  hdBitmaps: new Map(), // page -> ImageBitmap (2-slot crisp zoom cache)
+  hdInFlight: new Set(),
+  zoomHd: false,
   cropInsets: new Map(), // page -> [top,right,bottom,left]
   wideFlags: new Uint8Array(0),
   inFlight: new Map(), // page -> AbortController
   failed: new Map(), // page -> timestamp
   generation: 0,
+  sessionEpoch: 0,
+  activeEdgeBucket: 1080,
   decoded: 0,
   fetched: 0,
   evictions: 0,
@@ -65,141 +82,6 @@ async function loadWasm(url) {
     return null;
   }
 }
-/** Pure-JS mirror of the WASM `MangaRing` used when WebAssembly is missing. */
-class FallbackRing {
-  constructor(pageCount, ceilingBytes) {
-    this.pageCount = pageCount;
-    this.ceiling = ceilingBytes > 0 ? ceilingBytes : DEFAULT_CEILING_BYTES;
-    this.current = 0;
-    this.mode = 0;
-    this.direction = 0;
-    this.coverAlone = false;
-    this.used = 0;
-    this.clock = 0;
-    this.records = new Map(); // page -> {bytes, lastUsed}
-  }
-  set_page_count(count) {
-    this.pageCount = count;
-    this.current = count === 0 ? 0 : Math.min(this.current, count - 1);
-  }
-  set_mode(mode) { this.mode = mode; }
-  set_direction(direction) { this.direction = direction; }
-  set_cover_alone(flag) { this.coverAlone = Boolean(flag); }
-  set_ceiling(bytes) { if (bytes > 0) this.ceiling = bytes; }
-  _ringWindow(page = this.current) {
-    const count = this.pageCount;
-    if (!count) return [];
-    const current = Math.max(0, Math.min(page, count - 1));
-    const start = Math.max(0, current - RING_BEHIND);
-    const end = Math.min(count - 1, current + RING_AHEAD);
-    const pages = [];
-    for (let index = start; index <= end; index += 1) pages.push(index);
-    return pages;
-  }
-  window() { return this._ringWindow(); }
-  priority() {
-    const window = this._ringWindow();
-    if (!window.length) return [];
-    const current = this.current;
-    const priority = [];
-    const push = (page) => {
-      if (page >= 0 && page < this.pageCount && page !== current && !priority.includes(page)) {
-        priority.push(page);
-      }
-    };
-    push(Math.max(0, current - RING_BEHIND));
-    let nextStart = current + 1;
-    if (this.mode === 1) {
-      const spread = this.spread(current);
-      nextStart = spread.length ? spread[spread.length - 1] + 1 : current + 1;
-    }
-    for (let offset = 0; offset <= RING_AHEAD; offset += 1) {
-      const candidate = nextStart + offset;
-      if (window.includes(candidate)) push(candidate);
-    }
-    for (const page of window) push(page);
-    return priority;
-  }
-  spread(page) {
-    const count = this.pageCount;
-    if (!count) return [];
-    const current = Math.max(0, Math.min(page, count - 1));
-    if (this.mode !== 1 || this.direction === 2) return [current];
-    if (this.coverAlone && current === 0) return [current];
-    const offset = this.coverAlone ? 1 : 0;
-    if (current < offset) return [current];
-    const pairStart = offset + Math.floor((current - offset) / 2) * 2;
-    const partner = pairStart + 1;
-    if (partner >= count) return [current];
-    const wide = (candidate) => Boolean(state.wideFlags[candidate]);
-    if (wide(pairStart) || wide(partner)) return [current];
-    return [pairStart, partner];
-  }
-  set_page(page) {
-    this.current = this.pageCount === 0 ? 0 : Math.max(0, Math.min(page, this.pageCount - 1));
-    const window = this._ringWindow();
-    const evicted = [];
-    for (const [candidate, record] of this.records) {
-      if (!window.includes(candidate)) {
-        this.used -= record.bytes;
-        this.records.delete(candidate);
-        evicted.push(candidate);
-      }
-    }
-    return evicted;
-  }
-  _evict(protectedPages, keep) {
-    if (this.used <= this.ceiling) return [];
-    const candidates = [...this.records.entries()]
-      .filter(([page]) => page !== keep)
-      .sort((a, b) => {
-        const rankA = protectedPages.includes(a[0]) ? 1 : 0;
-        const rankB = protectedPages.includes(b[0]) ? 1 : 0;
-        return rankA - rankB || a[1].lastUsed - b[1].lastUsed;
-      });
-    const evicted = [];
-    for (const [page, record] of candidates) {
-      if (this.used <= this.ceiling) break;
-      this.used -= record.bytes;
-      this.records.delete(page);
-      evicted.push(page);
-    }
-    return evicted;
-  }
-  insert(page, bytes) {
-    if (bytes > this.ceiling) return [];
-    this.clock += 1;
-    const existing = this.records.get(page);
-    if (existing) {
-      this.used += bytes - existing.bytes;
-      existing.bytes = bytes;
-      existing.lastUsed = this.clock;
-    } else {
-      this.records.set(page, { bytes, lastUsed: this.clock });
-      this.used += bytes;
-    }
-    return this._evict(this._ringWindow(), this.current);
-  }
-  evict() { return this._evict(this._ringWindow(), this.current); }
-  evict_outside() { return this.set_page(this.current); }
-  touch(page) {
-    this.clock += 1;
-    const record = this.records.get(page);
-    if (record) record.lastUsed = this.clock;
-  }
-  remove(page) {
-    const record = this.records.get(page);
-    if (!record) return false;
-    this.used -= record.bytes;
-    this.records.delete(page);
-    return true;
-  }
-  contains(page) { return this.records.has(page); }
-  bytes_used() { return this.used; }
-  bytes_ceiling() { return this.ceiling; }
-  resident() { return [...this.records.keys()]; }
-  free() { /* nothing native to release */ }
-}
 function createRing(pageCount, ceiling) {
   if (state.wasm) {
     try {
@@ -208,19 +90,22 @@ function createRing(pageCount, ceiling) {
       console.info("[manga-worker] MangaRing unavailable:", error?.message ?? error);
     }
   }
-  return new FallbackRing(pageCount, ceiling);
+  return new FallbackRing(pageCount, ceiling, (candidate) => Boolean(state.wideFlags[candidate]));
 }
-function fallbackFit(bitmapWidth, bitmapHeight, viewportWidth, viewportHeight, mode, split) {
+function fallbackFit(bitmapWidth, bitmapHeight, viewportWidth, viewportHeight, fitMode, split) {
   const width = split ? Math.max(1, (viewportWidth - 8) / 2) : viewportWidth;
   if (!(bitmapWidth > 0 && bitmapHeight > 0)) return { x: 0, y: 0, width: 0, height: 0, scale: 0, deviceScale: 0 };
-  const scale = Math.min(width / bitmapWidth, viewportHeight / bitmapHeight);
+  let scale;
+  if (fitMode === 1) scale = width / bitmapWidth;
+  else if (fitMode === 2) scale = viewportHeight / bitmapHeight;
+  else if (fitMode === 3) scale = 1 / Math.max(1, state.dpr);
+  else scale = Math.min(width / bitmapWidth, viewportHeight / bitmapHeight);
   const cssWidth = bitmapWidth * scale;
   const cssHeight = bitmapHeight * scale;
   return { x: (width - cssWidth) / 2, y: (viewportHeight - cssHeight) / 2, width: cssWidth, height: cssHeight, scale, deviceScale: scale * state.dpr };
 }
 function fitFor(sourceWidth, sourceHeight, split) {
-  // Reader FitMode "contain": zooming is applied by the main-thread camera.
-  if (state.wasm && typeof state.wasm.manga_page_fit === "function") {
+  if (state.fitMode === 0 && state.wasm && typeof state.wasm.manga_page_fit === "function") {
     const fit = split
       ? state.wasm.manga_spread_fit(sourceWidth, sourceHeight, state.width, state.height, state.dpr, 0)
       : state.wasm.manga_page_fit(sourceWidth, sourceHeight, state.width, state.height, state.dpr, 0);
@@ -228,7 +113,7 @@ function fitFor(sourceWidth, sourceHeight, split) {
     if (typeof fit.free === "function") fit.free();
     return result;
   }
-  return fallbackFit(sourceWidth, sourceHeight, state.width, state.height, 0, split);
+  return fallbackFit(sourceWidth, sourceHeight, state.width, state.height, state.fitMode, split);
 }
 function entrySource(entry) {
   // The auto-cropped source rect (or the full bitmap) is the art that must be
@@ -251,11 +136,14 @@ function layoutFor(page, entry) {
   const sourceRect = { sx: source.sx, sy: source.sy, sw: source.sw, sh: source.sh };
   return { page, source: sourceRect, dest, bitmapWidth: entry.width ?? entry.bitmap?.width ?? 0, bitmapHeight: entry.height ?? entry.bitmap?.height ?? 0 };
 }
-function pageUrl(page) {
-  const base = String(state.apiBase || "/api/v1").replace(/\/$/, "");
+function computeEdgeBucket() {
   const viewport = Math.max(state.width, state.height) * state.dpr;
-  const maxEdge = Math.max(256, Math.min(2400, Math.round(viewport || 1080)));
-  return `${base}/works/${encodeURIComponent(String(state.workId))}/pages/${page}?max_edge=${maxEdge}`;
+  return snapEdge(viewport || 1080);
+}
+function pageUrl(page, edgeBucket = state.activeEdgeBucket) {
+  const base = String(state.apiBase || "/api/v1").replace(/\/$/, "");
+  const version = state.workVersion != null && state.workVersion !== "" ? `&v=${encodeURIComponent(String(state.workVersion))}` : "";
+  return `${base}/works/${encodeURIComponent(String(state.workId))}/pages/${page}?max_edge=${edgeBucket}${version}`;
 }
 function closeRaw(bitmap) {
   try { bitmap.close(); } catch { return false; }
@@ -378,11 +266,28 @@ function nightLut() {
   }
   return state.night.lut;
 }
-async function decodePage(page, generation) {
+function scheduleCrop(page, bitmap, epoch, edgeBucket) {
+  if (!state.crop || state.cropInsets.has(page)) return;
+  setTimeout(async () => {
+    if (state.closed || epoch !== state.sessionEpoch || edgeBucket !== state.activeEdgeBucket) return;
+    const entry = state.bitmaps.get(page);
+    if (!entry || entry.bitmap !== bitmap) return;
+    const crop = await detectCrop(bitmap);
+    if (state.closed || epoch !== state.sessionEpoch || edgeBucket !== state.activeEdgeBucket) return;
+    const current = state.bitmaps.get(page);
+    if (!current || current.bitmap !== bitmap) return;
+    if (crop) {
+      state.cropInsets.set(page, crop);
+      current.crop = crop;
+      if (spreadPages().includes(page)) void renderCurrent(false);
+    }
+  }, 0);
+}
+async function decodePage(page, epoch, edgeBucket) {
   const controller = new AbortController();
   state.inFlight.set(page, controller);
   try {
-    const response = await fetch(pageUrl(page), {
+    const response = await fetch(pageUrl(page, edgeBucket), {
       credentials: "same-origin",
       headers: { Accept: "image/webp,image/png,image/jpeg;q=0.9,image/*;q=0.8" },
       signal: controller.signal,
@@ -391,8 +296,7 @@ async function decodePage(page, generation) {
     const blob = await response.blob();
     const bitmap = await createImageBitmap(blob);
     state.fetched += 1;
-    if (!state.ring) { closeRaw(bitmap); return; }
-    if (state.closed || generation !== state.generation) {
+    if (!state.ring || state.closed || epoch !== state.sessionEpoch || edgeBucket !== state.activeEdgeBucket) {
       closeRaw(bitmap);
       return;
     }
@@ -401,49 +305,37 @@ async function decodePage(page, generation) {
     const evicted = state.ring.insert(page, bytes);
     trackEvicted(evicted);
     if (!state.ring.contains(page)) {
-      // A single page larger than the whole budget: render transiently then
-      // drop it, exactly like the native controller.
-      if (generation === state.generation) {
+      if (spreadPages().includes(page)) {
         if (state.offscreen && state.ctx) {
           const transient = { bitmap, width: bitmap.width, height: bitmap.height, crop: null };
           syncCanvasSize();
           state.ctx.clearRect(0, 0, state.width, state.height);
           state.ctx.fillStyle = state.stageColor;
           state.ctx.fillRect(0, 0, state.width, state.height);
-          drawPage(page, transient, generation, true);
-          postFrame(generation, [layoutFor(page, transient)]);
+          drawPage(page, transient, state.generation, true);
+          postFrame(state.generation, [layoutFor(page, transient)]);
         } else {
-          postFrameWithBitmaps(generation, [{ page, entry: { bitmap, width: bitmap.width, height: bitmap.height, crop: null } }]);
+          postFrameWithBitmaps(state.generation, [{ page, entry: { bitmap, width: bitmap.width, height: bitmap.height, crop: null } }]);
         }
       }
       closeRaw(bitmap);
       return;
     }
-    const crop = await detectCrop(bitmap);
-    if (state.closed || generation !== state.generation || !state.ring.contains(page)) {
-      closeRaw(bitmap);
-      return;
-    }
-    if (crop) state.cropInsets.set(page, crop);
-    if (crop && bitmap.width * bitmap.height > 0) {
-      state.bitmaps.set(page, {
-        bitmap,
-        bytes,
-        width: bitmap.width,
-        height: bitmap.height,
-        crop,
-      });
-    } else {
-      state.bitmaps.set(page, {
-        bitmap,
-        bytes,
-        width: bitmap.width,
-        height: bitmap.height,
-        crop: null,
-      });
-    }
+    const cachedCrop = state.crop ? (state.cropInsets.get(page) ?? null) : null;
+    state.bitmaps.set(page, {
+      bitmap,
+      bytes,
+      width: bitmap.width,
+      height: bitmap.height,
+      crop: cachedCrop,
+    });
     state.decoded += 1;
-    await renderCurrent(false);
+    if (spreadPages().includes(page)) {
+      await renderCurrent(false);
+    }
+    if (state.crop && !cachedCrop) {
+      scheduleCrop(page, bitmap, epoch, edgeBucket);
+    }
     startPrefetch();
     postStatus();
   } catch (error) {
@@ -464,37 +356,56 @@ function syncCanvasSize() {
   state.ctx.setTransform(state.dpr, 0, 0, state.dpr, 0, 0);
 }
 function drawGraded(ctx, bitmap, source, dest, width, height) {
-  const lut = nightLut();
-  if (!lut) {
-    ctx.drawImage(bitmap, source.sx, source.sy, source.sw, source.sh, dest.x, dest.y, width, height);
-    return;
-  }
-  const pixelWidth = Math.max(1, Math.round(width));
-  const pixelHeight = Math.max(1, Math.round(height));
-  if (!state.scratch) state.scratch = new OffscreenCanvas(pixelWidth, pixelHeight);
-  state.scratch.width = pixelWidth;
-  state.scratch.height = pixelHeight;
-  const scratch = state.scratch.getContext("2d", { willReadFrequently: true });
-  if (!scratch) {
-    ctx.drawImage(bitmap, source.sx, source.sy, source.sw, source.sh, dest.x, dest.y, width, height);
-    return;
-  }
-  scratch.drawImage(bitmap, source.sx, source.sy, source.sw, source.sh, 0, 0, pixelWidth, pixelHeight);
+  ctx.drawImage(bitmap, source.sx, source.sy, source.sw, source.sh, dest.x, dest.y, width, height);
+}
+function clearHdBitmaps() {
+  for (const bmp of state.hdBitmaps.values()) closeRaw(bmp);
+  state.hdBitmaps.clear();
+  state.hdInFlight.clear();
+}
+async function fetchHdBitmap(page, epoch) {
+  if (state.closed || !state.zoomHd || state.hdBitmaps.has(page) || state.hdInFlight.has(page)) return;
+  state.hdInFlight.add(page);
   try {
-    const image = scratch.getImageData(0, 0, pixelWidth, pixelHeight);
-    const graded = lut.apply(new Uint8Array(image.data.buffer));
-    image.data.set(graded);
-    scratch.putImageData(image, 0, 0);
-    ctx.drawImage(state.scratch, dest.x, dest.y, width, height);
-  } catch {
-    ctx.drawImage(bitmap, source.sx, source.sy, source.sw, source.sh, dest.x, dest.y, width, height);
+    const response = await fetch(pageUrl(page, "raw"), {
+      credentials: "same-origin",
+      headers: { Accept: "image/webp,image/png,image/jpeg;q=0.9,image/*;q=0.8" },
+    });
+    if (!response.ok) return;
+    const blob = await response.blob();
+    const bitmap = await createImageBitmap(blob);
+    if (state.closed || !state.zoomHd || epoch !== state.sessionEpoch || !spreadPages().includes(page)) {
+      closeRaw(bitmap);
+      return;
+    }
+    if (state.hdBitmaps.size >= 2) {
+      const oldest = state.hdBitmaps.keys().next().value;
+      if (oldest !== undefined) {
+        closeRaw(state.hdBitmaps.get(oldest));
+        state.hdBitmaps.delete(oldest);
+      }
+    }
+    state.hdBitmaps.set(page, bitmap);
+    void renderCurrent(false);
+  } catch { /* ignore */ } finally {
+    state.hdInFlight.delete(page);
   }
 }
 function drawPage(page, entry, generation, transient = false) {
   const ctx = state.ctx;
   if (!ctx) return null;
   const layout = layoutFor(page, entry);
-  drawGraded(ctx, entry.bitmap ?? entry, layout.source, layout.dest, layout.dest.width, layout.dest.height);
+  const hd = state.zoomHd ? state.hdBitmaps.get(page) : null;
+  const bmp = hd ?? entry.bitmap ?? entry;
+  const src = hd && entry.bitmap
+    ? {
+        sx: Math.round((layout.source.sx / Math.max(1, entry.bitmap.width)) * hd.width),
+        sy: Math.round((layout.source.sy / Math.max(1, entry.bitmap.height)) * hd.height),
+        sw: Math.max(1, Math.round((layout.source.sw / Math.max(1, entry.bitmap.width)) * hd.width)),
+        sh: Math.max(1, Math.round((layout.source.sh / Math.max(1, entry.bitmap.height)) * hd.height)),
+      }
+    : layout.source;
+  drawGraded(ctx, bmp, src, layout.dest, layout.dest.width, layout.dest.height);
   return { ...layout, transient, generation };
 }
 async function renderCurrent(force) {
@@ -547,7 +458,7 @@ function maybeDecode(page) {
   const failedAt = state.failed.get(page);
   if (failedAt && Date.now() - failedAt < MAX_FAILED_RETRY_MS) return;
   state.failed.delete(page);
-  void decodePage(page, state.generation);
+  void decodePage(page, state.sessionEpoch, state.activeEdgeBucket);
 }
 function cancelFlight(page) {
   const controller = state.inFlight.get(page);
@@ -625,12 +536,10 @@ function postFrameWithBitmaps(generation, entries) {
 function seek(page, generation) {
   if (typeof generation === "number") state.generation = generation;
   if (state.pageCount === 0 || !state.ring) return;
+  clearHdBitmaps();
   state.page = Math.max(0, Math.min(page, state.pageCount - 1));
   const evicted = state.ring ? state.ring.set_page(state.page) : [];
   trackEvicted(evicted);
-  for (const pageIndex of [...state.bitmaps.keys()]) {
-    if (!state.ring.window().includes(pageIndex)) closeBitmap(pageIndex);
-  }
   state.ring.touch?.(state.page);
   startPrefetch();
   void renderCurrent(true);
@@ -648,18 +557,25 @@ function layoutToState(message) {
   if (Number.isFinite(height) && height > 0) state.height = height;
   const dpr = Number(message.dpr);
   if (Number.isFinite(dpr) && dpr > 0) state.dpr = Math.min(8, Math.max(0.5, dpr));
+  const nextBucket = computeEdgeBucket();
+  if (nextBucket !== state.activeEdgeBucket) {
+    state.activeEdgeBucket = nextBucket;
+    state.sessionEpoch += 1;
+  }
   if (state.ctx) syncCanvasSize();
 }
 async function init(message) {
   const canvas = message.canvas ?? null;
   state.workId = message.workId ?? null;
+  state.workVersion = message.workVersion ?? null;
+  state.sessionEpoch += 1;
   state.apiBase = message.apiBase ?? "/api/v1";
   state.pageCount = Math.max(0, Number(message.pageCount) || 0);
   state.page = Math.max(0, Math.min(Number(message.page) || 0, Math.max(0, state.pageCount - 1)));
   state.mode = Number(message.mode) || 0;
   state.direction = Number(message.direction) || 0;
   state.coverAlone = Boolean(message.coverAlone);
-  state.crop = message.crop !== false;
+  state.crop = Boolean(message.crop);
   state.forceFallback = Boolean(message.forceFallback);
   if (typeof message.stageColor === "string" && message.stageColor) state.stageColor = message.stageColor;
   layoutToState(message);
@@ -729,6 +645,32 @@ function handleMessage(event) {
       void renderCurrent(true);
       postStatus();
       return;
+    case "set_fit_mode":
+      state.fitMode = Math.max(0, Math.min(3, Number(message.fitMode) || 0));
+      void renderCurrent(true);
+      postStatus();
+      return;
+    case "set_manifest":
+      if (Array.isArray(message.pages)) {
+        const next = new Uint8Array(Math.max(message.pages.length, state.pageCount));
+        for (const p of message.pages) {
+          if (p && Number.isFinite(p.idx) && p.idx >= 0 && p.idx < next.length) {
+            next[p.idx] = p.is_wide ? 1 : 0;
+          }
+        }
+        state.wideFlags = next;
+        void renderCurrent(true);
+      }
+      return;
+    case "set_zoom_hd":
+      state.zoomHd = Boolean(message.active);
+      if (!state.zoomHd) {
+        clearHdBitmaps();
+        void renderCurrent(true);
+      } else {
+        for (const p of spreadPages()) void fetchHdBitmap(p, state.sessionEpoch);
+      }
+      return;
     case "set_night":
       state.night.enabled = Boolean(message.enabled);
       if (Number.isFinite(Number(message.strength))) state.night.strength = Number(message.strength);
@@ -787,6 +729,7 @@ function shutdown() {
   if (state.closed) return;
   state.closed = true;
   for (const page of [...state.inFlight.keys()]) cancelFlight(page);
+  clearHdBitmaps();
   for (const page of [...state.bitmaps.keys()]) closeBitmap(page);
   try { state.ring?.free?.(); } catch { /* ignore */ }
   try { state.night.lut?.free?.(); } catch { /* ignore */ }

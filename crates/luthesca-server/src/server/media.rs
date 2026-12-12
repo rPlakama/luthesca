@@ -48,13 +48,29 @@ use super::AppState;
 use super::auth::Authenticated;
 use super::catalog::{WorkAccess, load_work};
 use super::chapter_cache;
-use super::services::{Services, content_hash, decode, decode_opt, is_safe_cache_file};
-use crate::formats::{AcceptCaps, FormatError, RenderPipeline, WorkRecord};
+use super::services::{Services, decode, decode_opt, is_safe_cache_file};
+use crate::formats::{AcceptCaps, FormatError, RenderPipeline, WorkRecord, snap_edge};
 
 /// The media routes.
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/works/{id}/cover", get(work_cover))
+        .route(
+            "/api/v1/works/{id}/page-manifest",
+            get(super::page_manifest::work_page_manifest),
+        )
+        .route(
+            "/api/v1/works/{id}/neighbors",
+            get(super::reader_extra::work_neighbors),
+        )
+        .route(
+            "/api/v1/works/{id}/file",
+            get(super::reader_extra::work_file),
+        )
+        .route(
+            "/api/v1/works/{id}/resources/{*href}",
+            get(super::epub_resources::work_resource),
+        )
         .route("/api/v1/works/{id}/pages/{idx}", get(work_page))
         .route("/api/v1/works/{id}/pages/{idx}/text", get(work_page_text))
         .route("/api/v1/works/{id}/chapters/{idx}", get(work_chapter))
@@ -191,17 +207,24 @@ fn thumb_mime_for(file: &str) -> String {
 // Pages
 // ---------------------------------------------------------------------------
 
-/// Bounds for the optional `?max_edge=` render hint (`stage_css_px * DPR`).
-const PAGE_MAX_EDGE_MIN: u32 = 256;
-const PAGE_MAX_EDGE_MAX: u32 = 2400;
+/// Pipeline revision embedded in deterministic page ETags.
+const PAGE_PIPELINE_REV: u32 = 1;
+/// Pipeline revision embedded in deterministic page-text ETags.
+const TEXT_PIPELINE_REV: u32 = 1;
 
 #[derive(Debug, Default, Deserialize)]
 struct PageQuery {
-    /// Requested long-edge pixel target for PDF/XPS/… rendering.
+    /// Requested long-edge pixel target for PDF/XPS/… rendering (`u32` or `"raw"`).
     max_edge: Option<String>,
+    /// Optional work version (`fs_mtime_ns`) for cache-busting.
+    #[allow(
+        dead_code,
+        reason = "query param consumed by HTTP caches for URL uniqueness"
+    )]
+    v: Option<String>,
 }
 
-/// Builds [`AcceptCaps`] from the `Accept` header plus the optional, clamped
+/// Builds [`AcceptCaps`] from the `Accept` header plus the optional, bucketed
 /// `?max_edge=` hint forwarded to the fixed-page adapters.
 fn accept_caps_with_max_edge(
     headers: &HeaderMap,
@@ -209,12 +232,38 @@ fn accept_caps_with_max_edge(
 ) -> Result<AcceptCaps, ApiError> {
     let mut caps = AcceptCaps::parse(accept_header(headers));
     if let Some(raw) = raw_max_edge.map(str::trim).filter(|raw| !raw.is_empty()) {
-        let parsed: u32 = raw
-            .parse()
-            .map_err(|_| ApiError::BadRequest("max_edge must be a positive integer"))?;
-        caps.max_edge = parsed.clamp(PAGE_MAX_EDGE_MIN, PAGE_MAX_EDGE_MAX);
+        if raw.eq_ignore_ascii_case("raw") {
+            caps.max_edge = u32::MAX;
+            caps.raw = true;
+        } else {
+            let parsed: u32 = raw
+                .parse()
+                .map_err(|_| ApiError::BadRequest("max_edge must be a positive integer"))?;
+            caps.max_edge = snap_edge(parsed);
+        }
     }
     Ok(caps)
+}
+
+fn deterministic_page_etag(work: &WorkAccess, page_idx: u32, accept: &AcceptCaps) -> String {
+    let edge = if accept.raw {
+        "raw".to_owned()
+    } else {
+        accept.max_edge.to_string()
+    };
+    format!(
+        "\"p-{PAGE_PIPELINE_REV}-{}-{}-{page_idx}-{edge}-{}\"",
+        work.fs_mtime_ns,
+        work.fs_size,
+        accept.preferred_image_mime()
+    )
+}
+
+fn deterministic_text_etag(work: &WorkAccess, page_idx: u32) -> String {
+    format!(
+        "\"t-{TEXT_PIPELINE_REV}-{}-{}-{page_idx}\"",
+        work.fs_mtime_ns, work.fs_size
+    )
 }
 
 /// `GET /works/{id}/pages/{idx}`: one encoded fixed-pipeline page.
@@ -226,6 +275,7 @@ async fn work_page(
     Query(query): Query<PageQuery>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
+    let started = std::time::Instant::now();
     let page_idx = parse_index(&idx)?;
     let work = load_work(&state, &session.account, &work_id).await?;
     if work.pipeline != RenderPipeline::Pages {
@@ -234,21 +284,8 @@ async fn work_page(
     if page_idx >= work.page_count {
         return Err(ApiError::NotFound);
     }
-    let adapter = services
-        .formats
-        .get_by_format_id(&work.format)
-        .ok_or_else(|| {
-            tracing::warn!(format = %work.format, "no adapter registered for work format");
-            ApiError::NotFound
-        })?;
     let accept = accept_caps_with_max_edge(&headers, query.max_edge.as_deref())?;
-    let record = work_record(&work);
-    let payload = adapter
-        .read_page(&record, page_idx, &accept)
-        .await
-        .map_err(|error| map_format_error("read page", error))?;
-
-    let etag = format!("\"page-{}\"", content_hash(&payload.bytes));
+    let etag = deterministic_page_etag(&work, page_idx, &accept);
     let cache_control = "private, max-age=31536000, immutable";
     if if_none_match_matches(&headers, &etag) {
         let mut response = StatusCode::NOT_MODIFIED.into_response();
@@ -261,9 +298,29 @@ async fn work_page(
                 (header::ACCEPT_RANGES, "bytes".to_owned()),
             ],
         );
-        insert_header(&mut response, header::CONTENT_TYPE, &payload.mime);
+        insert_header(
+            &mut response,
+            header::HeaderName::from_static("server-timing"),
+            &format!(
+                "cache;desc=\"304\", total;dur={:.2}",
+                started.elapsed().as_secs_f64() * 1000.0
+            ),
+        );
         return Ok(response);
     }
+
+    let adapter = services
+        .formats
+        .get_by_format_id(&work.format)
+        .ok_or_else(|| {
+            tracing::warn!(format = %work.format, "no adapter registered for work format");
+            ApiError::NotFound
+        })?;
+    let record = work_record(&work);
+    let payload = adapter
+        .read_page(&record, page_idx, &accept)
+        .await
+        .map_err(|error| map_format_error("read page", error))?;
 
     let (status, body) = match range_from_headers(&headers, payload.bytes.len()) {
         RangeResult::Full => (StatusCode::OK, payload.bytes.clone()),
@@ -311,6 +368,11 @@ async fn work_page(
         header::HeaderName::from_static("x-page-height"),
         &payload.height.to_string(),
     );
+    insert_header(
+        &mut response,
+        header::HeaderName::from_static("server-timing"),
+        &format!("total;dur={:.2}", started.elapsed().as_secs_f64() * 1000.0),
+    );
     if let RangeResult::Partial(range) = range_from_headers(&headers, payload.bytes.len()) {
         insert_header(
             &mut response,
@@ -354,6 +416,20 @@ async fn work_page_text(
             "work format has no selectable text layer",
         ));
     }
+    let etag = deterministic_text_etag(&work, page_idx);
+    let cache_control = "private, no-cache";
+    if if_none_match_matches(&headers, &etag) {
+        let mut response = StatusCode::NOT_MODIFIED.into_response();
+        apply_headers(
+            &mut response,
+            &[
+                (header::ETAG, etag),
+                (header::CACHE_CONTROL, cache_control.to_owned()),
+            ],
+        );
+        insert_header(&mut response, header::CONTENT_TYPE, "application/json");
+        return Ok(response);
+    }
     let adapter = services.mupdf.as_ref().ok_or_else(|| {
         tracing::warn!("MuPDF adapter is unavailable; cannot serve page text boxes");
         ApiError::BadRequest("PDF text extraction is unavailable")
@@ -362,13 +438,7 @@ async fn work_page_text(
         .page_text_boxes(&work.fs_path, page_idx)
         .await
         .map_err(|error| map_format_error("read page text boxes", error))?;
-    let etag = format!("\"text-{}\"", content_hash(boxes.as_bytes()));
-    let cache_control = "private, no-cache";
-    let mut response = if if_none_match_matches(&headers, &etag) {
-        StatusCode::NOT_MODIFIED.into_response()
-    } else {
-        (StatusCode::OK, Body::from(boxes)).into_response()
-    };
+    let mut response = (StatusCode::OK, Body::from(boxes)).into_response();
     apply_headers(
         &mut response,
         &[
@@ -660,129 +730,5 @@ async fn read_cached_file(directory: &FsPath, file: &str) -> Result<Vec<u8>, Api
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use axum::http::HeaderValue;
-
-    fn headers_with(name: header::HeaderName, value: &str) -> HeaderMap {
-        let mut headers = HeaderMap::new();
-        headers.insert(name, HeaderValue::from_str(value).expect("header value"));
-        headers
-    }
-
-    #[test]
-    fn range_parsing_supports_the_reader_cases() {
-        let len = 100;
-        assert_eq!(
-            range_from_headers(&headers_with(header::RANGE, "bytes=0-9"), len),
-            RangeResult::Partial(ByteRange { start: 0, end: 9 })
-        );
-        assert_eq!(
-            range_from_headers(&headers_with(header::RANGE, "bytes=90-"), len),
-            RangeResult::Partial(ByteRange { start: 90, end: 99 })
-        );
-        assert_eq!(
-            range_from_headers(&headers_with(header::RANGE, "bytes=-10"), len),
-            RangeResult::Partial(ByteRange { start: 90, end: 99 })
-        );
-        assert_eq!(
-            range_from_headers(&headers_with(header::RANGE, "bytes=5-999"), len),
-            RangeResult::Partial(ByteRange { start: 5, end: 99 })
-        );
-        assert_eq!(
-            range_from_headers(&headers_with(header::RANGE, "bytes=100-200"), len),
-            RangeResult::Unsatisfiable
-        );
-        assert_eq!(
-            range_from_headers(&headers_with(header::RANGE, "bytes=0-1,5-6"), len),
-            RangeResult::Full
-        );
-        assert_eq!(
-            range_from_headers(&headers_with(header::RANGE, "items=0-1"), len),
-            RangeResult::Full
-        );
-        assert_eq!(
-            range_from_headers(&headers_with(header::RANGE, "bytes=7"), len),
-            RangeResult::Full
-        );
-        assert_eq!(
-            range_from_headers(&HeaderMap::new(), len),
-            RangeResult::Full
-        );
-    }
-
-    #[test]
-    fn if_none_match_is_weak_and_wildcard_aware() {
-        let etag = "\"page-abc\"";
-        assert!(if_none_match_matches(
-            &headers_with(header::IF_NONE_MATCH, "\"page-abc\""),
-            etag
-        ));
-        assert!(if_none_match_matches(
-            &headers_with(header::IF_NONE_MATCH, "W/\"page-abc\""),
-            etag
-        ));
-        assert!(if_none_match_matches(
-            &headers_with(header::IF_NONE_MATCH, "\"other\", \"page-abc\""),
-            etag
-        ));
-        assert!(if_none_match_matches(
-            &headers_with(header::IF_NONE_MATCH, "*"),
-            etag
-        ));
-        assert!(!if_none_match_matches(
-            &headers_with(header::IF_NONE_MATCH, "\"other\""),
-            etag
-        ));
-        assert!(!if_none_match_matches(&HeaderMap::new(), etag));
-    }
-
-    #[test]
-    fn max_edge_is_parsed_clamped_to_render_bounds() {
-        let headers = HeaderMap::new();
-        assert_eq!(
-            accept_caps_with_max_edge(&headers, None)
-                .expect("default caps")
-                .max_edge,
-            AcceptCaps::DEFAULT_MAX_EDGE
-        );
-        assert_eq!(
-            accept_caps_with_max_edge(&headers, Some("100"))
-                .expect("low hint")
-                .max_edge,
-            256
-        );
-        assert_eq!(
-            accept_caps_with_max_edge(&headers, Some("999999"))
-                .expect("high hint")
-                .max_edge,
-            2400
-        );
-        assert_eq!(
-            accept_caps_with_max_edge(&headers, Some("1024"))
-                .expect("mid hint")
-                .max_edge,
-            1024
-        );
-        assert_eq!(
-            accept_caps_with_max_edge(&headers, Some("  "))
-                .expect("blank hint")
-                .max_edge,
-            AcceptCaps::DEFAULT_MAX_EDGE
-        );
-        assert!(accept_caps_with_max_edge(&headers, Some("abc")).is_err());
-    }
-
-    #[test]
-    fn cover_sizes_and_indexes_are_strict() {
-        assert_eq!(CoverSize::parse(None).expect("default"), CoverSize::Thumb);
-        assert_eq!(
-            CoverSize::parse(Some("full")).expect("full"),
-            CoverSize::Full
-        );
-        assert!(CoverSize::parse(Some("medium")).is_err());
-        assert_eq!(parse_index("0").expect("zero"), 0);
-        assert!(parse_index("-1").is_err());
-        assert!(parse_index("abc").is_err());
-    }
-}
+#[path = "media_tests.rs"]
+mod tests;

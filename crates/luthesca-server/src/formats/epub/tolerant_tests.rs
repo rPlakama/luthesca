@@ -103,12 +103,11 @@ fn kobo_style_entries() -> Vec<(String, Vec<u8>)> {
 fn kobo_self_closing_scripts_and_image_only_spine_pages_are_tolerated() {
     let file = build_epub(kobo_style_entries());
     let book = parse_epub_book(file.path()).expect("kobo-style EPUB must parse");
-    // Raw HTML-spine count (image-only page included) stays the oracle count.
-    assert_eq!(book.declared_chapter_count, Some(3));
-    // Reader rows only cover readable chapters; the image-only page is dropped.
-    assert_eq!(book.chapters.len(), 2);
-    assert!(book.chapters[0].html.contains("Readable chapter one"));
-    assert!(book.chapters[1].html.contains("Readable chapter two"));
+    // Image-only spine page is retained (T3.4) so chapter_count and chapters match 1:1.
+    assert_eq!(book.chapters.len(), 3);
+    assert!(book.chapters[0].html.contains("<img"));
+    assert!(book.chapters[1].html.contains("Readable chapter one"));
+    assert!(book.chapters[2].html.contains("Readable chapter two"));
     assert_eq!(
         book.cover.as_ref().expect("declared cover").mime,
         "image/png"
@@ -122,20 +121,28 @@ fn kobo_self_closing_scripts_and_image_only_spine_pages_are_tolerated() {
     let inspected = runtime
         .block_on(adapter.inspect(file.path()))
         .expect("inspect kobo-style");
-    assert_eq!(inspected.chapter_count, 3, "raw spine count persisted");
-    assert_eq!(inspected.chapters.len(), 2, "readable rows only");
+    assert_eq!(inspected.chapter_count, 3, "contiguous chapter_count");
+    assert_eq!(
+        inspected.chapters.len(),
+        3,
+        "image-only + readable chapters retained"
+    );
     assert_eq!(inspected.title, "Kobo Style");
     assert_eq!(inspected.series_title.as_deref(), Some("Kobo Series"));
     assert_eq!(inspected.series_order, Some(2.0));
     assert!(inspected.cover.is_some());
     let record = WorkRecord::new("w", "epub", RenderPipeline::Text, file.path());
-    let chapter = runtime
+    let ch1 = runtime
         .block_on(adapter.read_chapter(&record, 1))
-        .expect("readable chapter 1");
-    assert!(chapter.html.contains("Readable chapter one"));
+        .expect("image-only chapter 1");
+    assert!(ch1.html.contains("<img"));
+    let ch2 = runtime
+        .block_on(adapter.read_chapter(&record, 2))
+        .expect("readable chapter 2");
+    assert!(ch2.html.contains("Readable chapter one"));
     // Row indices are contiguous over readable chapters, not raw spine slots.
     assert!(matches!(
-        runtime.block_on(adapter.read_chapter(&record, 3)),
+        runtime.block_on(adapter.read_chapter(&record, 4)),
         Err(FormatError::ChapterOutOfRange { .. })
     ));
 }

@@ -28,6 +28,8 @@ pub struct ComicInfo {
     pub tags: Option<String>,
     /// `<Language>` — declared content language (`es`, `en`, …).
     pub language: Option<String>,
+    /// `<Manga>` — reading direction hint (`Yes`, `YesAndRightToLeft`, `No`).
+    pub manga: Option<String>,
 }
 
 impl ComicInfo {
@@ -68,6 +70,15 @@ impl ComicInfo {
             .map(str::trim)
             .filter(|language| !language.is_empty())
             .map(str::to_ascii_lowercase)
+    }
+
+    /// Returns `true` when `<Manga>` indicates right-to-left reading (`Yes` or `YesAndRightToLeft`).
+    #[must_use]
+    pub fn is_rtl_manga(&self) -> bool {
+        matches!(
+            self.manga.as_deref().map(str::trim),
+            Some(v) if v.eq_ignore_ascii_case("yes") || v.eq_ignore_ascii_case("yesandrighttoleft")
+        )
     }
 }
 
@@ -157,6 +168,7 @@ fn assign_comic_field(info: &mut ComicInfo, field: &str, value: String) {
         "Genre" => info.genre = Some(value),
         "Tags" => info.tags = Some(value),
         "Language" => info.language = Some(value),
+        "Manga" => info.manga = Some(value),
         _ => {}
     }
 }

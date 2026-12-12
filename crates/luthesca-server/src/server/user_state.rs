@@ -42,6 +42,7 @@ const MAX_LABEL_CHARS: usize = 200;
 /// Maximum bookmark rows returned by one listing.
 const BOOKMARK_PAGE: i64 = 500;
 
+mod annotations;
 mod collections;
 mod history;
 mod progress;
@@ -61,6 +62,7 @@ pub fn router() -> Router<AppState> {
                 .delete(delete_bookmark_query),
         )
         .route("/api/v1/bookmarks/{id}", delete(delete_bookmark))
+        .merge(annotations::router())
         .merge(collections::router())
         .merge(history::router())
 }

@@ -4,6 +4,21 @@
 //! Re-exported from [`crate::formats`].
 
 use super::types::{MIME_AVIF, MIME_GIF, MIME_JPEG, MIME_JXL, MIME_PNG, MIME_WEBP};
+/// Canonical `max_edge` quantization buckets for HTTP caching and transcode reuse.
+pub const EDGE_BUCKETS: &[u32] = &[640, 1080, 1440, 1920, 2400];
+
+/// Snaps a numeric `max_edge` hint upward to the smallest bucket `>= edge`
+/// (clamped to the largest bucket `2400`).
+#[must_use]
+pub fn snap_edge(edge: u32) -> u32 {
+    for &bucket in EDGE_BUCKETS {
+        if edge <= bucket {
+            return bucket;
+        }
+    }
+    2400
+}
+
 /// Client capabilities extracted from the HTTP `Accept` header.
 ///
 /// [`FormatAdapter::read_page`] uses this to pick the encoded page MIME:
@@ -26,6 +41,8 @@ pub struct AcceptCaps {
     pub jpeg: bool,
     /// Client-side maximum usable edge in pixels.
     pub max_edge: u32,
+    /// Bypass downscaling for crisp zoomed viewing (`?max_edge=raw`).
+    pub raw: bool,
 }
 
 impl AcceptCaps {
@@ -43,6 +60,7 @@ impl AcceptCaps {
             png: true,
             jpeg: true,
             max_edge: Self::DEFAULT_MAX_EDGE,
+            raw: false,
         }
     }
 
@@ -61,6 +79,7 @@ impl AcceptCaps {
             png: false,
             jpeg: false,
             max_edge: Self::DEFAULT_MAX_EDGE,
+            raw: false,
         };
         let mut seen_image = false;
         for part in header.split(',') {
@@ -248,6 +267,8 @@ pub struct SanitizedChapter {
     pub title: String,
     /// Sanitized HTML fragment for the chapter body.
     pub html: String,
+    /// Scoped, sanitized CSS rules for the chapter (empty if none).
+    pub css: String,
     /// Approximate word count, used for `chapters.word_count`.
     pub word_count: u32,
     /// Deterministic top-level block anchors for progress restoration.
@@ -262,6 +283,7 @@ impl SanitizedChapter {
             chapter_idx,
             title: title.into(),
             html: html.into(),
+            css: String::new(),
             word_count: 0,
             blocks: Vec::new(),
         }

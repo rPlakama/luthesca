@@ -58,14 +58,17 @@ async function fetchChapterBody(reader, chapterIdx) {
   });
   if (!response || response.ok === false) throw new Error(`HTTP ${response?.status ?? "error"}`);
   const raw = await response.text();
-  if (!/json/i.test(response.headers?.get?.("content-type") ?? "") && !/^\s*[[{]/.test(raw)) return raw;
+  if (!/json/i.test(response.headers?.get?.("content-type") ?? "") && !/^\s*[[{]/.test(raw)) {
+    return { html: raw, css: "" };
+  }
   try {
     const parsed = JSON.parse(raw);
     const payload = parsed?.chapter ?? parsed?.data ?? parsed;
     const html = payload?.html ?? payload?.body ?? payload?.content
       ?? parsed?.html ?? parsed?.body ?? parsed?.content;
-    return typeof html === "string" ? html : raw;
-  } catch { return raw; }
+    const css = typeof payload?.css === "string" ? payload.css : "";
+    return { html: typeof html === "string" ? html : raw, css };
+  } catch { return { html: raw, css: "" }; }
 }
 
 async function fetchChapter(reader, chapterIdx, { prefetchNext = true } = {}) {
@@ -76,14 +79,22 @@ async function fetchChapter(reader, chapterIdx, { prefetchNext = true } = {}) {
         format: reader.work?.format ?? undefined, chapterCount: reader.chapterCount(),
         prefetchNext, cacheFirst: true,
       });
-      if (result?.body) return { body: result.body, source: result.source ?? "network", offline: Boolean(result.offline) };
+      if (result?.body) {
+        return {
+          body: result.body,
+          css: typeof result.css === "string" ? result.css : "",
+          source: result.source ?? "network",
+          offline: Boolean(result.offline),
+        };
+      }
     } catch (error) {
       // An uncached chapter while offline must keep the dedicated message.
       if (error instanceof TextCacheOfflineError) throw error;
       console.info("[novel] text cache fallback:", error?.message ?? error);
     }
   }
-  return { body: await fetchChapterBody(reader, chapterIdx), source: "network-uncached", offline: false };
+  const fetched = await fetchChapterBody(reader, chapterIdx);
+  return { body: fetched.html, css: fetched.css, source: "network-uncached", offline: false };
 }
 
 function rememberHotChapter(reader, chapterIdx, entry) {
@@ -114,7 +125,7 @@ export function warmAdjacentChapters(reader, centerIdx) {
         if (reader.disposed || !result?.body) return;
         const chapter = tokenizeChapter(reader.engine, idx, result.body);
         rememberHotChapter(reader, idx, {
-          html: result.body, source: result.source, offline: result.offline, chapter,
+          html: result.body, css: result.css ?? "", source: result.source, offline: result.offline, chapter,
         });
       } catch { /* best-effort background warm-up */ }
     }
@@ -128,6 +139,7 @@ export async function loadReaderChapter(reader, chapterIdx, { restore = false } 
   if (hot) {
     rememberHotChapter(reader, reader.chapterIdx, hot);
     reader.html = hot.html;
+    reader.chapterCss = hot.css ?? "";
     reader.source = hot.source;
     reader.offline = hot.offline || !reader.opts.isOnline();
     reader.chapter = hot.chapter;
@@ -136,17 +148,22 @@ export async function loadReaderChapter(reader, chapterIdx, { restore = false } 
     const result = await fetchChapter(reader, reader.chapterIdx);
     if (reader.disposed) return;
     reader.html = result.body;
+    reader.chapterCss = result.css ?? "";
     reader.source = result.source;
     reader.offline = result.offline || !reader.opts.isOnline();
     reader.chapter = tokenizeChapter(reader.engine, reader.chapterIdx, reader.html);
     rememberHotChapter(reader, reader.chapterIdx, {
-      html: reader.html, source: reader.source, offline: reader.offline, chapter: reader.chapter,
+      html: reader.html, css: reader.chapterCss, source: reader.source, offline: reader.offline, chapter: reader.chapter,
     });
   }
   reader.pageIdx = 0;
   renderReaderProse(reader);
   reader.applySessionMetrics();
-  if (reader.backend === "wasm") reader.session.loadChapter(reader.chapterIdx, reader.html);
+  if (reader.backend === "wasm" && typeof reader.session.setBlocks === "function") {
+    reader.session.setBlocks(reader.chapter.blocks);
+  } else if (reader.backend === "wasm" && !reader.chapter) {
+    reader.session.loadChapter(reader.chapterIdx, reader.html);
+  }
   reader.pendingRestore = restore ? progressAnchorOf(reader.opts.progress) : null;
   reader.updateChrome();
   reader.closeSearch();
@@ -157,6 +174,15 @@ export async function loadReaderChapter(reader, chapterIdx, { restore = false } 
 
 function renderReaderProse(reader) {
   const node = reader.prose;
+  let styleTag = reader.shell?.querySelector("#novel-chapter-style");
+  if (!styleTag && reader.shell) {
+    styleTag = document.createElement("style");
+    styleTag.id = "novel-chapter-style";
+    reader.shell.prepend(styleTag);
+  }
+  if (styleTag) {
+    styleTag.textContent = reader.chapterCss || "";
+  }
   clearNode(node);
   reader.wrappers = [];
   reader.blockNodes = [];

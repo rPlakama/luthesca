@@ -211,7 +211,9 @@ fn tiny_chapter(html: String) -> TextChapter {
         title: Some("t".to_string()),
         href: None,
         html,
+        css: String::new(),
         word_count: 1,
+        has_media: false,
         blocks: Vec::new(),
     }
 }

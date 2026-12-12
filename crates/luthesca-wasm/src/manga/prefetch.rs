@@ -22,10 +22,10 @@
 use super::spread::{PairingConfig, SpreadMode, spread_for};
 
 /// Pages kept behind the current page (previous-page safety buffer).
-pub const RING_BEHIND: u32 = 1;
+pub const RING_BEHIND: u32 = 2;
 
-/// Pages prefetched ahead of the current page (`p+1 ..= p+4`).
-pub const RING_AHEAD: u32 = 4;
+/// Pages prefetched ahead of the current page (`p+1 ..= p+8`).
+pub const RING_AHEAD: u32 = 8;
 
 /// Ring window + decode priority for the current page.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,11 +74,7 @@ pub fn prefetch_plan(current: u32, page_count: u32, config: PairingConfig) -> Pr
             priority.push(page);
         }
     };
-    // Previous-page safety buffer first: back-flips must never show a spinner.
-    push(&mut priority, current.saturating_sub(RING_BEHIND));
-    // Then look ahead. In double-spread mode the visible partner page is
-    // already on screen, so the next spread start (current + 2, cover-aware)
-    // is the useful fetch target.
+    // Prioritize next_start, next_start+1, then p-1 safety buffer, then p+3..=p+8.
     let next_start = match config.mode {
         SpreadMode::DoubleSpread => {
             let spread = spread_for(current, page_count, config, |_page| false);
@@ -89,13 +85,22 @@ pub fn prefetch_plan(current: u32, page_count: u32, config: PairingConfig) -> Pr
         }
         SpreadMode::Single | SpreadMode::Webtoon => current.saturating_add(1),
     };
-    for offset in 0..=RING_AHEAD {
+    for offset in 0..2_u32 {
         let candidate = next_start.saturating_add(offset);
         if window.contains(&candidate) {
             push(&mut priority, candidate);
         }
     }
-    // Any window page not covered above (e.g. the partner page of a spread).
+    if current > 0 {
+        push(&mut priority, current - 1);
+    }
+    for offset in 2..=RING_AHEAD {
+        let candidate = next_start.saturating_add(offset);
+        if window.contains(&candidate) {
+            push(&mut priority, candidate);
+        }
+    }
+    // Any window page not covered above (e.g. p-2 or the partner page of a spread).
     for page in &window {
         push(&mut priority, *page);
     }
@@ -130,28 +135,31 @@ mod tests {
 
     #[test]
     fn window_is_previous_to_plus_four() {
-        assert_eq!(ring_window(10, 100), vec![9, 10, 11, 12, 13, 14]);
+        assert_eq!(
+            ring_window(10, 100),
+            vec![8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
+        );
     }
 
     #[test]
     fn window_clips_at_volume_start() {
-        assert_eq!(ring_window(0, 10), vec![0, 1, 2, 3, 4]);
-        assert_eq!(ring_window(1, 10), vec![0, 1, 2, 3, 4, 5]);
+        assert_eq!(ring_window(0, 10), vec![0, 1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(ring_window(1, 10), vec![0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
     }
 
     #[test]
     fn window_clips_at_volume_end() {
-        assert_eq!(ring_window(9, 10), vec![8, 9]);
-        assert_eq!(ring_window(8, 10), vec![7, 8, 9]);
-        assert_eq!(ring_window(99, 100), vec![98, 99]);
-        assert_eq!(ring_window(97, 100), vec![96, 97, 98, 99]);
+        assert_eq!(ring_window(9, 10), vec![7, 8, 9]);
+        assert_eq!(ring_window(8, 10), vec![6, 7, 8, 9]);
+        assert_eq!(ring_window(99, 100), vec![97, 98, 99]);
+        assert_eq!(ring_window(97, 100), vec![95, 96, 97, 98, 99]);
     }
 
     #[test]
     fn window_handles_empty_and_out_of_range_volumes() {
         assert!(ring_window(5, 0).is_empty());
         assert!(ring_window(0, 0).is_empty());
-        assert_eq!(ring_window(500, 10), vec![8, 9]);
+        assert_eq!(ring_window(500, 10), vec![7, 8, 9]);
         assert_eq!(ring_window_len(0, 1), 1);
     }
 
@@ -159,19 +167,19 @@ mod tests {
     fn window_respects_ring_constants() {
         let window = ring_window(20, 100);
         assert_eq!(window.len() as u32, RING_BEHIND + RING_AHEAD + 1);
-        assert_eq!(window.first().copied(), Some(19));
-        assert_eq!(window.last().copied(), Some(24));
+        assert_eq!(window.first().copied(), Some(18));
+        assert_eq!(window.last().copied(), Some(28));
     }
 
     #[test]
     fn single_mode_priority_matches_documented_queue() {
         let plan = prefetch_plan(10, 100, config(SpreadMode::Single, false));
         assert_eq!(plan.current, 10);
-        assert_eq!(plan.window, vec![9, 10, 11, 12, 13, 14]);
+        assert_eq!(plan.window, vec![8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]);
         assert_eq!(
             plan.priority,
-            vec![9, 11, 12, 13, 14],
-            "previous-page safety buffer, then look-ahead"
+            vec![11, 12, 9, 13, 14, 15, 16, 17, 18, 8],
+            "p+1, p+2, p-1 safety buffer, then p+3..p+8, p-2"
         );
     }
 
@@ -182,7 +190,7 @@ mod tests {
             let mut seen = plan.priority.clone();
             seen.sort_unstable();
             seen.dedup();
-            assert_eq!(seen, plan.priority, "unique: {current}");
+            assert_eq!(seen.len(), plan.priority.len(), "unique: {current}");
             for page in &plan.priority {
                 assert!(plan.window.contains(page), "inside window: {current}");
                 assert_ne!(*page, plan.current, "current page is already rendered");
@@ -195,10 +203,9 @@ mod tests {
         // Current page 1 + cover offset => spread (1,2) is on screen; the next
         // useful page is 3 (start of the next spread), not 2.
         let plan = prefetch_plan(1, 100, config(SpreadMode::DoubleSpread, true));
-        assert_eq!(plan.priority[0], 0, "previous safety buffer");
-        let after = plan.priority[1..].to_vec();
-        let index_three = after.iter().position(|page| *page == 3);
-        let index_two = after.iter().position(|page| *page == 2);
+        assert!(plan.priority.contains(&0), "previous safety buffer");
+        let index_three = plan.priority.iter().position(|page| *page == 3);
+        let index_two = plan.priority.iter().position(|page| *page == 2);
         assert!(index_three.is_some(), "next spread start is prefetched");
         assert!(
             index_two.is_none() || index_three < index_two,

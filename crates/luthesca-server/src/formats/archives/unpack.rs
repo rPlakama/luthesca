@@ -4,23 +4,47 @@ use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock};
 
-use super::cache::cache_key;
+use parking_lot::Mutex;
+
+use super::cache::{PinGuard, cache_key};
 use super::{
     ArchiveEntryInfo, ArchiveKind, HotUnpackCache, MAX_PAGE_ENTRY_BYTES, MAX_TOTAL_UNCOMPRESSED,
     PAGE_DIR, STREAM_CHUNK, map_unrar_error, page_file_name,
 };
 use crate::formats::{FormatError, FormatResult};
 
-pub(super) fn ensure_unpacked(
+static UNPACK_LOCKS: LazyLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+pub(super) fn ensure_unpacked<'a>(
     path: &Path,
     kind: ArchiveKind,
     pages: &[ArchiveEntryInfo],
-    cache: &HotUnpackCache,
-) -> FormatResult<PathBuf> {
+    cache: &'a HotUnpackCache,
+) -> FormatResult<(PathBuf, PinGuard<'a>)> {
     let key = cache_key(path)?;
     if let Some(directory) = cache.cached(&key) {
-        return Ok(directory);
+        let pin = cache.pin(&key);
+        if directory.join(super::CACHE_MARKER).is_file() {
+            return Ok((directory, pin));
+        }
+    }
+    let key_lock = {
+        let mut map = UNPACK_LOCKS.lock();
+        if map.len() > 256 {
+            map.retain(|_, lock| Arc::strong_count(lock) > 1);
+        }
+        Arc::clone(
+            map.entry(key.clone())
+                .or_insert_with(|| Arc::new(Mutex::new(()))),
+        )
+    };
+    let _flight = key_lock.lock();
+    if let Some(directory) = cache.cached(&key) {
+        let pin = cache.pin(&key);
+        return Ok((directory, pin));
     }
     let staging = cache.begin()?;
     let page_dir = staging.join(PAGE_DIR);
@@ -45,7 +69,9 @@ pub(super) fn ensure_unpacked(
                     pending.len()
                 )));
             }
-            cache.commit(&key, &staging, written)
+            let pin = cache.pin(&key);
+            let dir = cache.commit(&key, &staging, written)?;
+            Ok((dir, pin))
         }
         Err(error) => {
             cache.abort(&staging);

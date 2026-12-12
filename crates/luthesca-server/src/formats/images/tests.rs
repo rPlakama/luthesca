@@ -70,7 +70,9 @@ fn scan_keeps_natural_order_and_excludes_cover() {
     write(dir.path(), "page 2.png", &png_bytes(2, 2, 2));
     write(dir.path(), "Cover.png", &png_bytes(2, 2, 9));
     write(dir.path(), "notes.txt", b"not a page");
-    let images = ImageDirAdapter.scan(dir.path()).expect("scan img_dir");
+    let images = ImageDirAdapter::new()
+        .scan(dir.path())
+        .expect("scan img_dir");
     let names: Vec<String> = images
         .pages
         .iter()
@@ -89,7 +91,7 @@ fn scan_requires_at_least_two_sequential_images() {
     let dir = TempDir::new().unwrap();
     write(dir.path(), "only.png", &png_bytes(2, 2, 1));
     write(dir.path(), "Cover.png", &png_bytes(2, 2, 1));
-    let error = ImageDirAdapter
+    let error = ImageDirAdapter::new()
         .scan(dir.path())
         .expect_err("one page must not form a work");
     assert!(matches!(error, FormatError::InvalidData(_)), "{error}");
@@ -99,7 +101,7 @@ fn scan_requires_at_least_two_sequential_images() {
 fn single_image_file_is_a_one_page_work() {
     let dir = TempDir::new().unwrap();
     let path = write(dir.path(), "solo.png", &png_bytes(3, 2, 1));
-    let images = ImageDirAdapter.scan(&path).expect("single image");
+    let images = ImageDirAdapter::new().scan(&path).expect("single image");
     assert_eq!(images.page_count(), 1);
     assert_eq!(images.cover.as_deref(), Some(path.as_path()));
 }
@@ -110,7 +112,7 @@ async fn inspect_reports_pages_cover_and_title() {
     write(dir.path(), "001.png", &png_bytes(4, 4, 1));
     write(dir.path(), "002.png", &png_bytes(4, 4, 2));
     write(dir.path(), "Cover.png", &png_bytes(8, 8, 3));
-    let work = ImageDirAdapter
+    let work = ImageDirAdapter::new()
         .inspect(dir.path())
         .await
         .expect("inspect img_dir");
@@ -131,7 +133,7 @@ async fn read_page_serves_native_and_transcodes_webp() {
     let id = "work";
     let record = WorkRecord::new(id, "img_dir", RenderPipeline::Pages, dir.path());
 
-    let native = ImageDirAdapter
+    let native = ImageDirAdapter::new()
         .read_page(&record, 0, &AcceptCaps::browser())
         .await
         .expect("page 1");
@@ -140,7 +142,7 @@ async fn read_page_serves_native_and_transcodes_webp() {
     assert_eq!(native.page_count, 2);
 
     // BMP is not in the browser baseline MIME set, so it is transcoded.
-    let webp = ImageDirAdapter
+    let webp = ImageDirAdapter::new()
         .read_page(&record, 1, &AcceptCaps::browser())
         .await
         .expect("page 2");
