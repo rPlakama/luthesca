@@ -277,21 +277,28 @@ async fn search_series(
         .replace('%', "\\%")
         .replace('_', "\\_");
     let pattern = format!("%{escaped}%");
-    let mut sql = String::from(
+    let mut in_list = String::new();
+    push_placeholders(&mut in_list, allowed_ids.len());
+    let sql = format!(
         "SELECT s.id, s.library_id, s.title, s.author, s.cover_id, lr.media_type, \
-                (SELECT COUNT(*) FROM works w WHERE w.series_id = s.id) AS work_count \
+                (SELECT COUNT(*) FROM works w \
+                 WHERE w.series_id = s.id AND w.library_id IN ({in_list})) AS work_count, \
+                (SELECT w.id FROM works w \
+                 WHERE w.series_id = s.id AND w.library_id IN ({in_list}) \
+                   AND w.cover_id IS NOT NULL \
+                 ORDER BY COALESCE(w.series_order, 1e18) ASC, w.sort_title ASC, w.id ASC LIMIT 1) \
+                 AS cover_work_id \
          FROM series s \
          JOIN library_roots lr ON lr.id = s.library_id \
-         WHERE s.library_id IN (",
-    );
-    push_placeholders(&mut sql, allowed_ids.len());
-    sql.push_str(
-        ") AND (s.title LIKE ? ESCAPE '\\' OR COALESCE(s.author, '') LIKE ? ESCAPE '\\') \
-         ORDER BY s.sort_title ASC LIMIT ?",
+         WHERE s.library_id IN ({in_list}) \
+           AND (s.title LIKE ? ESCAPE '\\' OR COALESCE(s.author, '') LIKE ? ESCAPE '\\') \
+         ORDER BY s.sort_title ASC LIMIT ?"
     );
     let mut q = sqlx::query(AssertSqlSafe(sql));
-    for lib_id in allowed_ids {
-        q = q.bind(lib_id);
+    for _ in 0..3 {
+        for lib_id in allowed_ids {
+            q = q.bind(lib_id);
+        }
     }
     let rows = q
         .bind(&pattern)
@@ -305,6 +312,9 @@ async fn search_series(
     for row in rows {
         let id: String = decode(&row, "id")?;
         let cover_id: Option<String> = decode_opt(&row, "cover_id")?;
+        let cover_work_id: Option<String> = decode_opt(&row, "cover_work_id")?;
+        let series_cover_url =
+            cover_work_id.map(|wid| format!("/api/v1/works/{wid}/cover?size=thumb"));
         let work_count: i64 = decode(&row, "work_count")?;
         out.push(SearchHitView {
             kind: "series",
@@ -317,7 +327,7 @@ async fn search_series(
             tags_text: None,
             score: 80,
             cover_id,
-            cover_url: None,
+            cover_url: series_cover_url,
             series_id: Some(id),
             work_count: Some(work_count),
             ao3_work_id: None,

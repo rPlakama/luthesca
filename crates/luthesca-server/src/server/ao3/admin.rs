@@ -1,12 +1,13 @@
 //! Admin External AO3 routes (`GET/PATCH /api/v1/admin/external/ao3`).
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use axum::Router;
 use axum::extract::{Extension, Json};
-use axum::routing::get;
-use luthesca_ao3::{SolverDiagnostics, SolverMode};
-use serde::Serialize;
+use axum::routing::{get, post};
+use luthesca_ao3::{Solver, SolverDiagnostics, SolverMode};
+use serde::{Deserialize, Serialize};
 
 use super::runtime::{Ao3ConfigPatch, Ao3ConfigView};
 use crate::server::auth::Admin;
@@ -14,10 +15,15 @@ use crate::server::services::Services;
 use crate::server::{ApiError, AppState};
 
 pub(super) fn router() -> Router<AppState> {
-    Router::new().route(
-        "/api/v1/admin/external/ao3",
-        get(get_ao3_config).patch(patch_ao3_config),
-    )
+    Router::new()
+        .route(
+            "/api/v1/admin/external/ao3",
+            get(get_ao3_config).patch(patch_ao3_config),
+        )
+        .route(
+            "/api/v1/admin/external/ao3/flaresolverr/ping",
+            post(ping_flaresolverr),
+        )
 }
 
 #[derive(Debug, Serialize)]
@@ -67,6 +73,67 @@ async fn patch_ao3_config(
     Ok(Json(AdminAo3Response {
         config,
         diagnostics,
+    }))
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct PingFlaresolverrBody {
+    #[serde(default)]
+    port: Option<u16>,
+}
+
+#[derive(Debug, Serialize)]
+struct PingFlaresolverrResponse {
+    reachable: bool,
+    url: String,
+    version: Option<String>,
+    latency_ms: u64,
+    error: Option<String>,
+}
+
+/// `POST /api/v1/admin/external/ao3/flaresolverr/ping`: test connectivity to local FlareSolverr.
+async fn ping_flaresolverr(
+    Extension(services): Extension<Arc<Services>>,
+    Admin(_admin): Admin,
+    Json(body): Json<PingFlaresolverrBody>,
+) -> Result<Json<PingFlaresolverrResponse>, ApiError> {
+    let url = match body.port {
+        Some(0) => {
+            return Err(ApiError::BadRequest(
+                "FlareSolverr port must be between 1 and 65535.",
+            ));
+        }
+        Some(port) => format!("http://127.0.0.1:{port}"),
+        None => services.ao3.config_view().await.flaresolverr_url,
+    };
+    let solver = match Solver::new(&url, false, SolverMode::Auto) {
+        Ok(solver) => solver,
+        Err(err) => {
+            return Ok(Json(PingFlaresolverrResponse {
+                reachable: false,
+                url,
+                version: None,
+                latency_ms: 0,
+                error: Some(err.to_string()),
+            }));
+        }
+    };
+    let started = Instant::now();
+    let status = solver.probe().await;
+    let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let error = if status.reachable {
+        None
+    } else {
+        Some(format!(
+            "Could not reach FlareSolverr at {url}. Verify the service is running on that port."
+        ))
+    };
+    Ok(Json(PingFlaresolverrResponse {
+        reachable: status.reachable,
+        url,
+        version: status.version,
+        latency_ms,
+        error,
     }))
 }
 

@@ -23,11 +23,15 @@ const ENGINE_OPTIONS = [
   { value: "libretranslate", label: "LibreTranslate" },
 ];
 
-const SOLVER_MODE_OPTIONS = [
-  { value: "off", label: "Off" },
-  { value: "auto", label: "Auto (fallback on Cloudflare)" },
-  { value: "on", label: "On (always use for reads)" },
-];
+function parseLocalPort(url) {
+  const raw = String(url ?? "").trim();
+  const match = raw.match(/:(\d{1,5})(?:\/|$)/);
+  if (match) {
+    const n = Number(match[1]);
+    if (Number.isInteger(n) && n >= 1 && n <= 65535) return n;
+  }
+  return 8191;
+}
 
 function errorText(error) {
   if (!error) return "Unknown error";
@@ -202,32 +206,51 @@ export async function renderAdminExternal({ panel, ctx }) {
     hint: "Optional custom User-Agent sent to AO3.",
   });
 
-  const solverModeSelect = h("select", { class: "select-field", id: "ao3-flaresolverr-mode" },
-    ...SOLVER_MODE_OPTIONS.map((opt) => h("option", { value: opt.value, text: opt.label })),
-  );
-  solverModeSelect.value = SOLVER_MODE_OPTIONS.some((opt) => opt.value === cfg.flaresolverrMode)
-    ? cfg.flaresolverrMode
-    : "off";
-  const solverModeField = h("div", { class: "field" },
-    h("label", { class: "field__label", attrs: { for: "ao3-flaresolverr-mode" }, text: "FlareSolverr mode" }),
-    solverModeSelect,
-    h("p", { class: "field__hint", text: "Optional read-only Cloudflare challenge solver (never used for writes)." }),
-  );
-  const solverUrlField = textField({
-    id: "ao3-flaresolverr-url",
-    label: "FlareSolverr URL",
-    type: "url",
-    value: cfg.flaresolverrUrl,
-    placeholder: "http://127.0.0.1:8191",
-    hint: "Loopback-only by default unless remote FlareSolverr is explicitly allowed.",
+  const solverEnabledSwitch = switchRow({
+    id: "ao3-flaresolverr-enabled",
+    label: "Enable FlareSolverr",
+    hint: "Use local FlareSolverr on the server to bypass Cloudflare challenges for AO3 reads.",
+    checked: cfg.flaresolverrMode !== "off",
   });
-  const solverRemoteCheckbox = h("input", { type: "checkbox", id: "ao3-flaresolverr-allow-remote" });
-  solverRemoteCheckbox.checked = Boolean(cfg.flaresolverrAllowRemote);
-  const solverRemoteRow = h("label", { class: "checkbox-field", attrs: { for: "ao3-flaresolverr-allow-remote" } },
-    solverRemoteCheckbox,
-    h("span", { text: "Allow remote FlareSolverr" }),
-  );
-  const solverGrid = h("div", { class: "ao3-form-grid" }, solverModeField, solverUrlField.wrapper);
+  const solverPortField = textField({
+    id: "ao3-flaresolverr-port",
+    label: "FlareSolverr local port",
+    type: "number",
+    value: String(parseLocalPort(cfg.flaresolverrUrl)),
+    placeholder: "8191",
+    hint: "Local port on this server where FlareSolverr is running (http://127.0.0.1:<port>).",
+    attrs: { min: "1", max: "65535", step: "1" },
+  });
+  const pingStatus = h("span", { class: "muted", attrs: { role: "status", "aria-live": "polite" } });
+  const pingButton = button("Ping FlareSolverr", {
+    variant: "outlined",
+    icon: "refresh",
+    onClick: async () => {
+      const port = Number(solverPortField.input.value);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        pingStatus.textContent = "Enter a valid port between 1 and 65535.";
+        solverPortField.input.focus();
+        return;
+      }
+      pingButton.disabled = true;
+      pingStatus.textContent = `Pinging 127.0.0.1:${port}…`;
+      try {
+        const res = await admin.external.ao3.pingFlaresolverr(port, { signal: ctx.signal });
+        if (res?.reachable) {
+          const ver = res.version ? `v${res.version}` : "ok";
+          const ms = Number.isFinite(res.latency_ms) ? `${res.latency_ms} ms` : "";
+          pingStatus.textContent = ["Reachable", ver, ms].filter(Boolean).join(" · ");
+        } else {
+          pingStatus.textContent = res?.error || `Unreachable at 127.0.0.1:${port}.`;
+        }
+      } catch (error) {
+        if (error?.name !== "AbortError") pingStatus.textContent = errorText(error);
+      } finally {
+        pingButton.disabled = false;
+      }
+    },
+  });
+  const solverPingRow = h("div", { class: "ao3-actions-row" }, pingButton, pingStatus);
 
   const upstreamGrid = h("div", { class: "ao3-form-grid" }, baseUrlField.wrapper, spacingField.wrapper);
   ao3Card.append(
@@ -236,8 +259,9 @@ export async function renderAdminExternal({ panel, ctx }) {
     upstreamGrid,
     uaField.wrapper,
     cacheImagesSwitch.row,
-    solverGrid,
-    solverRemoteRow,
+    solverEnabledSwitch.row,
+    solverPortField.wrapper,
+    solverPingRow,
   );
 
   // 2. Translation Policy & Default Engine Card
@@ -339,7 +363,7 @@ export async function renderAdminExternal({ panel, ctx }) {
       ? (solver.version ? `reachable (${solver.version})` : "reachable")
       : "unreachable";
     const parts = [
-      solver.mode,
+      "on",
       reach,
       `${formatCount(solver.solvesLastHour)}/${formatCount(solver.hourlyBudget)} hr`,
     ];
@@ -407,6 +431,13 @@ export async function renderAdminExternal({ panel, ctx }) {
       spacingField.input.focus();
       return;
     }
+    const solverPort = Number(solverPortField.input.value);
+    if (!Number.isInteger(solverPort) || solverPort < 1 || solverPort > 65535) {
+      errorBox.textContent = "FlareSolverr local port must be between 1 and 65535.";
+      errorBox.hidden = false;
+      solverPortField.input.focus();
+      return;
+    }
     const patchBody = {
       enabled: enabledSwitch.input.checked,
       allow_writes: writesSwitch.input.checked,
@@ -419,9 +450,9 @@ export async function renderAdminExternal({ panel, ctx }) {
       default_translation_engine: engineSelect.value,
       default_translation_endpoint: String(endpointField.input.value ?? "").trim(),
       default_translation_model: String(modelField.input.value ?? "").trim(),
-      flaresolverr_mode: solverModeSelect.value,
-      flaresolverr_url: String(solverUrlField.input.value ?? "").trim() || "http://127.0.0.1:8191",
-      flaresolverr_allow_remote: solverRemoteCheckbox.checked,
+      flaresolverr_mode: solverEnabledSwitch.input.checked ? "auto" : "off",
+      flaresolverr_url: `http://127.0.0.1:${solverPort}`,
+      flaresolverr_allow_remote: false,
     };
     const typedKey = String(apiKeyField.input.value ?? "").trim();
     if (typedKey !== "") {

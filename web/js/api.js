@@ -264,6 +264,11 @@ export const admin = {
     ao3: {
       get: (options = {}) => requestData("/admin/external/ao3", options),
       patch: (body, options = {}) => requestData("/admin/external/ao3", { ...options, method: "PATCH", body }),
+      pingFlaresolverr: (port, options = {}) => requestData("/admin/external/ao3/flaresolverr/ping", {
+        ...options,
+        method: "POST",
+        body: port ? { port: Number(port) } : {},
+      }),
     },
   },
 };
