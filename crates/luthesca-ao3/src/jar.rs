@@ -137,18 +137,26 @@ impl Jar {
     }
 
     pub fn cookie_header(&self) -> Option<String> {
-        let now = now_secs();
         let pairs: Vec<String> = self
-            .cookies
-            .iter()
-            .filter(|(_, cookie)| !cookie.is_expired(now) && !cookie.value.is_empty())
-            .map(|(name, cookie)| format!("{name}={}", cookie.value))
+            .active_pairs()
+            .into_iter()
+            .map(|(name, value)| format!("{name}={value}"))
             .collect();
         if pairs.is_empty() {
             None
         } else {
             Some(pairs.join("; "))
         }
+    }
+
+    /// Returns all non-expired `(name, value)` pairs currently in the jar.
+    pub fn active_pairs(&self) -> Vec<(String, String)> {
+        let now = now_secs();
+        self.cookies
+            .iter()
+            .filter(|(_, cookie)| !cookie.is_expired(now) && !cookie.value.is_empty())
+            .map(|(name, cookie)| (name.clone(), cookie.value.clone()))
+            .collect()
     }
 
     /// Both `_otwarchive_session` and `user_credentials` are required by AO3.

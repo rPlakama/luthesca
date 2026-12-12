@@ -12,10 +12,12 @@ use reqwest::header::{ACCEPT, CONTENT_TYPE, COOKIE, LOCATION, RETRY_AFTER, SET_C
 use reqwest::{Method, RequestBuilder};
 
 use crate::consts;
+use crate::crypto::SecretString;
 use crate::diag::{HttpDirection, HttpErrorEvent, sanitize_path};
 use crate::error::{Ao3Error, Result};
 use crate::jar::Jar;
 use crate::parser::parse::{SpaceMode, percent_encode};
+use crate::time::now_secs;
 
 const ACCEPT_VALUE: &str = "text/html,application/json;q=0.9,*/*;q=0.8";
 const FORM_CONTENT_TYPE: &str = "application/x-www-form-urlencoded";
@@ -67,6 +69,13 @@ impl fmt::Debug for Response {
 /// Callback receiving redacted upstream HTTP error events.
 pub type ErrorSink = Arc<dyn Fn(HttpErrorEvent) + Send + Sync>;
 
+/// Cloudflare clearance captured by FlareSolverr (UA + cookie travel together).
+struct Clearance {
+    user_agent: String,
+    cookie_header: SecretString,
+    expires_at: i64,
+}
+
 /// Direct HTTP client for AO3 requests.
 pub struct Ao3Client {
     http: reqwest::Client,
@@ -76,6 +85,7 @@ pub struct Ao3Client {
     last_request: Option<Instant>,
     sink: Option<ErrorSink>,
     user_agent: String,
+    clearance: Option<Clearance>,
 }
 
 impl Ao3Client {
@@ -94,7 +104,23 @@ impl Ao3Client {
             last_request: None,
             sink: None,
             user_agent: user_agent.to_string(),
+            clearance: None,
         })
+    }
+
+    pub fn set_clearance(&mut self, user_agent: &str, cookie_header: &str, expires_at: i64) {
+        self.clearance = Some(Clearance {
+            user_agent: user_agent.to_string(),
+            cookie_header: SecretString::new(cookie_header.to_string()),
+            expires_at,
+        });
+    }
+
+    fn effective_user_agent(&self) -> &str {
+        match &self.clearance {
+            Some(c) if c.expires_at > now_secs() => &c.user_agent,
+            _ => &self.user_agent,
+        }
     }
 
     pub fn base_url(&self) -> &str {
@@ -194,8 +220,18 @@ impl Ao3Client {
             .http
             .request(method, url)
             .header(ACCEPT, ACCEPT_VALUE)
-            .header(reqwest::header::USER_AGENT, &self.user_agent);
-        if let Some(cookie) = self.jar.cookie_header() {
+            .header(reqwest::header::USER_AGENT, self.effective_user_agent());
+        let active_clearance = self
+            .clearance
+            .as_ref()
+            .filter(|c| c.expires_at > now_secs())
+            .map(|c| c.cookie_header.expose());
+        let cookie = match (active_clearance, self.jar.cookie_header()) {
+            (Some(cf), Some(jar)) => Some(format!("{jar}; {cf}")),
+            (Some(cf), None) => Some(cf.to_string()),
+            (None, jar) => jar,
+        };
+        if let Some(cookie) = cookie {
             request = request.header(COOKIE, cookie);
         }
         request
