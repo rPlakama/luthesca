@@ -33,7 +33,7 @@ import {
   scheduleReaderSearch,
 } from "./reader_novel_search.js";
 import {
-  applyReaderTypography, persistReaderPrefs, setReaderPreset, setReaderTypography,
+  applyReaderTypography, flushReaderPrefs, persistReaderPrefs, setReaderPreset, setReaderTypography,
 } from "./reader_novel_prefs.js";
 import {
   flushReaderBeacon, putReaderProgress, queueReaderProgress, readLocalProgress,
@@ -189,6 +189,7 @@ class NovelReader {
     this.phase = "disposed";
     this.loadSeq += 1;
     this.layoutSeq += 1;
+    flushReaderPrefs(this);
     for (const timer of Object.values(this.timers)) if (timer) clearTimeout(timer);
     this.flushBeacon();
     try { this.detachPager?.(); } catch { /* already detached */ }

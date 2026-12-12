@@ -469,6 +469,11 @@ export async function renderAo3Reader(ctx) {
     const urlStr = String(url ?? "");
     const method = String(init.method ?? "GET").toUpperCase();
 
+    // Forward reading preference saves to the account-level `/api/v1/prefs` endpoint
+    if (method === "PATCH" && /\/prefs(?:\?|$)/.test(urlStr)) {
+      return fetch("/api/v1/prefs", init);
+    }
+
     // Intercept reading progress saves and forward to api.ao3.saveProgress
     if (method === "PUT" && /\/progress\//.test(urlStr)) {
       let payload = {};

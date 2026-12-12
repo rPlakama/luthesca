@@ -49,6 +49,14 @@ export function setReaderTypography(reader, patch = {}, { persist = true } = {})
   return { ...reader.typography };
 }
 
+/** Flushes any pending debounced preference save immediately (e.g. on destroy). */
+export function flushReaderPrefs(reader) {
+  if (!reader.timers.prefs) return;
+  clearTimeout(reader.timers.prefs);
+  reader.timers.prefs = 0;
+  void patchReaderPrefs(reader);
+}
+
 /** Debounced preference persistence (`PATCH /api/v1/prefs`). */
 export function persistReaderPrefs(reader) {
   clearTimeout(reader.timers.prefs);
