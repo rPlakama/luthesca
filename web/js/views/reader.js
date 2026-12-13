@@ -25,6 +25,9 @@ import { clear, errorState, h } from "./ui.js";
 
 const API_BASE = "/api/v1";
 
+/** One-shot state preserved when auto-advancing between series chapters/works. */
+let pendingPagesHandoff = null;
+
 function idempotentDispose(handle) {
   let disposed = false;
   return () => {
@@ -85,6 +88,10 @@ async function mountPagesReader(ctx, view, work) {
   const { mountMangaReader } = await import("../reader_manga.js");
   const root = h("div", { class: "reader-mount reader-mount--pages", attrs: { "data-reader": "pages" } });
   view.append(root);
+  const handoff = pendingPagesHandoff && String(pendingPagesHandoff.workId) === String(work.id)
+    ? pendingPagesHandoff
+    : null;
+  pendingPagesHandoff = null;
   const requestedPage = ctx.query.page !== undefined && ctx.query.page !== ""
     ? Math.max(0, Number(ctx.query.page) || 0)
     : (work.progress?.pageIdx ?? 0);
@@ -97,10 +104,22 @@ async function mountPagesReader(ctx, view, work) {
     workId: work.id,
     work,
     initialPage: requestedPage,
-    mode: "single",
-    direction: work.format === "pdf" ? "ltr" : "rtl",
-    coverAlone: true,
+    mode: handoff?.mode ?? "single",
+    direction: handoff?.direction ?? (work.format === "pdf" ? "ltr" : "rtl"),
+    coverAlone: handoff?.coverAlone ?? true,
+    night: handoff?.night ?? false,
     signal: ctx.signal,
+    onNavigateWork: (targetWorkId, state = {}) => {
+      if (!targetWorkId) return;
+      pendingPagesHandoff = {
+        workId: String(targetWorkId),
+        mode: state.mode,
+        direction: state.direction,
+        coverAlone: state.coverAlone,
+        night: state.night,
+      };
+      ctx.navigate(`/reader/${encodeURIComponent(String(targetWorkId))}?page=0`);
+    },
   });
   const dispose = idempotentDispose(handle);
   ctx.onDispose(dispose);

@@ -16,7 +16,7 @@ function snapEdge(edge) {
 }
 
 export class WebtoonScroller {
-  constructor({ stage, apiBase, workId, workVersion, pageCount, pages = [], initialPage = 0, onPageChange }) {
+  constructor({ stage, apiBase, workId, workVersion, pageCount, pages = [], initialPage = 0, onPageChange, onScroll }) {
     this.stage = stage;
     this.apiBase = String(apiBase || "/api/v1").replace(/\/$/, "");
     this.workId = String(workId);
@@ -25,6 +25,7 @@ export class WebtoonScroller {
     this.pages = pages;
     this.current = Math.max(0, Math.min(initialPage, this.pageCount - 1));
     this.onPageChange = onPageChange;
+    this.onScrollCallback = onScroll ?? null;
     this.destroyed = false;
     this.programmaticLock = false;
     this.slots = [];
@@ -66,6 +67,7 @@ export class WebtoonScroller {
     }
     this.onScroll = () => {
       if (!this.programmaticLock) this.syncActivePage();
+      this.onScrollCallback?.();
     };
     this.stage.addEventListener("scroll", this.onScroll, { passive: true });
     if (this.current > 0) {

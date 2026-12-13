@@ -20,6 +20,7 @@
  */
 import { api } from "./api.js";
 import { WebtoonScroller } from "./reader_manga_webtoon.js";
+import { createMangaNeighborController } from "./reader_manga_nav.js";
 const DEFAULT_CEILING_BYTES = 150 * 1024 * 1024; // §A.1.7 strict ceiling
 const HUD_IDLE_MS = 2800; const PROGRESS_DEBOUNCE_MS = 700;
 /** U6-09: honour the OS reduced-motion preference in the JS camera physics. */
@@ -391,7 +392,7 @@ export async function mountMangaReader(options = {}) {
     view.spread = fallback; updateHud();
     if (view.textOverlay) {
       clearTextOverlay(); void maybeLoadTextOverlay();
-    } queueProgress();
+    } queueProgress(); neighborNav?.maybePrefetchNextWork();
     if (!silent) armHudIdle(); return true;
   }; const spreadPair = (page) => {
     const count = view.pageCount; if (view.mode !== 1 || view.direction === 2) return [page];
@@ -400,10 +401,18 @@ export async function mountMangaReader(options = {}) {
     const partner = pairStart + 1; return partner < count ? [pairStart, partner] : [page];
   }; const nextPage = () => {
     const pages = view.spread.read?.length ? view.spread.read : [view.page];
-    return goToPage(Math.min(view.pageCount - 1, Math.max(...pages) + 1)); };
+    const maxPage = Math.max(...pages);
+    if (maxPage >= view.pageCount - 1) {
+      if (neighborNav?.hasNext()) return neighborNav.navigate(1);
+      return goToPage(view.pageCount - 1);
+    }
+    if (view.mode === 2 && webtoon) { webtoon.scrollToPage(maxPage + 1); return true; }
+    return goToPage(Math.min(view.pageCount - 1, maxPage + 1)); };
   const previousPage = () => {
     const pages = view.spread.read?.length ? view.spread.read : [view.page];
-    return goToPage(Math.max(0, Math.min(...pages) - 1)); };
+    const minPage = Math.min(...pages);
+    if (view.mode === 2 && webtoon && minPage > 0) { webtoon.scrollToPage(minPage - 1); return true; }
+    return goToPage(Math.max(0, minPage - 1)); };
   let overlayRequest = 0; let overlayLoadedPage = -1;
   const textUrl = (page) => `${apiBase.replace(/\/$/, "")}/works/${encodeURIComponent(String(workId))}/pages/${page}/text`;
   const clearTextOverlay = () => {
@@ -463,40 +472,22 @@ export async function mountMangaReader(options = {}) {
   };
   let webtoon = null;
   let manifestPages = [];
-  let neighbors = null;
-  let nextPrefetched = false;
+  let neighborNav = null;
   const syncWebtoonMode = () => {
     const isWebtoon = view.mode === 2;
     element.classList.toggle("manga-reader--webtoon", isWebtoon);
     if (isWebtoon && !webtoon) {
       webtoon = new WebtoonScroller({
-        stage,
-        apiBase,
-        workId,
-        workVersion: work.fsMtimeNs ?? work.fs_mtime_ns ?? null,
-        pageCount: view.pageCount,
-        pages: manifestPages,
-        initialPage: view.page,
+        stage, apiBase, workId, workVersion: work.fsMtimeNs ?? work.fs_mtime_ns ?? null,
+        pageCount: view.pageCount, pages: manifestPages, initialPage: view.page,
         onPageChange: (idx) => {
-          view.page = idx;
-          updateHud();
-          queueProgress();
-          maybePrefetchNextWork();
+          view.page = idx; updateHud(); queueProgress();
+          neighborNav?.maybePrefetchNextWork(); neighborNav?.syncWebtoonBottom();
         },
+        onScroll: () => neighborNav?.syncWebtoonBottom(),
       });
     } else if (!isWebtoon && webtoon) {
-      webtoon.destroy();
-      webtoon = null;
-    }
-  };
-  const maybePrefetchNextWork = () => {
-    if (nextPrefetched || !neighbors?.next_work_id || view.page < Math.max(0, view.pageCount - 6)) return;
-    nextPrefetched = true;
-    const nextId = encodeURIComponent(String(neighbors.next_work_id));
-    const base = apiBase.replace(/\/$/, "");
-    void fetch(`${base}/works/${nextId}/page-manifest`, { credentials: "same-origin" }).catch(() => {});
-    for (let p = 0; p < 3; p += 1) {
-      void fetch(`${base}/works/${nextId}/pages/${p}?max_edge=1440`, { credentials: "same-origin" }).catch(() => {});
+      webtoon.destroy(); webtoon = null;
     }
   };
   const setMode = (mode) => {
@@ -665,8 +656,7 @@ export async function mountMangaReader(options = {}) {
         showHud(false);
       });
     } if (key === "[" || key === "]") {
-      return handled(() => element.dispatchEvent(new CustomEvent("luthesca:chapter-nav", {
-        bubbles: true, detail: { delta: key === "[" ? -1 : 1, chapter: 1 }, })));
+      return handled(() => neighborNav?.navigate(key === "[" ? -1 : 1));
     } };
   const onPageHide = () => {
     if (view.progressTimer) { clearTimeout(view.progressTimer); view.progressTimer = 0; } void flushProgress(true);
@@ -701,7 +691,11 @@ export async function mountMangaReader(options = {}) {
     const wasPan = panStart; pointers.delete(event.pointerId);
     if (pointers.size < 2) pinchStart = null; if (!wasPan) return;
     panStart = null; const dx = event.clientX - wasPan.x;
-    const dy = event.clientY - wasPan.y; if (ensureCamera().zoom <= 1.001 && Math.abs(dx) > SWIPE_THRESHOLD_PX && Math.abs(dx) > Math.abs(dy)) {
+    const dy = event.clientY - wasPan.y;
+    if (view.mode === 2 && dy < -SWIPE_THRESHOLD_PX && Math.abs(dy) > Math.abs(dx) && view.page >= view.pageCount - 1 && neighborNav?.hasNext() && neighborNav.canAdvanceFromWebtoonBottom()) {
+      suppressTapClickUntil = performance.now() + 350; neighborNav.navigate(1); return;
+    }
+    if (ensureCamera().zoom <= 1.001 && Math.abs(dx) > SWIPE_THRESHOLD_PX && Math.abs(dx) > Math.abs(dy)) {
       suppressTapClickUntil = performance.now() + 350; const forward = (dx < 0) !== isRtl();
       if (forward) nextPage(); else previousPage();
       return; }
@@ -712,7 +706,10 @@ export async function mountMangaReader(options = {}) {
     if (wasPan.tap) {
       suppressTapClickUntil = performance.now() + 350; handleTapZone(wasPan.tap); return; }
   }; const onWheel = (event) => {
-    if (!event.ctrlKey && ensureCamera().zoom <= 1.001) return; event.preventDefault();
+    if (!event.ctrlKey && ensureCamera().zoom <= 1.001) {
+      if (neighborNav?.handleUnzoomedWheel(event)) armHudIdle();
+      return;
+    } event.preventDefault();
     if (event.ctrlKey) {
       ensureCamera().zoom_at(1 - clamp(event.deltaY, -120, 120) * 0.002, 0, 0); } else {
       ensureCamera().pan_by(-event.deltaX, -event.deltaY); }
@@ -747,11 +744,12 @@ export async function mountMangaReader(options = {}) {
       }
     })
     .catch(() => { /* manifest optional */ });
-  const neighborsUrl = `${apiBase.replace(/\/$/, "")}/works/${encodeURIComponent(String(workId))}/neighbors`;
-  void fetch(neighborsUrl, { credentials: "same-origin", signal: options.signal })
-    .then((resp) => (resp.ok ? resp.json() : null))
-    .then((data) => { if (data && !view.destroyed) neighbors = data; })
-    .catch(() => {});
+  neighborNav = createMangaNeighborController({
+    apiBase, workId, element, stage, signal: options.signal,
+    getView: () => view, getModeId: () => MODE_BY_VALUE.get(view.mode)?.id ?? "single",
+    flushProgress: () => { if (view.progressTimer) { clearTimeout(view.progressTimer); view.progressTimer = 0; } void flushProgress(true); },
+    onNavigateWork: options.onNavigateWork, nextPage, previousPage,
+  });
   syncWebtoonMode();
   queueProgress(); const controller = {
     element, root,

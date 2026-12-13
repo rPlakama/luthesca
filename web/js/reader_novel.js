@@ -379,6 +379,10 @@ class NovelReader {
   scrollByViewport(direction) {
     if (this.mode === "paginated") return this.turnPage(direction);
     if (!this.stage) return undefined;
+    if (direction > 0 && this.stage.scrollTop + this.stage.clientHeight >= this.stage.scrollHeight - 4) {
+      const next = chapterNavigation(this.work, this.chapterIdx).next;
+      if (next !== null) { void this.setChapter(next, { position: "start" }); return undefined; }
+    }
     return this.stage.scrollBy({ top: Math.round(this.stage.clientHeight * 0.85) * direction, behavior: "instant" });
   }
 
@@ -570,9 +574,10 @@ class NovelReader {
   /** Zero-reflow HUD page-label update for instant GPU page turns. */
   syncPageHudFast() {
     if (!this.hudRefs) return;
+    const nav = chapterNavigation(this.work, this.chapterIdx);
     this.hudRefs.pageLabel.textContent = `${this.pageIdx + 1} / ${this.pageCount}`;
-    this.hudRefs.prevPageButton.disabled = this.pageIdx <= 0;
-    this.hudRefs.nextPageButton.disabled = this.pageIdx >= this.pageCount - 1;
+    this.hudRefs.prevPageButton.disabled = this.pageIdx <= 0 && nav.previous === null;
+    this.hudRefs.nextPageButton.disabled = this.pageIdx >= this.pageCount - 1 && nav.next === null;
     this.shell.dataset.page = String(this.pageIdx + 1);
   }
 
@@ -605,12 +610,13 @@ class NovelReader {
     if (this.mode !== "paginated") return this.scrollByViewport(delta);
     const target = this.pageIdx + delta;
     if (target >= 0 && target < this.pageCount) return this.goToPage(target);
+    const nav = chapterNavigation(this.work, this.chapterIdx);
     if (delta > 0) {
-      if (this.chapterIdx < this.chapterCount()) { void this.setChapter(this.chapterIdx + 1, { position: "start" }); return this.pageIdx; }
+      if (nav.next !== null) { void this.setChapter(nav.next, { position: "start" }); return this.pageIdx; }
       this.setStatus("You have reached the end of this book.");
       return this.pageIdx;
     }
-    if (this.chapterIdx > 1) { void this.setChapter(this.chapterIdx - 1, { position: "end" }); return this.pageIdx; }
+    if (nav.previous !== null) { void this.setChapter(nav.previous, { position: "end" }); return this.pageIdx; }
     this.setStatus("You are at the start of this book.");
     return this.pageIdx;
   }
@@ -755,7 +761,11 @@ class NovelReader {
     const anchor = preSampledAnchor ?? (this.phase === "ready" ? (this.currentAnchor() ?? this.lastAnchor) : this.lastAnchor);
     const chapterPct = clamp(anchor?.pct ?? 0, 0, 1);
     const workPct = workProgression(this.work?.chapters, this.chapterIdx, chapterPct);
-    syncHud(this.hudRefs, { mode: this.mode, pageIdx: this.pageIdx, pageCount: this.pageCount, pct: workPct });
+    const nav = chapterNavigation(this.work, this.chapterIdx);
+    syncHud(this.hudRefs, {
+      mode: this.mode, pageIdx: this.pageIdx, pageCount: this.pageCount, pct: workPct,
+      hasPrevChapter: nav.previous !== null, hasNextChapter: nav.next !== null,
+    });
     this.shell.dataset.page = String(this.pageIdx + 1);
   }
 

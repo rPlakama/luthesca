@@ -261,7 +261,7 @@ export function syncSettingsControls(settings, typography) {
 }
 
 /** Reflects reader state into the floating HUD (mode/page/percent). */
-export function syncHud(refs, { mode, pageIdx, pageCount, pct }) {
+export function syncHud(refs, { mode, pageIdx, pageCount, pct, hasPrevChapter = false, hasNextChapter = false }) {
   const paginated = mode === "paginated";
   const iconName = paginated ? "pages" : "scroll";
   if (refs.modeButton.dataset.icon !== iconName) {
@@ -274,8 +274,8 @@ export function syncHud(refs, { mode, pageIdx, pageCount, pct }) {
   for (const node of [refs.prevPageButton, refs.nextPageButton, refs.pageLabel]) node.hidden = !paginated;
   refs.percentLabel.hidden = paginated;
   refs.pageLabel.textContent = `${pageIdx + 1} / ${pageCount}`;
-  refs.prevPageButton.disabled = pageIdx <= 0;
-  refs.nextPageButton.disabled = pageIdx >= pageCount - 1;
+  refs.prevPageButton.disabled = pageIdx <= 0 && !hasPrevChapter;
+  refs.nextPageButton.disabled = pageIdx >= pageCount - 1 && !hasNextChapter;
   const percent = Math.round(clampPercent(pct) * 100);
   refs.percentLabel.textContent = `${percent}%`;
   refs.percentLabel.setAttribute("aria-valuenow", String(percent));
