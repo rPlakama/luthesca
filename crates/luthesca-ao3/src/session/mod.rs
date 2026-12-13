@@ -251,14 +251,20 @@ impl AccountSession {
             return Ok(self.state);
         }
 
-        let username = match username_hint.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(u) => u.to_string(),
+        let (username, discovered_csrf) = match username_hint.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(u) => (u.to_string(), None),
             None => self.discover_username_from_jar(&jar).await?,
         };
         self.ao3_username = username;
         self.client.set_jar(jar);
-        self.state = SessionState::Imported;
-        self.finish_validation().await
+        if let Some(token) = discovered_csrf {
+            self.csrf = Some(SecretString::new(token));
+            self.verified_at = Some(now_secs());
+        }
+        // Save immediately without firing extra validation bursts that trigger AO3 429s;
+        // users can verify connectivity anytime via Ping Account.
+        self.state = SessionState::Active;
+        Ok(self.state)
     }
 
     pub async fn login_password(
@@ -522,24 +528,31 @@ impl AccountSession {
         }
     }
 
-    async fn discover_username_from_jar(&mut self, jar: &Jar) -> Result<String> {
+    async fn discover_username_from_jar(&mut self, jar: &Jar) -> Result<(String, Option<String>)> {
         let saved_jar = self.client.jar().clone();
         self.client.set_jar(jar.clone());
         let result = self.client.get("/").await;
         self.client.set_jar(saved_jar);
         let response = result?;
+        if response.status == 429 {
+            return Err(Ao3Error::RateLimited {
+                retry_after: response.retry_after,
+            });
+        }
         if response.status != 200 {
             return Err(Ao3Error::Validation(format!(
-                "could not detect AO3 login from cookie file (HTTP {})",
+                "could not detect AO3 login from cookie file (HTTP {}) — provide your AO3 username to save without a live check",
                 response.status
             )));
         }
-        logged_in_account_from_html(&response.body).ok_or_else(|| {
+        let username = logged_in_account_from_html(&response.body).ok_or_else(|| {
             Ao3Error::Validation(
                 "could not detect AO3 username from cookie file — provide username explicitly"
                     .into(),
             )
-        })
+        })?;
+        let csrf = csrf_token_from_html(&response.body);
+        Ok((username, csrf))
     }
 
     async fn finish_validation(&mut self) -> Result<SessionState> {
@@ -547,28 +560,18 @@ impl AccountSession {
         if probed != SessionState::Active {
             return Ok(probed);
         }
-        let probed_csrf = self.csrf.as_ref().map(|t| t.expose().to_string());
+        if self.csrf.is_some() {
+            self.state = SessionState::Active;
+            self.verified_at = Some(now_secs());
+            return Ok(SessionState::Active);
+        }
         match self.fetch_csrf().await {
             Ok(()) => {
                 self.state = SessionState::Active;
                 self.verified_at = Some(now_secs());
-                let _ = self.ensure_pseuds().await;
                 Ok(SessionState::Active)
             }
             Err(err) => {
-                if let Some(token) = probed_csrf
-                    && matches!(
-                        err,
-                        Ao3Error::RateLimited { .. }
-                            | Ao3Error::BlockedByEdge { .. }
-                            | Ao3Error::Http(_)
-                    )
-                {
-                    self.csrf = Some(SecretString::new(token));
-                    self.state = SessionState::Active;
-                    self.verified_at = Some(now_secs());
-                    return Ok(SessionState::Active);
-                }
                 // Never wipe stored cookies on transient/upstream failures; preserve
                 // the saved session so the user can test with Ping Account.
                 self.state = SessionState::Imported;
@@ -684,8 +687,9 @@ impl AccountSession {
                     return Err(Ao3Error::UpstreamChanged("empty login redirect".into()));
                 }
                 self.ao3_username = decoded;
-                self.state = SessionState::Imported;
-                self.finish_validation().await
+                self.state = SessionState::Active;
+                self.verified_at = Some(now_secs());
+                Ok(SessionState::Active)
             }
             _ => {
                 self.wipe();

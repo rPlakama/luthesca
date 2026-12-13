@@ -521,6 +521,12 @@ export async function renderAo3Session(ctx) {
       }),
     );
 
+    const cookieUserInput = h("input", {
+      class: "text-field",
+      id: "ao3-cookies-user",
+      type: "text",
+      attrs: { placeholder: "Optional AO3 username (skips live lookup if rate-limited)", autocomplete: "username" },
+    });
     const cookieInput = h("textarea", {
       class: "textarea-field ao3-mono",
       id: "ao3-cookies-input",
@@ -547,8 +553,12 @@ export async function renderAo3Session(ctx) {
     });
 
     const cookieError = h("p", { class: "form-error", attrs: { role: "alert" }, hidden: true });
-    const importBtn = button("Import & verify cookies", { variant: "filled", icon: "upload", type: "submit" });
+    const importBtn = button("Import cookies", { variant: "filled", icon: "upload", type: "submit" });
     const cookieForm = h("form", { class: "stack", attrs: { novalidate: "" } },
+      h("div", { class: "field" },
+        h("label", { class: "field__label", attrs: { for: "ao3-cookies-user" }, text: "AO3 username (optional)" }),
+        cookieUserInput,
+      ),
       h("div", { class: "field" },
         h("label", { class: "field__label", attrs: { for: "ao3-cookies-file" }, text: "Load cookies.txt file (optional)" }),
         fileInput,
@@ -564,6 +574,7 @@ export async function renderAo3Session(ctx) {
       event.preventDefault();
       cookieError.hidden = true;
       const raw = String(cookieInput.value ?? "").trim();
+      const usernameHint = String(cookieUserInput.value ?? "").trim();
       if (!raw) {
         cookieError.textContent = "Paste your AO3 cookies.txt content or Cookie header first.";
         cookieError.hidden = false;
@@ -572,9 +583,11 @@ export async function renderAo3Session(ctx) {
       }
       importBtn.disabled = true;
       try {
-        await api.ao3.session.importCookies({ cookies: raw });
+        const payload = usernameHint ? { cookies: raw, username_hint: usernameHint } : { cookies: raw };
+        await api.ao3.session.importCookies(payload);
         cookieInput.value = "";
-        ctx.shell.notify("AO3 cookies imported and verified");
+        cookieUserInput.value = "";
+        ctx.shell.notify("AO3 cookies saved");
         await load();
       } catch (error) {
         cookieError.textContent = ao3ErrorText(error);
