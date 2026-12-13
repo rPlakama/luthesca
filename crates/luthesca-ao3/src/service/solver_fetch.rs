@@ -21,6 +21,25 @@ use super::Ao3Service;
 const CLEARANCE_TTL_SECS: i64 = 25 * 60;
 
 impl Ao3Service {
+    /// Ensures the account session has fresh Cloudflare clearance when
+    /// FlareSolverr is enabled, so direct write POST/DELETEs don't get 403'd.
+    pub(crate) async fn ensure_solver_clearance(&self, account_id: i64) {
+        let cfg = self.config();
+        if !SolverMode::parse_str(&cfg.flaresolverr_mode).is_enabled() {
+            return;
+        }
+        let needs_clearance = match self.get_or_load_session(account_id).await {
+            Ok(sess_arc) => {
+                let sess = sess_arc.lock().await;
+                !sess.client().has_active_clearance()
+            }
+            Err(_) => false,
+        };
+        if needs_clearance {
+            let _ = self.try_solve_get(Some(account_id), "/", &cfg).await;
+        }
+    }
+
     pub(crate) async fn fetch_get(&self, account_id: Option<i64>, path: &str) -> Result<Response> {
         let cfg = self.config();
         if SolverMode::parse_str(&cfg.flaresolverr_mode).is_enabled()

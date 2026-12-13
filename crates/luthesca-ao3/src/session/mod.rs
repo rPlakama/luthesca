@@ -6,6 +6,7 @@
 mod csrf;
 
 use std::fmt;
+use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
@@ -73,6 +74,18 @@ pub struct SessionStatus {
     pub state: SessionState,
     pub pseuds: Vec<Pseud>,
     pub updated_at: Option<i64>,
+    pub verified_at: Option<i64>,
+}
+
+/// Live connectivity check result for `POST /api/v1/ao3/session/ping`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionPingResult {
+    pub ok: bool,
+    pub ao3_username: Option<String>,
+    pub state: SessionState,
+    pub status_code: Option<u16>,
+    pub latency_ms: u64,
+    pub message: String,
     pub verified_at: Option<i64>,
 }
 
@@ -349,13 +362,120 @@ impl AccountSession {
         if self.state == SessionState::Active && self.csrf.is_some() {
             return Ok(SessionState::Active);
         }
-        if matches!(self.state, SessionState::Imported | SessionState::Blocked)
-            && self.client.jar().is_complete()
-            && !self.ao3_username.is_empty()
-        {
+        if !self.ao3_username.is_empty() && self.client.jar().is_complete() {
             return self.finish_validation().await;
         }
         Ok(self.state)
+    }
+
+    /// Actively pings AO3 to verify that the stored account session is reachable
+    /// and authenticated, without wiping stored cookies on transient failures.
+    pub async fn ping(&mut self) -> SessionPingResult {
+        let started = Instant::now();
+        if self.ao3_username.is_empty() || !self.client.jar().is_complete() {
+            return SessionPingResult {
+                ok: false,
+                ao3_username: (!self.ao3_username.is_empty()).then(|| self.ao3_username.clone()),
+                state: self.state,
+                status_code: None,
+                latency_ms: 0,
+                message: "No AO3 account cookies configured. Import cookies or sign in first."
+                    .into(),
+                verified_at: self.verified_at,
+            };
+        }
+
+        let path = format!(
+            "/users/{}/subscriptions",
+            percent_encode(&self.ao3_username, SpaceMode::Percent20)
+        );
+        let response = match self.client.get(&path).await {
+            Ok(resp) => resp,
+            Err(err) => {
+                let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                return SessionPingResult {
+                    ok: false,
+                    ao3_username: Some(self.ao3_username.clone()),
+                    state: self.state,
+                    status_code: None,
+                    latency_ms,
+                    message: format!("Could not reach AO3: {err}"),
+                    verified_at: self.verified_at,
+                };
+            }
+        };
+        let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        if response.jar_changed {
+            self.csrf = None;
+        }
+
+        match response.status {
+            200 => {
+                if let Some(token) = csrf_token_from_html(&response.body) {
+                    self.csrf = Some(SecretString::new(token));
+                }
+                self.state = SessionState::Active;
+                self.verified_at = Some(now_secs());
+                let _ = self.ensure_pseuds().await;
+                SessionPingResult {
+                    ok: true,
+                    ao3_username: Some(self.ao3_username.clone()),
+                    state: self.state,
+                    status_code: Some(200),
+                    latency_ms,
+                    message: format!("Connected to AO3 as {}", self.ao3_username),
+                    verified_at: self.verified_at,
+                }
+            }
+            302 | 303 => {
+                let msg = if response.location_contains("/lost_cookie") {
+                    "AO3 reported missing session cookies (/lost_cookie). Re-import cookies if needed."
+                } else if response.location_contains("/users/login") {
+                    "AO3 redirected to login — stored cookies were not accepted. Re-import cookies if needed."
+                } else {
+                    "AO3 returned an unexpected redirect while checking the account."
+                };
+                SessionPingResult {
+                    ok: false,
+                    ao3_username: Some(self.ao3_username.clone()),
+                    state: self.state,
+                    status_code: Some(response.status),
+                    latency_ms,
+                    message: msg.into(),
+                    verified_at: self.verified_at,
+                }
+            }
+            429 => SessionPingResult {
+                ok: false,
+                ao3_username: Some(self.ao3_username.clone()),
+                state: self.state,
+                status_code: Some(429),
+                latency_ms,
+                message: "AO3 rate limited the check (HTTP 429). Try again shortly.".into(),
+                verified_at: self.verified_at,
+            },
+            403 | 503 => SessionPingResult {
+                ok: false,
+                ao3_username: Some(self.ao3_username.clone()),
+                state: self.state,
+                status_code: Some(response.status),
+                latency_ms,
+                message: format!(
+                    "AO3 edge/Cloudflare blocked the check (HTTP {}).",
+                    response.status
+                ),
+                verified_at: self.verified_at,
+            },
+            status => SessionPingResult {
+                ok: false,
+                ao3_username: Some(self.ao3_username.clone()),
+                state: self.state,
+                status_code: Some(status),
+                latency_ms,
+                message: format!("AO3 returned HTTP {status} during account check."),
+                verified_at: self.verified_at,
+            },
+        }
     }
 
     pub fn logout_local(&mut self) {
@@ -449,22 +569,9 @@ impl AccountSession {
                     self.verified_at = Some(now_secs());
                     return Ok(SessionState::Active);
                 }
-                match err {
-                    Ao3Error::LoggedOut => {
-                        self.client.set_jar(Jar::new());
-                        self.state = SessionState::LoggedOut;
-                    }
-                    Ao3Error::SessionIncomplete => {
-                        self.client.set_jar(Jar::new());
-                        self.state = SessionState::SessionIncomplete;
-                    }
-                    Ao3Error::BlockedByEdge { .. } => {
-                        self.state = SessionState::Blocked;
-                    }
-                    _ => {
-                        self.state = SessionState::Imported;
-                    }
-                }
+                // Never wipe stored cookies on transient/upstream failures; preserve
+                // the saved session so the user can test with Ping Account.
+                self.state = SessionState::Imported;
                 self.csrf = None;
                 Err(err)
             }
@@ -514,7 +621,6 @@ impl AccountSession {
                 });
             }
             403 | 503 => {
-                self.state = SessionState::Blocked;
                 self.csrf = None;
                 return Err(Ao3Error::BlockedByEdge {
                     status: response.status,
@@ -532,8 +638,10 @@ impl AccountSession {
             state,
             SessionState::SessionIncomplete | SessionState::LoggedOut
         ) {
-            self.client.set_jar(Jar::new());
+            // Preserve stored cookies (sessions do not auto-expire locally);
+            // surface the probe outcome without wiping the jar.
             self.csrf = None;
+            return Ok(state);
         }
         self.state = state;
         if self.state == SessionState::Active && self.csrf.is_none() {

@@ -50,9 +50,21 @@ pub struct AuditEntry {
     pub created_at: i64,
 }
 
+fn deserialize_opt_i64<'de, D>(deserializer: D) -> std::result::Result<Option<i64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let val: Option<serde_json::Value> = Option::deserialize(deserializer)?;
+    Ok(match val {
+        Some(serde_json::Value::Number(n)) => n.as_i64(),
+        Some(serde_json::Value::String(s)) => s.trim().parse::<i64>().ok(),
+        _ => None,
+    })
+}
+
 #[derive(Deserialize, Default)]
 struct SuccessEnvelope {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_i64")]
     item_id: Option<i64>,
     #[serde(default)]
     item_success_message: Option<String>,
@@ -156,12 +168,26 @@ pub async fn kudos(session: &mut AccountSession, work_id: &str) -> Result<KudosO
             already: false,
             message: None,
         }),
+        302 | 303
+            if !response.location_contains("/users/login")
+                && !response.location_contains("/auth_error")
+                && !response.location_contains("/lost_cookie") =>
+        {
+            Ok(KudosOutcome {
+                already: false,
+                message: None,
+            })
+        }
         422 => {
             let parsed: ErrorMessageEnvelope =
                 serde_json::from_str(&response.body).unwrap_or_default();
-            let message = parsed
-                .error_message
-                .unwrap_or_else(|| "AO3 rejected the kudos".to_string());
+            let message = parsed.error_message.unwrap_or_else(|| {
+                if response.body.contains("already left kudos") {
+                    "You have already left kudos here.".to_string()
+                } else {
+                    "AO3 rejected the kudos".to_string()
+                }
+            });
             if message.contains("already left kudos") {
                 Ok(KudosOutcome {
                     already: true,
@@ -212,6 +238,16 @@ pub async fn subscribe(
             Ok(SubscribeOutcome {
                 item_id: parsed.item_id,
                 message: parsed.item_success_message,
+            })
+        }
+        302 | 303
+            if !response.location_contains("/users/login")
+                && !response.location_contains("/auth_error")
+                && !response.location_contains("/lost_cookie") =>
+        {
+            Ok(SubscribeOutcome {
+                item_id: None,
+                message: None,
             })
         }
         422 => {

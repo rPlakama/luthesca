@@ -181,11 +181,11 @@ export async function renderAo3Reader(ctx) {
     clear(writeControlsWrap);
     if (!writesAllowed()) return;
 
-    const runToggle = async (btn, fn, okMsg) => {
+    const runToggle = async (btn, fn, fallbackMsg) => {
       btn.disabled = true;
       try {
-        await fn();
-        ctx.shell.notify(okMsg);
+        const msg = await fn();
+        ctx.shell.notify(msg || fallbackMsg);
         renderWriteControls();
       } catch (error) {
         ctx.shell.notify(ao3ErrorText(error), { error: true });
@@ -197,8 +197,9 @@ export async function renderAo3Reader(ctx) {
       variant: work.userState.kudosed ? "tonal" : "outlined",
       attrs: { disabled: work.userState.kudosed ? "" : null },
       onClick: () => runToggle(kudosBtn, async () => {
-        await api.ao3.kudos(work.id);
+        const res = await api.ao3.kudos(work.id);
         work.userState.kudosed = true;
+        return res?.outcome?.already ? (res?.outcome?.message || "You already left kudos on AO3") : "Kudos sent on AO3";
       }, "Kudos sent on AO3"),
     });
 
@@ -206,13 +207,14 @@ export async function renderAo3Reader(ctx) {
       variant: work.userState.subscribed ? "tonal" : "outlined",
       onClick: () => runToggle(subBtn, async () => {
         if (work.userState.subscribed) {
-          await api.ao3.unsubscribe(work.id);
+          const res = await api.ao3.unsubscribe(work.id);
           work.userState.subscribed = false;
-        } else {
-          await api.ao3.subscribe(work.id);
-          work.userState.subscribed = true;
+          return res?.message || "Unsubscribed from work";
         }
-      }, work.userState.subscribed ? "Unsubscribed" : "Subscribed"),
+        const res = await api.ao3.subscribe(work.id, { title: work.title });
+        work.userState.subscribed = true;
+        return res?.outcome?.message || "Subscribed to work";
+      }, "Subscription updated"),
     });
 
     const bmBtn = button(work.userState.bookmarkId ? "Bookmarked" : "Bookmark", {

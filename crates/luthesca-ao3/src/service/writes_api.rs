@@ -52,6 +52,7 @@ impl Ao3Service {
     pub async fn kudos(&self, account_id: i64, work_id: &str) -> Result<KudosOutcome> {
         self.ensure_writes_enabled()?;
         self.governor.begin("kudos").await?;
+        self.ensure_solver_clearance(account_id).await;
         let sess_arc = self.get_or_load_session(account_id).await?;
         let mut sess = sess_arc.lock().await;
         if !sess.ensure_active().await?.is_usable() {
@@ -73,6 +74,15 @@ impl Ao3Service {
                 .bind(now_secs())
                 .execute(self.db.pool())
                 .await;
+                if !outcome.already {
+                    let _ = sqlx::query(
+                        "UPDATE ao3_works SET kudos = kudos + 1 \
+                         WHERE work_id = ? AND kudos IS NOT NULL",
+                    )
+                    .bind(work_id)
+                    .execute(self.db.pool())
+                    .await;
+                }
             }
             Err(err) => {
                 if let Ao3Error::RateLimited { retry_after } = err {
@@ -106,6 +116,7 @@ impl Ao3Service {
             Ao3Error::Validation(format!("unsupported subscription kind: {kind}"))
         })?;
         self.governor.begin("subscribe").await?;
+        self.ensure_solver_clearance(account_id).await;
         let sess_arc = self.get_or_load_session(account_id).await?;
         let mut sess = sess_arc.lock().await;
         if !sess.ensure_active().await?.is_usable() {
@@ -174,6 +185,7 @@ impl Ao3Service {
     ) -> Result<Option<String>> {
         self.ensure_writes_enabled()?;
         self.governor.begin("unsubscribe").await?;
+        self.ensure_solver_clearance(account_id).await;
         let sess_arc = self.get_or_load_session(account_id).await?;
         let mut sess = sess_arc.lock().await;
         if !sess.ensure_active().await?.is_usable() {

@@ -6,10 +6,9 @@ use crate::client::Response;
 use crate::consts;
 use crate::crypto::SecretString;
 use crate::error::{Ao3Error, Result};
-use crate::jar::Jar;
 use crate::parser::parse::{SpaceMode, csrf_token_from_html, percent_encode};
 
-use super::{AccountSession, SessionState};
+use super::AccountSession;
 
 #[derive(Deserialize)]
 struct TokenDispenser {
@@ -139,13 +138,12 @@ impl AccountSession {
                 Ok(())
             }
             302 | 303 => {
+                if self.try_csrf_from_html().await {
+                    return Ok(());
+                }
                 if response.location_contains("/lost_cookie") {
-                    self.state = SessionState::SessionIncomplete;
-                    self.client.set_jar(Jar::new());
                     return Err(Ao3Error::SessionIncomplete);
                 }
-                self.state = SessionState::LoggedOut;
-                self.client.set_jar(Jar::new());
                 Err(Ao3Error::LoggedOut)
             }
             status @ (403 | 404 | 429 | 503) => {

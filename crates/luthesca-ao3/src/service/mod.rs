@@ -27,7 +27,7 @@ use crate::images::{CachedImage, ImageFetcher, load_cached_image, rewrite_image_
 use crate::parser::comments::{ParsedComments, parse_comments_page};
 use crate::parser::html::sanitize_userstuff_html;
 use crate::parser::work::{Chapter, WorkPage, parse_work_page};
-use crate::session::{AccountSession, SessionStatus};
+use crate::session::{AccountSession, SessionPingResult, SessionStatus};
 use crate::solver::{Solver, SolverDiagnostics, SolverGate, SolverMode, SolverStatus};
 use crate::time::now_secs;
 use crate::translate::jobs::TranslationRunner;
@@ -287,6 +287,19 @@ impl Ao3Service {
         sess.save_to_db(self.db.pool(), self.cipher.as_ref())
             .await?;
         Ok(sess.status())
+    }
+
+    /// Actively pings AO3 to check whether the stored account session is connected.
+    pub async fn ping_session(&self, account_id: i64) -> Result<(SessionPingResult, SessionStatus)> {
+        let _cfg = self.ensure_enabled()?;
+        let sess_arc = self.get_or_load_session(account_id).await?;
+        let mut sess = sess_arc.lock().await;
+        let ping = sess.ping().await;
+        if ping.ok {
+            let _ = sess.save_to_db(self.db.pool(), self.cipher.as_ref()).await;
+        }
+        let status = sess.status();
+        Ok((ping, status))
     }
 
     /// Fetches a work (from SQLite cache unless `force_refresh` is true, or

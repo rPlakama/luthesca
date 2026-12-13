@@ -51,7 +51,7 @@ pub use service::{
     CachedWorksFilter, CommentEditGuard, ContinueReadingItem, LiveListKind, LiveListPayload,
     ReadingProgress, TagWorksResult, unescape_ao3_tag_param,
 };
-pub use session::{SessionState, SessionStatus};
+pub use session::{SessionPingResult, SessionState, SessionStatus};
 pub use solver::{Solver, SolverDiagnostics, SolverMode, SolverStatus, validate_solver_url};
 pub use translate::jobs::{TranslationJobState, TranslationProgress};
 pub use translate::prefs::{TranslationPrefsUpdate, TranslationPrefsView};

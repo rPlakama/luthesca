@@ -13,7 +13,7 @@
 
 import { api } from "../api.js";
 import { badge, button, clear, emptyState, errorState, formatCount, formatTime, h, svg } from "./ui.js";
-import { ao3ErrorText, normalizeAo3Work, normalizeSession, renderSessionBanner } from "./ao3_session.js";
+import { ao3ErrorText, normalizeAo3Work, normalizeSession, renderSessionBanner, runAo3Ping } from "./ao3_session.js";
 import { openTranslateSettingsDialog } from "./ao3_translate.js";
 import { renderAo3WorkCard, tagHref } from "./ao3_cards.js";
 import {
@@ -161,6 +161,19 @@ export async function renderAo3(ctx) {
     ctx.navigate(`/ao3/works/${encodeURIComponent(id)}`);
   });
 
+  const pingAccountBtn = session.usable
+    ? button("Ping Account", {
+      variant: "outlined",
+      icon: "refresh",
+      onClick: async () => {
+        pingAccountBtn.disabled = true;
+        try { const r = await runAo3Ping(); ctx.shell.notify(r.text, { error: !r.ok }); }
+        catch (error) { ctx.shell.notify(ao3ErrorText(error), { error: true }); }
+        finally { pingAccountBtn.disabled = false; }
+      },
+    })
+    : null;
+
   const header = h("header", { class: "page-header" },
     h("div", { class: "page-header__text" },
       h("h1", { class: "page-title", text: "Archive of Our Own" }),
@@ -171,6 +184,7 @@ export async function renderAo3(ctx) {
       ctx.features?.ao3TranslationEnabled
         ? button("Translation", { variant: "outlined", icon: "settings", onClick: () => openTranslateSettingsDialog(ctx) })
         : null,
+      pingAccountBtn,
       button(session.usable ? `@${session.username || "AO3"}` : "AO3 Account", {
         variant: session.usable ? "tonal" : "filled",
         icon: "account",
@@ -244,7 +258,7 @@ export async function renderAo3(ctx) {
   /* ---- 1. Cached Library (2-column browse + local facet sidebar) ---- */
   async function renderCachedTab() {
     const listWrap = h("div", { class: "ao3-work-list" });
-    const sidebarSlot = h("div");
+    const sidebarSlot = h("div", { class: "ao3-browse-sidebar" });
     const layout = h("div", { class: "ao3-browse-layout" },
       h("div", { class: "ao3-browse-main" }, listWrap),
       sidebarSlot,

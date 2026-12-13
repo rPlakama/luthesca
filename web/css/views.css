@@ -432,17 +432,16 @@
   min-inline-size: 0;
 }
 
-/* Fixed-page reader: the canvas engine owns the viewport-sized stage/HUD. */
+/* Fixed-page reader: full-viewport immersive stage matching the novel reader. */
 .reader-mount--pages {
-  block-size: calc(100dvh - 72px);
-  min-block-size: 420px;
+  position: fixed;
+  inset: 0;
+  z-index: 45;
+  inline-size: 100%;
+  block-size: 100dvh;
+  min-block-size: 0;
+  overflow: hidden;
   background: var(--md-sys-color-surface-container-lowest);
-}
-
-@media (max-width: 599.98px) {
-  .reader-mount--pages {
-    block-size: calc(100dvh - 64px);
-  }
 }
 
 /* Reflowable reader: natural height, document scroll (§B.1.4 capped measure). */

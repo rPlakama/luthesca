@@ -671,7 +671,7 @@ export async function mountMangaReader(options = {}) {
   const onPageHide = () => {
     if (view.progressTimer) { clearTimeout(view.progressTimer); view.progressTimer = 0; } void flushProgress(true);
   }; const onResize = () => {
-    send("layout", { width: stage.clientWidth, height: stage.clientHeight, dpr: devicePixelRatio || 1 });
+    send("layout", { width: Math.max(1, Math.round(stage.clientWidth || window.innerWidth)), height: Math.max(1, Math.round(stage.clientHeight || window.innerHeight)), dpr: devicePixelRatio || 1 });
     if (view.textOverlay) void maybeLoadTextOverlay(); applyCameraTransform();
   }; const onVisibility = () => {
     if (document.visibilityState === "hidden") onPageHide(); };
@@ -724,6 +724,9 @@ export async function mountMangaReader(options = {}) {
   stage.addEventListener("pointermove", onPointerMove); stage.addEventListener("pointerup", onPointerUp);
   stage.addEventListener("pointercancel", onPointerUp); stage.addEventListener("wheel", onWheel, { passive: false });
   stage.addEventListener("dblclick", onDoubleClick); window.addEventListener("resize", onResize);
+  const stageObserver = typeof ResizeObserver === "function" ? new ResizeObserver(onResize) : null;
+  stageObserver?.observe(stage); window.visualViewport?.addEventListener("resize", onResize);
+  if (root.classList.contains("reader-mount--pages")) document.documentElement.classList.add("manga-reader-open");
   const onOnline = () => { if (view.progressDirty && !view.destroyed) void flushProgress(false); };
   window.addEventListener("online", onOnline); window.addEventListener("pagehide", onPageHide); document.addEventListener("visibilitychange", onVisibility);
   wireMenus();
@@ -780,6 +783,8 @@ export async function mountMangaReader(options = {}) {
     if (view.progressDirty) { view.progressTimer = 0; void flushProgress(true); }
     webtoon?.destroy(); webtoon = null;
     cancelAnimationFrame(animationFrame); window.removeEventListener("resize", onResize);
+    stageObserver?.disconnect(); window.visualViewport?.removeEventListener("resize", onResize);
+    document.documentElement.classList.remove("manga-reader-open");
     window.removeEventListener("online", onOnline); window.removeEventListener("pagehide", onPageHide); document.removeEventListener("visibilitychange", onVisibility);
     document.removeEventListener("keydown", onKeyDown); for (const pointerId of [...pointers.keys()]) {
       try { stage.releasePointerCapture?.(pointerId); } catch { /* released */ } }

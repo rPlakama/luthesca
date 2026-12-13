@@ -159,9 +159,11 @@ export async function loadReaderChapter(reader, chapterIdx, { restore = false } 
   reader.pageIdx = 0;
   renderReaderProse(reader);
   reader.applySessionMetrics();
-  if (reader.backend === "wasm" && typeof reader.session.setBlocks === "function") {
+  if (reader.backend === "wasm") {
+    reader.session.loadChapter(reader.chapterIdx, reader.html);
+  } else if (typeof reader.session.setBlocks === "function") {
     reader.session.setBlocks(reader.chapter.blocks);
-  } else if (reader.backend === "wasm" && !reader.chapter) {
+  } else {
     reader.session.loadChapter(reader.chapterIdx, reader.html);
   }
   reader.pendingRestore = restore ? progressAnchorOf(reader.opts.progress) : null;

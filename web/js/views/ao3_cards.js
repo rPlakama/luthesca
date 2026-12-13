@@ -151,11 +151,62 @@ export function renderAo3WorkCard(work, ctx, opts = {}) {
     card.append(tagFlow);
   }
 
-  // Sanitized summary snippet
+  // Sanitized summary snippet (click-to-expand when truncated)
   if (work.summary) {
+    let expanded = false;
+    const summaryWrap = h("div", { class: "ao3-work-card__summary-wrap" });
     const snippet = h("div", { class: "ao3-work-card__summary" });
     renderSanitizedHtml(snippet, work.summary);
-    card.append(snippet);
+
+    const toggleBtn = h("button", {
+      class: "ao3-work-card__summary-toggle",
+      type: "button",
+      attrs: { "aria-expanded": "false" },
+      text: "Show more",
+      hidden: true,
+    });
+
+    const syncSummaryState = () => {
+      summaryWrap.classList.toggle("is-expanded", expanded);
+      toggleBtn.setAttribute("aria-expanded", String(expanded));
+      toggleBtn.textContent = expanded ? "Show less" : "Show more";
+    };
+
+    const toggleSummary = () => {
+      if (!summaryWrap.classList.contains("is-expandable") && !expanded) return;
+      expanded = !expanded;
+      syncSummaryState();
+    };
+
+    const measureOverflow = () => {
+      if (expanded) return;
+      const overflows = snippet.scrollHeight > snippet.clientHeight + 2;
+      summaryWrap.classList.toggle("is-expandable", overflows);
+      toggleBtn.hidden = !overflows;
+    };
+
+    toggleBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      toggleSummary();
+    });
+
+    snippet.addEventListener("click", (event) => {
+      if (event.target instanceof Element && event.target.closest("a")) return;
+      const sel = typeof window !== "undefined" ? window.getSelection?.() : null;
+      if (sel && String(sel).trim().length > 0) return;
+      toggleSummary();
+    });
+
+    summaryWrap.append(snippet, toggleBtn);
+    card.append(summaryWrap);
+
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(measureOverflow);
+    }
+    if (typeof ResizeObserver === "function") {
+      const ro = new ResizeObserver(measureOverflow);
+      ro.observe(snippet);
+    }
   }
 
   // Reading progress bar

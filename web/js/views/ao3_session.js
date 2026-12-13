@@ -55,7 +55,7 @@ export function normalizeSession(raw) {
     accountId: src.account_id ?? src.accountId ?? null,
     username: username ? String(username) : null,
     state,
-    usable: state === "active" || (state === "imported" && Boolean(username)),
+    usable: state !== "logged-out" && Boolean(username),
     pseuds,
     updatedAt: src.updated_at ?? src.updatedAt ?? null,
     verifiedAt: src.verified_at ?? src.verifiedAt ?? null,
@@ -351,14 +351,21 @@ export async function openBookmarkDialog(ctx, work, { onChanged } = {}) {
   }
 }
 
+/** Runs `POST /api/v1/ao3/session/ping` and returns a normalized `{ ok, message, latencyMs, verifiedAt }`. */
+export async function runAo3Ping() {
+  const res = await api.ao3.session.ping();
+  const ping = res?.ping ?? res ?? {};
+  const ok = Boolean(ping.ok);
+  const latencyMs = Number.isFinite(Number(ping.latency_ms)) ? Math.round(Number(ping.latency_ms)) : null;
+  const baseMsg = String(ping.message || (ok ? "AO3 connection OK" : "AO3 connection check failed"));
+  const text = latencyMs !== null ? `${baseMsg} (${latencyMs} ms)` : baseMsg;
+  return { ok, message: baseMsg, text, latencyMs, verifiedAt: ping.verified_at ?? null };
+}
+
 /** Renders a non-blocking "Sign in to AO3" banner when not signed in. */
 export function renderSessionBanner(session, ctx) {
   if (session?.usable) return null;
-  const stateText = session?.state === "blocked"
-    ? "Your AO3 session appears blocked or expired."
-    : session?.state === "session-incomplete"
-      ? "Your AO3 session is incomplete and needs re-verification."
-      : "Sign in to AO3 to access restricted works, personal lists, and reader actions.";
+  const stateText = "Sign in to AO3 to access restricted works, personal lists, and reader actions.";
   return h("aside", { class: "ao3-banner", attrs: { role: "status" } },
     h("div", { class: "ao3-banner__content" },
       svg("info"),
@@ -428,15 +435,16 @@ export async function renderAo3Session(ctx) {
 
     // 1. Current session status card
     const statusCard = h("section", { class: "settings-card", attrs: { "aria-label": "AO3 session status" } });
+    const subtitleEl = h("p", {
+      class: "settings-card__subtitle",
+      text: session.verifiedAt
+        ? `Last verified ${formatTime(session.verifiedAt)}`
+        : "Your AO3 cookies are encrypted per Luthesca account and stay saved until you sign out.",
+    });
     const statusHead = h("div", { class: "ao3-row-between" },
       h("div", {},
         h("h2", { class: "settings-card__title", text: session.username ? `Signed in as ${session.username}` : "Not signed in to AO3" }),
-        h("p", {
-          class: "settings-card__subtitle",
-          text: session.verifiedAt
-            ? `Last verified ${formatTime(session.verifiedAt)}`
-            : "Your AO3 cookies are encrypted per Luthesca account and never shared across users.",
-        }),
+        subtitleEl,
       ),
       sessionStateBadge(session.state),
     );
@@ -450,7 +458,37 @@ export async function renderAo3Session(ctx) {
       statusCard.append(h("p", { class: "field__label", text: "Pseuds" }), pseudRow);
     }
 
+    const pingStatusWrap = h("div", { class: "ao3-chip-row", attrs: { role: "status", "aria-live": "polite" }, hidden: true });
+    statusCard.append(pingStatusWrap);
+
     if (session.state !== "logged-out") {
+      const pingBtn = button("Ping Account", {
+        variant: "tonal",
+        icon: "refresh",
+        onClick: async () => {
+          pingBtn.disabled = true;
+          clear(pingStatusWrap);
+          pingStatusWrap.hidden = false;
+          pingStatusWrap.append(h("span", { class: "muted", text: "Pinging AO3 account…" }));
+          try {
+            const r = await runAo3Ping();
+            clear(pingStatusWrap);
+            pingStatusWrap.append(
+              badge(r.ok ? "Connected" : "Check failed", r.ok ? "ok" : "error"),
+              h("span", { text: r.text }),
+            );
+            if (r.verifiedAt) subtitleEl.textContent = `Last verified ${formatTime(r.verifiedAt)}`;
+            ctx.shell.notify(r.text, { error: !r.ok });
+          } catch (error) {
+            const msg = ao3ErrorText(error);
+            clear(pingStatusWrap);
+            pingStatusWrap.append(badge("Check failed", "error"), h("span", { text: msg }));
+            ctx.shell.notify(msg, { error: true });
+          } finally {
+            pingBtn.disabled = false;
+          }
+        },
+      });
       const logoutBtn = button("Sign out of AO3", {
         variant: "outlined",
         icon: "logout",
@@ -466,7 +504,7 @@ export async function renderAo3Session(ctx) {
           }
         },
       });
-      statusCard.append(h("div", { class: "ao3-actions-row" }, logoutBtn));
+      statusCard.append(h("div", { class: "ao3-actions-row" }, pingBtn, logoutBtn));
     }
     content.append(statusCard);
 

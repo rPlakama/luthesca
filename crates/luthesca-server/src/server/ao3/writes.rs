@@ -5,7 +5,9 @@ use std::sync::Arc;
 use axum::Router;
 use axum::extract::{Extension, Json, Path, Query};
 use axum::routing::{get, patch, post};
-use luthesca_ao3::{BookmarkCreateRequest, BookmarkEditFields, CommentEditGuard};
+use luthesca_ao3::{
+    BookmarkCreateRequest, BookmarkEditFields, CommentEditGuard, LiveListKind, LiveListPayload,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -190,10 +192,30 @@ async fn unsubscribe(
         .flatten();
         match lookup {
             Some(id) => id,
-            None => work_or_sub_id
-                .trim()
-                .parse::<i64>()
-                .map_err(|_| ApiError::BadRequest("invalid subscription_id"))?,
+            None => {
+                // If subscribed outside Luthesca, resolve the live subscription_id from AO3.
+                let mut resolved: Option<i64> = None;
+                if let Ok(LiveListPayload::Subscriptions(page)) = svc
+                    .live_list(aid, LiveListKind::Subscriptions, 1, true)
+                    .await
+                {
+                    for item in page.items {
+                        if item.target_id.trim() == work_or_sub_id.trim()
+                            && let Some(sub_id) = item.subscription_id
+                        {
+                            resolved = Some(sub_id);
+                            break;
+                        }
+                    }
+                }
+                match resolved {
+                    Some(id) => id,
+                    None => work_or_sub_id
+                        .trim()
+                        .parse::<i64>()
+                        .map_err(|_| ApiError::BadRequest("invalid subscription_id"))?,
+                }
+            }
         }
     };
 

@@ -512,6 +512,7 @@ class NovelReader {
   restoreAnchor(anchor, { instant = true } = {}) {
     if (!anchor || !this.session) return null;
     const resolved = this.session.resolve(anchor.block_idx, anchor.char_offset, anchor.pct);
+    if (!resolved) return null;
     const exactAnchor = { block_idx: resolved.blockIdx, char_offset: resolved.charOffset, pct: resolved.pct };
     this.pinnedAnchor = null;
     if (this.canvasActive && typeof this.session.canvasPageForAnchor === "function") {

@@ -135,7 +135,7 @@ export async function renderAo3Tag(ctx) {
   const pagerWrap = h("div", { class: "ao3-pager" });
   mainCol.append(listWrap, pagerWrap);
 
-  const sidebarSlot = h("div");
+  const sidebarSlot = h("div", { class: "ao3-browse-sidebar" });
   const layout = h("div", { class: "ao3-browse-layout" }, mainCol, sidebarSlot);
   page.append(layout);
 

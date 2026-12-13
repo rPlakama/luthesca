@@ -322,10 +322,11 @@ export async function renderAo3Work(ctx) {
       onClick: async () => {
         kudosBtn.disabled = true;
         try {
-          await api.ao3.kudos(work.id);
+          const res = await api.ao3.kudos(work.id);
+          const already = Boolean(res?.outcome?.already);
           work.userState.kudosed = true;
-          if (work.kudos !== null) work.kudos += 1;
-          ctx.shell.notify("Kudos sent on AO3");
+          if (!already && work.kudos !== null) work.kudos += 1;
+          ctx.shell.notify(already ? (res?.outcome?.message || "You already left kudos on AO3") : "Kudos sent on AO3");
           render();
         } catch (error) {
           ctx.shell.notify(ao3ErrorText(error), { error: true });
@@ -341,13 +342,13 @@ export async function renderAo3Work(ctx) {
         subBtn.disabled = true;
         try {
           if (work.userState.subscribed) {
-            await api.ao3.unsubscribe(work.id);
+            const res = await api.ao3.unsubscribe(work.id);
             work.userState.subscribed = false;
-            ctx.shell.notify("Unsubscribed from work");
+            ctx.shell.notify(res?.message || "Unsubscribed from work");
           } else {
-            await api.ao3.subscribe(work.id);
+            const res = await api.ao3.subscribe(work.id, { title: work.title });
             work.userState.subscribed = true;
-            ctx.shell.notify("Subscribed to work");
+            ctx.shell.notify(res?.outcome?.message || "Subscribed to work");
           }
           render();
         } catch (error) {

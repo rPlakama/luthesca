@@ -26,6 +26,7 @@ pub(super) fn router() -> Router<AppState> {
         .route("/api/v1/ao3/session/cookies", post(import_cookies))
         .route("/api/v1/ao3/session/login", post(login_password))
         .route("/api/v1/ao3/session/logout", post(logout_session))
+        .route("/api/v1/ao3/session/ping", post(ping_session))
         .route("/api/v1/ao3/cached", get(list_cached))
         .route("/api/v1/ao3/continue", get(continue_reading))
         .route("/api/v1/ao3/search", get(live_search))
@@ -111,6 +112,19 @@ async fn logout_session(
         .await
         .map_err(|e| map_ao3_error("ao3 logout", e))?;
     Ok(Json(json!({ "session": status })))
+}
+
+async fn ping_session(
+    Extension(services): Extension<Arc<Services>>,
+    Authenticated(session): Authenticated,
+) -> Result<Json<Value>, ApiError> {
+    let svc = services.ao3.service().await?;
+    let aid = services.ao3.ao3_account_id(&session.account.id);
+    let (ping, status) = svc
+        .ping_session(aid)
+        .await
+        .map_err(|e| map_ao3_error("ao3 session ping", e))?;
+    Ok(Json(json!({ "ping": ping, "session": status })))
 }
 
 async fn list_cached(

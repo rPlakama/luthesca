@@ -12,6 +12,12 @@
  * renders on the gallery harness (which does not ship the full token engine).
  */
 
+html.manga-reader-open,
+html.manga-reader-open body {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
 .manga-reader {
   --_surface: var(--md-sys-color-surface, #141218);
   --_surface-container: var(--md-sys-color-surface-container, #211f26);
@@ -390,11 +396,9 @@
     border-end-end-radius: var(--md-sys-shape-full, 9999px);
   }
 
-  /* Lift the docked bar above the shell's fixed compact bottom navigation
-     (81 px = 64 min-height + 8+8 padding + 1 px border; a shell owner may
-     override --md-sys-compact-nav-height). */
+  /* Immersive full-viewport reader sits above the shell nav; dock flush to safe area. */
   .app-shell .manga-reader {
-    --manga-hud-bottom: calc(var(--md-sys-compact-nav-height, 81px) + 8px);
+    --manga-hud-bottom: 0px;
   }
 
   .manga-reader__tap-zone--left,

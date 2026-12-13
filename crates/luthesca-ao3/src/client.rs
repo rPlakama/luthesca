@@ -20,7 +20,13 @@ use crate::parser::parse::{SpaceMode, percent_encode};
 use crate::time::now_secs;
 
 const ACCEPT_VALUE: &str = "text/html,application/json;q=0.9,*/*;q=0.8";
-const FORM_CONTENT_TYPE: &str = "application/x-www-form-urlencoded";
+const ACCEPT_XHR_VALUE: &str = "application/json, text/javascript, */*; q=0.01";
+const FORM_CONTENT_TYPE: &str = "application/x-www-form-urlencoded; charset=UTF-8";
+
+fn is_xhr_path(path: &str) -> bool {
+    let bare = path.split(['?', '#']).next().unwrap_or(path);
+    bare.ends_with(".json") || bare.ends_with(".js")
+}
 
 /// Reduced AO3 HTTP response. `Debug` never prints `body` or `set_cookies`.
 pub struct Response {
@@ -116,6 +122,12 @@ impl Ao3Client {
         });
     }
 
+    pub fn has_active_clearance(&self) -> bool {
+        self.clearance
+            .as_ref()
+            .is_some_and(|c| c.expires_at > now_secs())
+    }
+
     fn effective_user_agent(&self) -> &str {
         match &self.clearance {
             Some(c) if c.expires_at > now_secs() => &c.user_agent,
@@ -183,13 +195,18 @@ impl Ao3Client {
         let body = form_urlencode(&[("authenticity_token", token)]);
         let origin = self.base_url.clone();
         let referer = format!("{origin}/");
-        let request = self
+        let mut request = self
             .request(Method::DELETE, path)
             .header("origin", &origin)
             .header("referer", &referer)
             .header("x-csrf-token", token)
-            .header(CONTENT_TYPE, FORM_CONTENT_TYPE)
-            .body(body);
+            .header(CONTENT_TYPE, FORM_CONTENT_TYPE);
+        if is_xhr_path(path) {
+            request = request
+                .header(ACCEPT, ACCEPT_XHR_VALUE)
+                .header("x-requested-with", "XMLHttpRequest");
+        }
+        let request = request.body(body);
         self.send(request, Method::DELETE, path).await
     }
 
@@ -201,12 +218,24 @@ impl Ao3Client {
     ) -> Result<Response> {
         let body = form_urlencode(fields);
         let origin = self.base_url.clone();
-        let referer = format!("{origin}/");
+        let referer = if let Some((_, work_id)) = fields
+            .iter()
+            .find(|(k, _)| *k == "kudo[commentable_id]" || *k == "subscription[subscribable_id]")
+        {
+            format!("{origin}/works/{work_id}")
+        } else {
+            format!("{origin}/")
+        };
         let mut request = self
             .request(method.clone(), path)
             .header(CONTENT_TYPE, FORM_CONTENT_TYPE)
             .header("origin", &origin)
             .header("referer", &referer);
+        if is_xhr_path(path) {
+            request = request
+                .header(ACCEPT, ACCEPT_XHR_VALUE)
+                .header("x-requested-with", "XMLHttpRequest");
+        }
         if let Some((_, token)) = fields.iter().find(|(k, _)| *k == "authenticity_token") {
             request = request.header("x-csrf-token", *token);
         }

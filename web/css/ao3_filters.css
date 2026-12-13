@@ -21,9 +21,13 @@
   min-inline-size: 0;
 }
 
-.ao3-filter-sidebar {
+.ao3-browse-sidebar {
   position: sticky;
   inset-block-start: 16px;
+  min-inline-size: 0;
+}
+
+.ao3-filter-sidebar {
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -76,6 +80,7 @@
     grid-template-columns: minmax(0, 1fr);
   }
 
+  .ao3-browse-sidebar,
   .ao3-filter-sidebar {
     position: static;
     order: -1;
