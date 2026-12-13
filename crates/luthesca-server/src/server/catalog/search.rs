@@ -145,10 +145,11 @@ pub(super) async fn search_works(
         return Ok(Json(response));
     }
 
+    let prepared = crate::search::PreparedQuery::new(trimmed);
     let mut combined: Vec<SearchHitView> = Vec::new();
 
-    if scopes.series && !allowed_ids.is_empty() {
-        let series_hits = search_series(&state, &allowed_ids, trimmed, limit).await?;
+    if scopes.series && !allowed_ids.is_empty() && !prepared.is_empty() {
+        let series_hits = search_series(&state, &allowed_ids, &prepared, limit).await?;
         combined.extend(series_hits);
     }
 
@@ -238,6 +239,16 @@ pub(super) async fn search_works(
             } else {
                 Some(w.authors.join(", "))
             };
+            let fandoms_text = w.fandoms.join(" ");
+            let score = crate::search::score_text_fields(
+                &prepared,
+                &[
+                    (w.title.as_str(), 100),
+                    (author.as_deref().unwrap_or(""), 80),
+                    (fandoms_text.as_str(), 75),
+                ],
+            )
+            .unwrap_or(50);
             combined.push(SearchHitView {
                 kind: "ao3",
                 work_id: w.work_id.clone(),
@@ -247,7 +258,7 @@ pub(super) async fn search_works(
                 author,
                 series_title: None,
                 tags_text: None,
-                score: 50,
+                score,
                 cover_id: None,
                 cover_url: None,
                 series_id: None,
@@ -260,75 +271,118 @@ pub(super) async fn search_works(
         }
     }
 
+    combined.sort_by(|a, b| {
+        b.score
+            .cmp(&a.score)
+            .then_with(|| kind_rank(a.kind).cmp(&kind_rank(b.kind)))
+            .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+            .then_with(|| a.work_id.cmp(&b.work_id))
+    });
+
     let cap = usize::try_from(limit).unwrap_or(20);
     combined.truncate(cap);
     response.hits = combined;
     Ok(Json(response))
 }
 
+fn kind_rank(kind: &str) -> u8 {
+    match kind {
+        "series" => 0,
+        "work" => 1,
+        _ => 2,
+    }
+}
+
 async fn search_series(
     state: &AppState,
     allowed_ids: &[String],
-    trimmed: &str,
+    prepared: &crate::search::PreparedQuery,
     limit: i64,
 ) -> Result<Vec<SearchHitView>, ApiError> {
-    let escaped = trimmed
-        .replace('\\', "\\\\")
-        .replace('%', "\\%")
-        .replace('_', "\\_");
-    let pattern = format!("%{escaped}%");
     let mut in_list = String::new();
     push_placeholders(&mut in_list, allowed_ids.len());
     let sql = format!(
-        "SELECT s.id, s.library_id, s.title, s.author, s.cover_id, lr.media_type, \
-                (SELECT COUNT(*) FROM works w \
-                 WHERE w.series_id = s.id AND w.library_id IN ({in_list})) AS work_count, \
-                (SELECT w.id FROM works w \
-                 WHERE w.series_id = s.id AND w.library_id IN ({in_list}) \
-                   AND w.cover_id IS NOT NULL \
-                 ORDER BY COALESCE(w.series_order, 1e18) ASC, w.sort_title ASC, w.id ASC LIMIT 1) \
-                 AS cover_work_id \
+        "SELECT s.id, s.library_id, s.title, s.author, s.cover_id, lr.media_type \
          FROM series s \
          JOIN library_roots lr ON lr.id = s.library_id \
-         WHERE s.library_id IN ({in_list}) \
-           AND (s.title LIKE ? ESCAPE '\\' OR COALESCE(s.author, '') LIKE ? ESCAPE '\\') \
-         ORDER BY s.sort_title ASC LIMIT ?"
+         WHERE s.library_id IN ({in_list})"
     );
     let mut q = sqlx::query(AssertSqlSafe(sql));
-    for _ in 0..3 {
-        for lib_id in allowed_ids {
-            q = q.bind(lib_id);
-        }
+    for lib_id in allowed_ids {
+        q = q.bind(lib_id);
     }
     let rows = q
-        .bind(&pattern)
-        .bind(&pattern)
-        .bind(limit)
         .fetch_all(&state.databases.library_read)
         .await
         .map_err(|error| ApiError::database("search series", error))?;
 
-    let mut out = Vec::with_capacity(rows.len());
+    struct ScoredSeries {
+        score: u32,
+        lower_title: String,
+        id: String,
+        library_id: String,
+        media_type: String,
+        title: String,
+        author: Option<String>,
+        cover_id: Option<String>,
+    }
+
+    let mut matched = Vec::new();
     for row in rows {
-        let id: String = decode(&row, "id")?;
-        let cover_id: Option<String> = decode_opt(&row, "cover_id")?;
-        let cover_work_id: Option<String> = decode_opt(&row, "cover_work_id")?;
-        let series_cover_url =
-            cover_work_id.map(|wid| format!("/api/v1/works/{wid}/cover?size=thumb"));
-        let work_count: i64 = decode(&row, "work_count")?;
-        out.push(SearchHitView {
-            kind: "series",
-            work_id: id.clone(),
+        let title: String = decode(&row, "title")?;
+        let author: Option<String> = decode_opt(&row, "author")?;
+        let Some(score) = crate::search::score_text_fields(
+            prepared,
+            &[(title.as_str(), 100), (author.as_deref().unwrap_or(""), 80)],
+        ) else {
+            continue;
+        };
+        let lower_title = title.to_lowercase();
+        matched.push(ScoredSeries {
+            score,
+            lower_title,
+            id: decode(&row, "id")?,
             library_id: decode(&row, "library_id")?,
             media_type: decode(&row, "media_type")?,
-            title: decode(&row, "title")?,
-            author: decode_opt(&row, "author")?,
+            title,
+            author,
+            cover_id: decode_opt(&row, "cover_id")?,
+        });
+    }
+
+    matched.sort_by(|a, b| {
+        b.score
+            .cmp(&a.score)
+            .then_with(|| a.lower_title.cmp(&b.lower_title))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    let cap = usize::try_from(limit).unwrap_or(20);
+    matched.truncate(cap);
+    if matched.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let series_ids: Vec<String> = matched.iter().map(|s| s.id.clone()).collect();
+    let meta = load_series_hit_meta(state, allowed_ids, &series_ids).await?;
+
+    let mut out = Vec::with_capacity(matched.len());
+    for item in matched {
+        let (work_count, cover_work_id) = meta.get(&item.id).cloned().unwrap_or((0, None));
+        let series_cover_url =
+            cover_work_id.map(|wid| format!("/api/v1/works/{wid}/cover?size=thumb"));
+        out.push(SearchHitView {
+            kind: "series",
+            work_id: item.id.clone(),
+            library_id: item.library_id,
+            media_type: item.media_type,
+            title: item.title,
+            author: item.author,
             series_title: None,
             tags_text: None,
-            score: 80,
-            cover_id,
+            score: item.score,
+            cover_id: item.cover_id,
             cover_url: series_cover_url,
-            series_id: Some(id),
+            series_id: Some(item.id),
             work_count: Some(work_count),
             ao3_work_id: None,
             fandoms: Vec::new(),
@@ -337,6 +391,49 @@ async fn search_series(
         });
     }
     Ok(out)
+}
+
+/// Batch-loads `(work_count, first_cover_work_id)` for matched series hits.
+async fn load_series_hit_meta(
+    state: &AppState,
+    allowed_ids: &[String],
+    series_ids: &[String],
+) -> Result<HashMap<String, (i64, Option<String>)>, ApiError> {
+    let mut meta: HashMap<String, (i64, Option<String>)> = HashMap::new();
+    let mut lib_in = String::new();
+    push_placeholders(&mut lib_in, allowed_ids.len());
+    for chunk in series_ids.chunks(IN_BATCH) {
+        let mut ser_in = String::new();
+        push_placeholders(&mut ser_in, chunk.len());
+        let sql = format!(
+            "SELECT w.series_id, w.id, w.cover_id \
+             FROM works w \
+             WHERE w.series_id IN ({ser_in}) AND w.library_id IN ({lib_in}) \
+             ORDER BY w.series_id ASC, COALESCE(w.series_order, 1e18) ASC, w.sort_title ASC, w.id ASC"
+        );
+        let mut q = sqlx::query(AssertSqlSafe(sql));
+        for sid in chunk {
+            q = q.bind(sid);
+        }
+        for lid in allowed_ids {
+            q = q.bind(lid);
+        }
+        let rows = q
+            .fetch_all(&state.databases.library_read)
+            .await
+            .map_err(|error| ApiError::database("load series search meta", error))?;
+        for row in rows {
+            let sid: String = decode(&row, "series_id")?;
+            let wid: String = decode(&row, "id")?;
+            let cover_id: Option<String> = decode_opt(&row, "cover_id")?;
+            let entry = meta.entry(sid).or_insert((0, None));
+            entry.0 += 1;
+            if entry.1.is_none() && cover_id.is_some() {
+                entry.1 = Some(wid);
+            }
+        }
+    }
+    Ok(meta)
 }
 
 /// The configured default search engine.

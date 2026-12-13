@@ -320,3 +320,63 @@ fn catalog_handle_swaps_revision_and_results() {
     assert!(handle.search("alpha", 5).is_empty());
     assert_eq!(handle.search("beta", 5)[0].row.work_id, "b");
 }
+
+#[test]
+fn closest_result_handles_real_typos_word_order_and_cross_column() {
+    let mut frieren = row("frieren", "Frieren: Beyond Journey's End");
+    frieren.author = Some("Kanehito Yamada".to_string());
+    let catalog = FuzzyCatalog::build(
+        [
+            frieren,
+            row("re", "Re:Zero"),
+            row("onepiece", "One Piece"),
+            row("berserk", "Berserk"),
+            row("berserk_guide", "The Complete History of Berserk Guide"),
+        ],
+        usize::MAX,
+    );
+
+    // Transposition ("freiren" -> "Frieren")
+    let hits = catalog.search("freiren", 5);
+    assert_eq!(hits[0].row.work_id, "frieren");
+
+    // Substitution ("berzerk" -> "Berserk") and closest title outranks longer title
+    let hits = catalog.search("berzerk", 5);
+    assert_eq!(hits[0].row.work_id, "berserk");
+
+    // Insertion / extra letter ("bersserk" -> "Berserk")
+    let hits = catalog.search("bersserk", 5);
+    assert_eq!(hits[0].row.work_id, "berserk");
+
+    // Space vs punctuation ("re zero" -> "Re:Zero") & missing space + typo ("onepeice" -> "One Piece")
+    assert_eq!(catalog.search("re zero", 5)[0].row.work_id, "re");
+    assert_eq!(catalog.search("onepeice", 5)[0].row.work_id, "onepiece");
+
+    // Out-of-order words ("journey frieren")
+    assert_eq!(catalog.search("journey frieren", 5)[0].row.work_id, "frieren");
+
+    // Cross-column match (title + author: "frieren yamada")
+    assert_eq!(catalog.search("frieren yamada", 5)[0].row.work_id, "frieren");
+
+    // Partial multi-word fallback ("frieren xyzzy")
+    assert_eq!(catalog.search("frieren xyzzy", 5)[0].row.work_id, "frieren");
+
+    // Exact title ranks above longer substring title
+    let hits = catalog.search("berserk", 5);
+    assert_eq!(hits[0].row.work_id, "berserk");
+    assert_eq!(hits[1].row.work_id, "berserk_guide");
+    assert!(hits[0].score > hits[1].score);
+}
+
+#[tokio::test]
+async fn fts_relaxes_multiword_queries_to_closest_partial_match() {
+    let pool = pool().await;
+    insert_search_row(&pool, "frieren", "Frieren Beyond Journeys End").await;
+    insert_search_row(&pool, "other", "Completely Unrelated Book").await;
+
+    let hits = fts_search(&pool, "frieren nonexistentword", 10)
+        .await
+        .expect("relaxed fts");
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].work_id, "frieren");
+}

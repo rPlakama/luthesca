@@ -10,7 +10,7 @@ use sqlx::AssertSqlSafe;
 use sqlx::sqlite::SqlitePool;
 
 use super::catalog::{CatalogBuilder, FuzzyCatalog, WorkSearchRow};
-use super::engine::{KEY_PAGE, MAX_SEARCH_LIMIT, fts_query};
+use super::engine::{KEY_PAGE, MAX_SEARCH_LIMIT, clean_query, fts_query};
 
 /// Rows per multi-row `INSERT` when rebuilding `work_search`.
 const INSERT_BATCH: usize = 32;
@@ -31,12 +31,32 @@ pub async fn fts_search(pool: &SqlitePool, raw: &str, limit: i64) -> Result<Vec<
     let limit = limit.min(MAX_SEARCH_LIMIT);
     // Both literals are compile-time constants and the only user data is bound.
     let sql = format!("{FTS_SELECT} WHERE work_search MATCH ?1 ORDER BY rank LIMIT ?2");
-    sqlx::query_as::<_, WorkSearchRow>(AssertSqlSafe(sql))
-        .bind(query)
+    let rows = sqlx::query_as::<_, WorkSearchRow>(AssertSqlSafe(sql.clone()))
+        .bind(&query)
         .bind(limit)
         .fetch_all(pool)
         .await
-        .context("FTS5 search query failed")
+        .context("FTS5 search query failed")?;
+    if !rows.is_empty() {
+        return Ok(rows);
+    }
+
+    // Closest-result fallback for multi-word queries when one word has a typo
+    // or doesn't appear verbatim: relax implicit AND to OR, still ranked by bm25.
+    let tokens: Vec<String> = clean_query(raw)
+        .split_whitespace()
+        .map(|token| format!("\"{}\"*", token.replace('"', "\"\"")))
+        .collect();
+    if tokens.len() < 2 {
+        return Ok(rows);
+    }
+    let relaxed = tokens.join(" OR ");
+    sqlx::query_as::<_, WorkSearchRow>(AssertSqlSafe(sql))
+        .bind(relaxed)
+        .bind(limit)
+        .fetch_all(pool)
+        .await
+        .context("FTS5 relaxed search query failed")
 }
 
 /// The `work_search` index rebuild, gated on `meta.library_rev == meta.search_rev`

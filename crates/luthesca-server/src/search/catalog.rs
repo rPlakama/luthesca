@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicI64, AtomicU64, Ordering as AtomicOrdering};
 
 use parking_lot::{Mutex, RwLock};
 
-use super::engine::clean_query;
+use super::fuzzy::{NormalizedField, PreparedQuery, score_normalized_fields};
 
 /// Column weights for the in-memory fuzzy score (title dominates, tags least).
 const TITLE_WEIGHT: u32 = 100;
@@ -82,6 +82,8 @@ struct FuzzyEntry {
     row: WorkSearchRow,
     /// Unicode/ASCII haystacks in [`WorkSearchRow::columns`] order.
     columns: [nucleo::Utf32String; 4],
+    /// Pre-tokenized lowercase haystacks for edit-distance & token scoring.
+    normalized: [NormalizedField; 4],
     /// Lowercased title, used only as a deterministic sort tie-break.
     lower_title: String,
     /// Budget charge for this entry; see [`FuzzyCatalog::estimated_bytes`].
@@ -169,20 +171,19 @@ impl FuzzyCatalog {
     /// literal here too and `re:` still matches `Re:Zero`. Returns at most
     /// `limit` hits; an empty (or punctuation-only) query returns none.
     pub fn search(&self, raw: &str, limit: usize) -> Vec<SearchHit> {
-        let cleaned = clean_query(raw);
-        if cleaned.is_empty() || limit == 0 || self.entries.is_empty() {
+        let query = PreparedQuery::new(raw);
+        if query.is_empty() || limit == 0 || self.entries.is_empty() {
             return Vec::new();
         }
-        let pattern = nucleo::pattern::Pattern::new(
-            &cleaned,
-            nucleo::pattern::CaseMatching::Smart,
+        let pattern = nucleo::pattern::Pattern::parse(
+            &query.cleaned,
+            nucleo::pattern::CaseMatching::Ignore,
             nucleo::pattern::Normalization::Smart,
-            nucleo::pattern::AtomKind::Fuzzy,
         );
         let mut matcher = self.matcher.lock();
         let mut scored: Vec<(u32, &FuzzyEntry)> = Vec::new();
         for entry in &self.entries {
-            if let Some(score) = score_entry(&pattern, &mut matcher, entry) {
+            if let Some(score) = score_entry(&query, &pattern, &mut matcher, entry) {
                 scored.push((score, entry));
             }
         }
@@ -261,13 +262,14 @@ impl CatalogBuilder {
 
 impl FuzzyEntry {
     fn new(row: WorkSearchRow) -> Self {
-        let columns: [nucleo::Utf32String; 4] = row
-            .columns()
-            .map(|(text, _weight)| nucleo::Utf32String::from(text));
+        let raw_cols = row.columns();
+        let normalized: [NormalizedField; 4] = raw_cols.map(|(text, _)| NormalizedField::new(text));
+        let columns: [nucleo::Utf32String; 4] =
+            normalized.each_ref().map(|field| nucleo::Utf32String::from(field.lower.as_str()));
         let lower_title = row.title.to_lowercase();
         // Budget = entry body + every owned string (ids, display strings,
-        // haystacks, sort key). Haystacks are charged at 4 bytes/char, the
-        // worst case of Utf32String's ASCII and Unicode variants.
+        // haystacks, normalized tokens, sort key). Haystacks are charged at
+        // 4 bytes/char, the worst case of Utf32String's ASCII and Unicode variants.
         let mut bytes = std::mem::size_of::<Self>();
         bytes += row.work_id.len()
             + row.library_id.len()
@@ -280,36 +282,48 @@ impl FuzzyEntry {
         for column in &columns {
             bytes = bytes.saturating_add(column.len().saturating_mul(4));
         }
+        for field in &normalized {
+            bytes = bytes.saturating_add(field.heap_bytes());
+        }
         Self {
             row,
             columns,
+            normalized,
             lower_title,
             bytes,
         }
     }
 }
 
-/// Scores one entry against a parsed pattern; `None` when no column matches.
+/// Scores one entry against a parsed pattern + closest-result fuzzy scorer.
 fn score_entry(
+    query: &PreparedQuery,
     pattern: &nucleo::pattern::Pattern,
     matcher: &mut nucleo::Matcher,
     entry: &FuzzyEntry,
 ) -> Option<u32> {
-    let mut best = 0u32;
+    let weights = [TITLE_WEIGHT, SERIES_WEIGHT, AUTHOR_WEIGHT, TAGS_WEIGHT];
+    let mut nucleo_best = 0u32;
     let mut matched_columns = 0u32;
-    for (column, (_text, weight)) in entry.columns.iter().zip(entry.row.columns()) {
+    for (column, weight) in entry.columns.iter().zip(weights) {
         if column.is_empty() {
             continue;
         }
         if let Some(score) = pattern.score(column.slice(..), matcher) {
-            best = best.max(score.saturating_mul(weight) / 100);
+            nucleo_best = nucleo_best.max(score.saturating_mul(weight) / 100);
             matched_columns += 1;
         }
     }
-    if matched_columns == 0 {
-        return None;
-    }
-    Some(best + (matched_columns - 1) * EXTRA_COLUMN_BONUS)
+    let nucleo_bonus = (matched_columns > 0)
+        .then(|| nucleo_best.saturating_add((matched_columns - 1) * EXTRA_COLUMN_BONUS));
+
+    let fields = [
+        (&entry.normalized[0], TITLE_WEIGHT),
+        (&entry.normalized[1], SERIES_WEIGHT),
+        (&entry.normalized[2], AUTHOR_WEIGHT),
+        (&entry.normalized[3], TAGS_WEIGHT),
+    ];
+    score_normalized_fields(query, &fields, nucleo_bonus)
 }
 
 /// Atomic holder for the current catalog; the scan swaps a rebuilt catalog in
