@@ -21,10 +21,11 @@ use mupdf::{Colorspace, Document, Matrix, TextExtractOptions};
 use tokio::sync::{Mutex, mpsc, oneshot};
 
 use super::images::{Tile, TileCache, encode_dynamic};
+use super::markup::{block_refs, count_words, escape_html, plain_text, sanitize_html};
 use super::types::MIME_PNG;
 use super::{
     AcceptCaps, CoverImage, FormatAdapter, FormatError, FormatResult, InspectedWork, PagePayload,
-    Registry, RenderPipeline, TocEntry, WorkRecord, filename_title_fallback,
+    Registry, RenderPipeline, SanitizedChapter, TocEntry, WorkRecord, filename_title_fallback,
 };
 use crate::util::Singleflight;
 
@@ -59,7 +60,16 @@ enum Request {
         page_idx: u32,
         reply: Reply<String>,
     },
+    ReadChapter {
+        path: PathBuf,
+        work_id: String,
+        chapter_idx: u32,
+        reply: Reply<SanitizedChapter>,
+    },
 }
+
+/// Pages grouped into one reflowable chapter when a PDF has no outline.
+const PDF_PAGES_PER_CHAPTER: u32 = 15;
 
 type Reply<T> = oneshot::Sender<FormatResult<T>>;
 
@@ -249,6 +259,22 @@ impl FormatAdapter for MupdfAdapter {
         self.render_coalesced(&work.fs_path, page_idx, accept, None)
             .await
     }
+
+    async fn read_chapter(
+        &self,
+        work: &WorkRecord,
+        chapter_idx: u32,
+    ) -> FormatResult<SanitizedChapter> {
+        let path = work.fs_path.clone();
+        let work_id = work.id.clone();
+        self.send_interactive(move |reply| Request::ReadChapter {
+            path,
+            work_id,
+            chapter_idx,
+            reply,
+        })
+        .await
+    }
 }
 
 /// Register the MuPDF adapter for `pdf` and alias it for `xps`/`oxps`.
@@ -356,6 +382,17 @@ impl Worker {
                     return;
                 }
                 let _ = reply.send(self.text_boxes(&path, page_idx));
+            }
+            Request::ReadChapter {
+                path,
+                work_id,
+                chapter_idx,
+                reply,
+            } => {
+                if reply.is_closed() {
+                    return;
+                }
+                let _ = reply.send(self.read_chapter(&path, &work_id, chapter_idx));
             }
         }
     }
@@ -546,6 +583,68 @@ impl Worker {
             "boxes": boxes,
         }))
         .map_err(|error| FormatError::Other(anyhow::Error::new(error)))
+    }
+
+    fn read_chapter(
+        &mut self,
+        path: &Path,
+        work_id: &str,
+        chapter_idx: u32,
+    ) -> FormatResult<SanitizedChapter> {
+        let document = self.document(path)?;
+        let page_count = u32::try_from(document.page_count().map_err(map_mupdf)?).unwrap_or(0);
+        if page_count == 0 {
+            return Err(FormatError::ChapterOutOfRange {
+                chapter_idx,
+                chapter_count: 0,
+            });
+        }
+        let chapter_count = page_count.div_ceil(PDF_PAGES_PER_CHAPTER);
+        if chapter_idx == 0 || chapter_idx > chapter_count {
+            return Err(FormatError::ChapterOutOfRange {
+                chapter_idx,
+                chapter_count,
+            });
+        }
+        let start_page = (chapter_idx - 1) * PDF_PAGES_PER_CHAPTER;
+        let end_page = (start_page + PDF_PAGES_PER_CHAPTER).min(page_count);
+        let mut raw_html = String::new();
+        for p in start_page..end_page {
+            let page = document.load_page(p as i32).map_err(map_mupdf)?;
+            let text = page.text(TextExtractOptions::default()).unwrap_or_default();
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                raw_html.push_str(&format!(
+                    "<figure><img src=\"/api/v1/works/{work_id}/pages/{p}?max_edge=1920\" alt=\"Page {}\" /></figure>",
+                    p + 1
+                ));
+            } else {
+                for para in trimmed.split("\n\n") {
+                    let clean = para.trim();
+                    if !clean.is_empty() {
+                        raw_html.push_str("<p>");
+                        raw_html.push_str(&escape_html(clean));
+                        raw_html.push_str("</p>");
+                    }
+                }
+            }
+        }
+        let html = sanitize_html(&raw_html);
+        let words = count_words(&plain_text(&html));
+        let blocks = block_refs(&html);
+        let title = if chapter_count == 1 {
+            format!("Pages 1–{end_page}")
+        } else {
+            format!("Pages {}–{end_page}", start_page + 1)
+        };
+        Ok(SanitizedChapter {
+            chapter_idx,
+            title,
+            html,
+            css: String::new(),
+            word_count: words,
+            blocks,
+        })
     }
 }
 

@@ -275,6 +275,7 @@ class NovelReader {
       onModeToggle: () => void this.setMode(this.mode === "paginated" ? "continuous" : "paginated"),
       onPrevPage: () => this.turnPage(-1),
       onNextPage: () => this.turnPage(1),
+      onJumpPage: (openJump) => openJump({ currentPage: this.pageIdx + 1, pageCount: this.pageCount, onJump: (p) => this.goToPage(p - 1) }),
       onSearch: () => this.openSearch(),
       onSettings: () => this.openSettings(),
       onToc: () => this.openToc(),

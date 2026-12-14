@@ -471,10 +471,16 @@ async fn work_chapter(
 ) -> Result<Response, ApiError> {
     let chapter_idx = parse_index(&idx)?;
     let work = load_work(&state, &session.account, &work_id).await?;
-    if work.pipeline != RenderPipeline::Text {
+    let is_pdf_reflow = work.format == "pdf";
+    if work.pipeline != RenderPipeline::Text && !is_pdf_reflow {
         return Err(ApiError::BadRequest("work is not a reflowable document"));
     }
-    if chapter_idx == 0 || chapter_idx > work.chapter_count {
+    let max_chapters = if is_pdf_reflow && work.chapter_count == 0 {
+        work.page_count.max(1).div_ceil(15)
+    } else {
+        work.chapter_count
+    };
+    if chapter_idx == 0 || chapter_idx > max_chapters {
         return Err(ApiError::NotFound);
     }
     let versioned = query

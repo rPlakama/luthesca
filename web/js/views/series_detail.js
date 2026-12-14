@@ -16,6 +16,7 @@
  */
 
 import { api } from "../api.js";
+import { createGeneratedCover } from "./generated_cover.js";
 import {
   buildChapterRowLink,
   buildRowOverflowMenu,
@@ -132,6 +133,7 @@ function buildHero(series) {
   const hero = h("div", { class: "series-hero" });
   const cover = h("div", { class: "series-hero__cover" });
   const frame = h("div", { class: "hero-cover" });
+  frame.append(createGeneratedCover({ id: series.id, title: series.title, author: series.author, badgeText: workCountLabel(series.workCount) }));
   if (series.coverUrl) {
     const image = h("img", {
       src: series.coverUrl,
@@ -141,10 +143,6 @@ function buildHero(series) {
     });
     image.addEventListener("error", () => image.remove(), { once: true });
     frame.append(image);
-  } else {
-    frame.append(
-      h("div", { class: "series-hero__cover-placeholder", attrs: { "aria-hidden": "true" } }, svg("toc")),
-    );
   }
   cover.append(frame);
   hero.append(cover);

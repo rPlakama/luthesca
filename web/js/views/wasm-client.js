@@ -18,6 +18,8 @@
  *   defaultGridConfig(module)      -> number[6]
  */
 
+import { deterministicSeedHex } from "./generated_cover.js";
+
 const WASM_MODULE_URL = "/wasm/luthesca_wasm.js";
 const PALETTE_MOTION_MS = 160; // §B.1.1 PaletteMotion crossfade
 
@@ -52,7 +54,14 @@ let themePreferences = Object.freeze({
   saturation: null,
   variant: null,
   spec: null,
+  seed: null,
 });
+
+function normalizeHexSeed(value) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim().toLowerCase();
+  return /^#[0-9a-f]{6}$/.test(trimmed) ? trimmed : null;
+}
 
 function clampOption(value, min, max) {
   if (!Number.isFinite(value)) return null;
@@ -75,7 +84,9 @@ export function setThemePreferences(prefs) {
     saturation: clampOption(Number(m3.saturation), -1, 1),
     variant: KNOWN_VARIANTS.has(m3.variant) ? m3.variant : null,
     spec: KNOWN_SPECS.has(m3.spec) ? String(m3.spec) : null,
+    seed: normalizeHexSeed(m3.seed),
   });
+  void applyGlobalSeedPalette(themePreferences.seed, { animate: false });
   return { ...themePreferences };
 }
 
@@ -371,7 +382,47 @@ function readEngineRoleMaps(theme, mode) {
 }
 
 const activePalettes = new Set();
+let globalSeedHandle = null;
 let themeModeListenerBound = false;
+
+/**
+ * Applies (or clears) the user's chosen global Material 3 seed color on the
+ * resting app shell whenever no per-work cover palette is active.
+ */
+export async function applyGlobalSeedPalette(seedHex, { animate = false } = {}) {
+  const normalized = normalizeHexSeed(seedHex);
+  if (!normalized) {
+    if (globalSeedHandle) {
+      try { globalSeedHandle.cancel?.(); } catch { /* noop */ }
+      try { globalSeedHandle.theme?.free?.(); } catch { /* noop */ }
+      globalSeedHandle = null;
+    }
+    if (activePalettes.size === 0) clearThemeOverrides();
+    return null;
+  }
+  const mode = resolvedAppearanceMode();
+  const module = await loadWasm();
+  if (!module) return null;
+  const theme = await createThemeEngine(mode);
+  if (!theme || typeof theme.applySeedHex !== "function") {
+    theme?.free?.();
+    return null;
+  }
+  if (globalSeedHandle) {
+    try { globalSeedHandle.cancel?.(); } catch { /* noop */ }
+    try { globalSeedHandle.theme?.free?.(); } catch { /* noop */ }
+    globalSeedHandle = null;
+  }
+  const doAnimate = animate && !prefersReducedMotion();
+  applyThemePreferences(theme);
+  theme.applySeedHex(normalized, 42, nowMs(), doAnimate);
+  const roleMaps = readEngineRoleMaps(theme, mode);
+  const cancel = activePalettes.size === 0 ? runCrossfade(theme, { animate: doAnimate }) : () => {};
+  globalSeedHandle = { mode, seed: normalized, theme, roleMaps, cancel };
+  bindThemeModeListener();
+  if (activePalettes.size === 0) paintDerivedPaletteRoles(globalSeedHandle, mode);
+  return globalSeedHandle;
+}
 
 /**
  * U2-6 interim fix (MINOR): the 32-role dynamic schema is the blueprint
@@ -393,7 +444,8 @@ function paintDerivedPaletteRoles(handle, mode) {
 function handleThemeModeChange(event) {
   const detailMode = event?.detail?.mode;
   const mode = detailMode === "light" || detailMode === "dark" ? detailMode : resolvedAppearanceMode();
-  for (const handle of activePalettes) {
+  const targets = activePalettes.size > 0 ? [...activePalettes] : (globalSeedHandle ? [globalSeedHandle] : []);
+  for (const handle of targets) {
     try {
       if (handle.mode !== mode && handle.theme && typeof handle.theme.setMode === "function") {
         // Idempotent when the owning view already switched modes: setMode on
@@ -468,11 +520,17 @@ export async function applyWorkPalette(work, options = {}) {
       source = "cache";
     } else {
       const cover = work.coverUrl ?? (typeof options.coverUrl === "string" ? options.coverUrl : null);
-      if (!cover) { theme.free?.(); return null; }
-      const rgba = await sampleCoverRgba(cover);
-      if (!rgba) { theme.free?.(); return null; }
-      theme.applySeedRgba(rgba, nowMs(), animate);
-      source = "rgba";
+      const rgba = cover ? await sampleCoverRgba(cover).catch(() => null) : null;
+      if (rgba) {
+        theme.applySeedRgba(rgba, nowMs(), animate);
+        source = "rgba";
+      } else if (typeof theme.applySeedHex === "function") {
+        theme.applySeedHex(deterministicSeedHex(work.id ?? work.title ?? "luthesca"), 42, nowMs(), animate);
+        source = "generated";
+      } else {
+        theme.free?.();
+        return null;
+      }
     }
     const roleMaps = readEngineRoleMaps(theme, mode);
     const cancel = runCrossfade(theme, { animate });
@@ -485,8 +543,14 @@ export async function applyWorkPalette(work, options = {}) {
       roleMaps,
       destroy() {
         cancel();
-        clearThemeOverrides();
         activePalettes.delete(handle);
+        if (activePalettes.size === 0) {
+          if (themePreferences.seed) {
+            void applyGlobalSeedPalette(themePreferences.seed, { animate: false });
+          } else {
+            clearThemeOverrides();
+          }
+        }
         document.documentElement.classList.remove("palette-motion");
         if (!freed) { freed = true; try { theme.free?.(); } catch { /* already freed */ } }
       },

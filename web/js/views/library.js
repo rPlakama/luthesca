@@ -10,6 +10,7 @@
  */
 
 import { api } from "../api.js";
+import { createGeneratedCover } from "./generated_cover.js";
 import { initMenus, initSplitButtons } from "../components.js";
 import {
   clear,
@@ -111,7 +112,7 @@ export function workCard(work, options = {}) {
     },
   });
   const cover = h("div", { class: "work-card__cover" });
-  cover.append(h("div", { class: "work-card__cover-art", attrs: { "aria-hidden": "true" } }));
+  cover.append(createGeneratedCover({ id: work.id, title: work.title, author: work.author }));
   if (work.coverUrl || work.id) {
     const revision = work.updatedAt ? String(work.updatedAt).slice(-8) : undefined;
     const image = h("img", {

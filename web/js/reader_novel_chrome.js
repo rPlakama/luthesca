@@ -11,6 +11,7 @@
  */
 
 import { chapterMatterKind } from "./reader_novel_config.js";
+import { openJumpToPageDialog } from "./reader_jump.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const MATTER_LABELS = Object.freeze({ front: "Front matter", blank: "Blank", back: "Back matter" });
@@ -78,7 +79,12 @@ export function createHud(handlers) {
     modeButton: iconButton("Switch to column paginated mode", "scroll", handlers.onModeToggle, { "aria-pressed": "false", "data-novel-action": "mode" }),
     prevPageButton: iconButton("Previous page", "previous", handlers.onPrevPage),
     nextPageButton: iconButton("Next page", "next", handlers.onNextPage),
-    pageLabel: element("output", { class: "novel-hud__label", id: "novel-page-label", attrs: { role: "status", "aria-live": "polite", "aria-atomic": "true" }, text: "1 / 1" }),
+    pageLabel: element("button", {
+      class: "novel-hud__label novel-hud__page-btn", id: "novel-page-label", type: "button",
+      attrs: { role: "status", "aria-live": "polite", "aria-atomic": "true", "aria-label": "Jump to page", "data-tooltip": "Jump to page" },
+      text: "1 / 1",
+      on: { click: () => handlers.onJumpPage?.(openJumpToPageDialog) },
+    }),
     percentLabel: element("output", { class: "novel-hud__label", id: "novel-percent", attrs: { role: "progressbar", "aria-label": "Reading progress", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": "0" }, text: "0%" }),
     searchButton: iconButton("Search this chapter (/)", "search", handlers.onSearch, { "data-novel-action": "search" }),
     settingsButton: iconButton("Reading settings", "settings", handlers.onSettings, { "data-novel-action": "settings" }),

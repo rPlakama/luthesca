@@ -202,6 +202,7 @@ function renderReaderProse(reader) {
       if (gap) fragment.append(gap);
     }
     const wrapper = element("div", { class: "novel-block", dataset: { blockIdx: block.block_idx, blockTag: block.tag }, html: html.slice(start, end) });
+    decorateIllustrationBlock(wrapper);
     fragment.append(wrapper);
     reader.wrappers.push(wrapper);
     reader.blockNodes[block.block_idx] = wrapper;
@@ -227,7 +228,26 @@ function gapNode(html) {
   const hasText = Boolean(wrapper.textContent && wrapper.textContent.trim());
   const hasMedia = typeof wrapper.querySelector === "function"
     && wrapper.querySelector("img, svg, hr, video, iframe, table, pre, figure") !== null;
+  if (hasMedia) decorateIllustrationBlock(wrapper);
   return (hasText || hasMedia) ? wrapper : null;
+}
+
+/**
+ * Marks illustration-only blocks (EPUB/AO3 color inserts, figures, SVG cover
+ * wrappers) so paginated mode dedicates a full manga-style page to each image.
+ */
+function decorateIllustrationBlock(wrapper) {
+  if (!wrapper || typeof wrapper.querySelectorAll !== "function") return;
+  const media = wrapper.querySelectorAll("img, svg image");
+  if (media.length === 0) return;
+  for (const img of wrapper.querySelectorAll("img")) {
+    img.loading = "eager";
+    img.decoding = "async";
+  }
+  const textLen = (wrapper.textContent ?? "").trim().length;
+  if (textLen <= 120) {
+    wrapper.classList.add("novel-block--illustration");
+  }
 }
 
 function syncFallbackText(reader) {

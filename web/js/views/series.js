@@ -14,6 +14,7 @@
  */
 
 import { api } from "../api.js";
+import { createGeneratedCover } from "./generated_cover.js";
 import {
   badge,
   clear,
@@ -167,6 +168,7 @@ function buildHero(work, ctx) {
   const hero = h("div", { class: "series-hero" });
   const cover = h("div", { class: "series-hero__cover" });
   const frame = h("div", { class: "hero-cover" });
+  frame.append(createGeneratedCover({ id: work.id, title: work.title, author: work.author, badgeText: formatLabel(work.format) }));
   if (work.coverUrl || work.id) {
     const revision = work.updatedAt ? String(work.updatedAt).slice(-8) : undefined;
     const image = h("img", {

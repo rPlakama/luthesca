@@ -453,6 +453,7 @@ body {
   }
 
   .account-pill {
+    justify-content: center;
     padding: 4px;
   }
 }

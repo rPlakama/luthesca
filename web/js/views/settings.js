@@ -50,6 +50,17 @@ const CONTRAST_LEVELS = [
 ];
 /** Representative cover seed for the live palette preview (M3 baseline primary). */
 const PALETTE_PREVIEW_SEED = "#6750a4";
+const THEME_COLOR_PRESETS = [
+  { value: null, label: "Default (Material You 3)", hex: "#6750a4" },
+  { value: "#1b6ef3", label: "Ocean Blue", hex: "#1b6ef3" },
+  { value: "#006a6a", label: "Teal", hex: "#006a6a" },
+  { value: "#386a20", label: "Forest Green", hex: "#386a20" },
+  { value: "#8c5000", label: "Amber", hex: "#8c5000" },
+  { value: "#b3261e", label: "Crimson", hex: "#b3261e" },
+  { value: "#984061", label: "Rose", hex: "#984061" },
+  { value: "#4c5c92", label: "Indigo", hex: "#4c5c92" },
+  { value: "#526070", label: "Slate", hex: "#526070" },
+];
 
 export async function renderSettings(ctx) {
   clear(ctx.root);
@@ -99,6 +110,50 @@ export async function renderSettings(ctx) {
   }
   appearance.body.append(themeRow);
 
+  const seedRow = h("div", { class: "theme-seed-row", attrs: { role: "group", "aria-label": "Default Material 3 theme color" } });
+  const seedButtons = [];
+  for (const preset of THEME_COLOR_PRESETS) {
+    const isDefault = preset.value === null;
+    const btn = h("button", {
+      class: isDefault ? "filter-chip" : "theme-seed-swatch",
+      type: "button",
+      attrs: {
+        "aria-label": preset.label,
+        "aria-pressed": "false",
+        "data-tooltip": preset.label,
+      },
+      style: isDefault ? undefined : { "--seed-swatch-color": preset.hex },
+    }, isDefault
+      ? [svg("check", "filter-chip__check"), h("span", { class: "filter-chip__label", text: "Default" })]
+      : svg("check"));
+    btn.addEventListener("click", () => {
+      void applyKnobs({ seed: preset.value });
+      syncSeedControls();
+    });
+    seedButtons.push({ btn, value: preset.value });
+    seedRow.append(btn);
+  }
+  const customColorInput = h("input", {
+    type: "color",
+    attrs: { "aria-label": "Custom theme color", value: state.m3.seed || PALETTE_PREVIEW_SEED },
+  });
+  customColorInput.addEventListener("input", () => {
+    void applyKnobs({ seed: customColorInput.value.toLowerCase() });
+    syncSeedControls();
+  });
+  const customColorLabel = h("label", { class: "theme-seed-custom" }, customColorInput, h("span", { text: "Custom" }));
+  seedRow.append(customColorLabel);
+  appearance.body.append(seedRow);
+
+  function syncSeedControls() {
+    const active = state.m3.seed ?? null;
+    for (const { btn, value } of seedButtons) {
+      btn.setAttribute("aria-pressed", String(active === value));
+    }
+    customColorInput.value = active || PALETTE_PREVIEW_SEED;
+  }
+  syncSeedControls();
+
   const knobGrid = h("div", { class: "grid-auto", attrs: {} });
   // U2-3: only M3 levels plus the engine default. The old "Low/Muted" negative
   // values sat below M3's standard floor and produced 3.01-4.02:1 text pairs;
@@ -128,6 +183,8 @@ export async function renderSettings(ctx) {
     const engine = state.themeEngine;
     if (!engine) return;
     try {
+      const previewSeed = state.m3.seed || PALETTE_PREVIEW_SEED;
+      engine.applySeedHex(previewSeed, 40, performance.now(), false);
       applyEngineKnobs(engine);
       paintPalettePreviewRoles();
     } catch (error) {
@@ -155,7 +212,7 @@ export async function renderSettings(ctx) {
       // colorfulness 40 ⇒ Smart resolves to TonalSpot (blueprint §B.1.1 maps
       // 20..70 to TonalSpot), so the preview shows the representative palette
       // instead of the Monochrome branch a 0 value would select.
-      engine.applySeedHex(PALETTE_PREVIEW_SEED, 40, performance.now(), false);
+      engine.applySeedHex(state.m3.seed || PALETTE_PREVIEW_SEED, 40, performance.now(), false);
       applyEngineKnobs(engine);
     } catch (error) {
       console.info("[settings] palette preview unavailable:", error?.message ?? error);
@@ -520,6 +577,7 @@ function defaultKnobs(prefs) {
       : 0,
     variant: KNOWN_VARIANTS.includes(m3.variant) ? m3.variant : "smart",
     spec: KNOWN_SPECS.includes(m3.spec) ? m3.spec : "dms",
+    seed: typeof m3.seed === "string" && /^#[0-9a-f]{6}$/i.test(m3.seed.trim()) ? m3.seed.trim().toLowerCase() : null,
   };
 }
 

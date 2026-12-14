@@ -47,6 +47,7 @@ export function measureColumnLayout({ clip, prose, spread = 1 } = {}) {
   const pageStride = colStride * columns;
 
   prose.style.setProperty("--novel-col-width", `${colWidth}px`);
+  prose.style.setProperty("--novel-col-height", `${clipHeight}px`);
   prose.style.setProperty("--novel-col-gap", `${colGap}px`);
   clip.style.setProperty("--novel-col-gap", `${colGap}px`);
 

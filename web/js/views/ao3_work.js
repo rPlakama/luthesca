@@ -22,6 +22,7 @@ import {
   renderSessionBanner,
 } from "./ao3_session.js";
 import { renderAuthorLinks, renderTagChip } from "./ao3_cards.js";
+import { applyWorkPalette, resolvedAppearanceMode } from "./wasm-client.js";
 
 function tagGroup(label, tags, variant = "") {
   if (!Array.isArray(tags) || tags.length === 0) return null;
@@ -148,6 +149,16 @@ export async function renderAo3Work(ctx) {
     page.append(errorState({ title: "Missing AO3 work ID", text: "Provide a valid AO3 work ID." }));
     return;
   }
+
+  let paletteHandle = null;
+  ctx.onDispose(() => {
+    paletteHandle?.destroy?.();
+    paletteHandle = null;
+  });
+  void applyWorkPalette({ id: `ao3-${workId}` }, { mode: resolvedAppearanceMode() }).then((handle) => {
+    if (ctx.signal?.aborted) { handle?.destroy?.(); return; }
+    paletteHandle = handle;
+  });
 
   let session = normalizeSession(null);
   let work = null;

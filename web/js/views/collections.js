@@ -9,6 +9,7 @@
  */
 
 import { api } from "../api.js";
+import { createGeneratedCover } from "./generated_cover.js";
 import { initMenus } from "../components.js";
 import {
   button,
@@ -234,8 +235,7 @@ function ao3CollectionCard(work, ao3WorkId) {
   });
   card.append(
     h("div", { class: "work-card__cover ao3-card__cover" },
-      h("div", { class: "ao3-card__emblem", attrs: { "aria-hidden": "true" } }, svg("archive")),
-      h("span", { class: "work-card__badge badge ao3-badge", text: "AO3" }),
+      createGeneratedCover({ id: `ao3-${ao3WorkId || title}`, title, author, badgeText: "AO3" }),
     ),
     h("div", { class: "work-card__body" },
       h("span", { class: "work-card__title", text: title }),

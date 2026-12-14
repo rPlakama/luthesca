@@ -27,6 +27,7 @@ export function measureReaderSurface(reader) {
   }
   reader.columnLayout = null;
   reader.prose.style.removeProperty("--novel-col-width");
+  reader.prose.style.removeProperty("--novel-col-height");
   reader.prose.style.removeProperty("--novel-col-gap");
   const flat = new Float64Array(reader.blockNodes.length * 2);
   let cursor = 0;

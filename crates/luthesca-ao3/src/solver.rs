@@ -285,13 +285,17 @@ impl Solver {
             "cmd": "request.get",
             "url": url,
             "maxTimeout": self.max_timeout_ms,
-            "disableMedia": true,
-            "returnScreenshot": false,
         });
         if !cookies.is_empty() {
+            let domain = reqwest::Url::parse(url)
+                .ok()
+                .and_then(|u| u.host_str().map(str::to_owned));
             let wire: Vec<serde_json::Value> = cookies
                 .iter()
-                .map(|(name, value)| json!({"name": name, "value": value}))
+                .map(|(name, value)| match domain.as_deref() {
+                    Some(host) => json!({"name": name, "value": value, "domain": host}),
+                    None => json!({"name": name, "value": value}),
+                })
                 .collect();
             payload["cookies"] = serde_json::Value::Array(wire);
         }

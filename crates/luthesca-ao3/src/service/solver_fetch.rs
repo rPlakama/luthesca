@@ -42,12 +42,43 @@ impl Ao3Service {
 
     pub(crate) async fn fetch_get(&self, account_id: Option<i64>, path: &str) -> Result<Response> {
         let cfg = self.config();
-        if SolverMode::parse_str(&cfg.flaresolverr_mode).is_enabled()
-            && let Some(solved) = self.try_solve_get(account_id, path, &cfg).await
-        {
+        let mode = SolverMode::parse_str(&cfg.flaresolverr_mode);
+        if !mode.is_enabled() {
+            return self.fetch_get_direct(account_id, path).await;
+        }
+
+        // Reuse active Cloudflare clearance via direct HTTP in `auto` mode so we
+        // don't launch a fresh headless browser on every single AO3 page load.
+        if mode == SolverMode::Auto && self.has_active_clearance(account_id).await {
+            if let Ok(resp) = self.fetch_get_direct(account_id, path).await {
+                if !is_challenge_response(&resp) {
+                    return Ok(resp);
+                }
+                tracing::info!(
+                    status = resp.status,
+                    path = %sanitize_path(path),
+                    "AO3 direct read hit challenge; re-solving via FlareSolverr"
+                );
+            }
+        }
+
+        if let Some(solved) = self.try_solve_get(account_id, path, &cfg).await {
             return Ok(solved);
         }
         self.fetch_get_direct(account_id, path).await
+    }
+
+    async fn has_active_clearance(&self, account_id: Option<i64>) -> bool {
+        if let Some(aid) = account_id
+            && let Ok(sess_arc) = self.get_or_load_session(aid).await
+        {
+            let sess = sess_arc.lock().await;
+            if sess.client().has_active_clearance() {
+                return true;
+            }
+        }
+        let anon = self.anon_client.lock().await;
+        anon.has_active_clearance()
     }
 
     async fn fetch_get_direct(&self, account_id: Option<i64>, path: &str) -> Result<Response> {
@@ -114,14 +145,16 @@ impl Ao3Service {
                     .filter(|c| matches!(c.name.as_str(), "cf_clearance" | "__cf_bm"))
                     .map(|c| format!("{}={}", c.name, c.value.expose()))
                     .collect();
-                let clearance_header = (!cf_pairs.is_empty()).then(|| cf_pairs.join("; "));
+                let clearance_header = cf_pairs.join("; ");
                 let trimmed_ua = outcome.user_agent.trim();
                 let clearance_ua = (!trimmed_ua.is_empty()).then_some(trimmed_ua);
                 let expires_at = now_secs().saturating_add(CLEARANCE_TTL_SECS);
 
-                if let (Some(ua), Some(cf)) = (clearance_ua, clearance_header.as_deref()) {
+                if let Some(ua) = clearance_ua
+                    && (!clearance_header.is_empty() || outcome.status < 400)
+                {
                     let mut anon = self.anon_client.lock().await;
-                    anon.set_clearance(ua, cf, expires_at);
+                    anon.set_clearance(ua, &clearance_header, expires_at);
                 }
 
                 let set_cookies: Vec<String> = outcome
@@ -149,8 +182,11 @@ impl Ao3Service {
                     && let Ok(sess_arc) = self.get_or_load_session(aid).await
                 {
                     let mut sess = sess_arc.lock().await;
-                    if let (Some(ua), Some(cf)) = (clearance_ua, clearance_header.as_deref()) {
-                        sess.client_mut().set_clearance(ua, cf, expires_at);
+                    if let Some(ua) = clearance_ua
+                        && (!clearance_header.is_empty() || outcome.status < 400)
+                    {
+                        sess.client_mut()
+                            .set_clearance(ua, &clearance_header, expires_at);
                     }
                     sess.sync_csrf_from_response(&resp);
                 }
@@ -158,10 +194,25 @@ impl Ao3Service {
                 Some(resp)
             }
             Err(err) => {
+                tracing::warn!(
+                    error = %err,
+                    path = %sanitize_path(path),
+                    "AO3 FlareSolverr solve_get failed; falling back to direct HTTP"
+                );
                 let mut gate = self.solver_gate.lock().await;
                 gate.record_failure(&err.to_string());
                 None
             }
         }
     }
+}
+
+fn is_challenge_response(resp: &Response) -> bool {
+    if matches!(resp.status, 403 | 503 | 429) {
+        return true;
+    }
+    let body = resp.body.as_str();
+    body.contains("cf-browser-verification")
+        || body.contains("Just a moment...")
+        || body.contains("challenge-platform")
 }

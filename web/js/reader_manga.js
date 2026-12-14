@@ -21,6 +21,7 @@
 import { api } from "./api.js";
 import { WebtoonScroller } from "./reader_manga_webtoon.js";
 import { createMangaNeighborController } from "./reader_manga_nav.js";
+import { openJumpToPageDialog } from "./reader_jump.js";
 const DEFAULT_CEILING_BYTES = 150 * 1024 * 1024; // §A.1.7 strict ceiling
 const HUD_IDLE_MS = 2800; const PROGRESS_DEBOUNCE_MS = 700;
 /** U6-09: honour the OS reduced-motion preference in the JS camera physics. */
@@ -132,7 +133,7 @@ const TEMPLATE = `
       </header>
       <footer class="manga-reader__bottombar toolbar toolbar--vibrant" role="toolbar" aria-label="Reader controls">
         <button class="icon-button" type="button" data-action="prev" aria-label="Previous page" data-tooltip="Previous page">${svgMarkup("previous")}</button>
-        <div class="manga-reader__progress"><input class="manga-reader__scrubber" type="range" min="0" max="0" step="1" value="0" aria-label="Page scrubber" /><span class="manga-reader__counter" role="status" aria-live="polite" aria-atomic="true">1 / 1</span></div>
+        <div class="manga-reader__progress"><input class="manga-reader__scrubber" type="range" min="0" max="0" step="1" value="0" aria-label="Page scrubber" /><button class="manga-reader__counter" type="button" data-action="jump-page" role="status" aria-live="polite" aria-atomic="true" aria-label="Jump to page" data-tooltip="Jump to page">1 / 1</button></div>
         <button class="icon-button" type="button" data-action="next" aria-label="Next page" data-tooltip="Next page">${svgMarkup("next")}</button>
         <div class="manga-reader__mode menu-owner"><div class="split-button split-button--tonal" data-size="s"><button class="split-button__main" type="button" data-action="mode-next"><span class="split-button__label">Single Page</span></button><button class="split-button__trigger" type="button" data-menu-trigger aria-expanded="false" aria-haspopup="menu" aria-controls="manga-reader-mode-menu" aria-label="Choose layout mode" data-tooltip="Choose layout mode">${svgMarkup("caret")}</button></div><div class="rounded-menu" id="manga-reader-mode-menu" popover role="menu" aria-label="Layout mode"><button role="menuitem" type="button" data-mode="single">Single Page</button><button role="menuitem" type="button" data-mode="double">Double Spread</button><button role="menuitem" type="button" data-mode="webtoon">Webtoon Vertical</button></div></div>
         <button class="icon-button" type="button" data-action="zoom-out" aria-label="Zoom out" data-tooltip="Zoom out">${svgMarkup("zoomOut")}</button>
@@ -618,6 +619,7 @@ export async function mountMangaReader(options = {}) {
     event.preventDefault();
     switch (action.dataset.action) {
       case "prev": previousPage(); break; case "next": nextPage(); break;
+      case "jump-page": openJumpToPageDialog({ currentPage: view.page + 1, pageCount: view.pageCount, onJump: (p) => { if (view.mode === 2 && webtoon) webtoon.scrollToPage(p - 1); else goToPage(p - 1); } }); break;
       case "night": setNightMode(!view.night); break; case "text-overlay": setTextOverlay(!view.textOverlay); break;
       case "mode-next": setMode((view.mode + 1) % 3); break; case "zoom-in": zoomBy(1.35); break;
       case "zoom-out": zoomBy(1 / 1.35); break; case "fullscreen": void toggleFullscreen(); break;

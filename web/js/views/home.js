@@ -9,6 +9,7 @@
  */
 
 import { api, pickList } from "../api.js";
+import { createGeneratedCover } from "./generated_cover.js";
 import { normalizeHistory } from "./normalize.js";
 import { workCard } from "./library.js";
 import { createShelf } from "./shelf.js";
@@ -64,8 +65,7 @@ function ao3ContinueCard(item) {
     },
   });
   const cover = h("div", { class: "work-card__cover ao3-card__cover" },
-    h("div", { class: "ao3-card__emblem", attrs: { "aria-hidden": "true" } }, svg("archive")),
-    h("span", { class: "work-card__badge badge ao3-badge", text: "AO3" }),
+    createGeneratedCover({ id: `ao3-${workId || title}`, title, author, badgeText: "AO3" }),
     h("span", { class: "ao3-card__chapter", text: chapterText }),
   );
   const body = h("div", { class: "work-card__body" },

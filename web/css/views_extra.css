@@ -1,0 +1,187 @@
+/**
+ * Luthesca — Extended view styles (series/chapter selection, jump-to-page
+ * dialog, Material 3 color seed picker, generated covers, and novel
+ * full-page illustrations). Kept separate to hold `views.css` well under
+ * the 800-LOC modularity budget.
+ */
+
+/* --- Series & Chapter Selection + Read Status --- */
+.series-work-item { display: flex; flex-direction: column; border-radius: var(--md-sys-shape-md); }
+.series-work-item--read .series-work__title { color: var(--md-sys-color-on-surface-variant); opacity: 0.78; }
+.series-work-row { display: flex; align-items: center; gap: 4px; min-inline-size: 0; }
+.series-work__select {
+  display: inline-flex; align-items: center; justify-content: center;
+  flex: none; inline-size: 44px; block-size: 48px; cursor: pointer;
+}
+.series-work__check,
+.series-works-toolbar__checkbox {
+  inline-size: 18px; block-size: 18px; accent-color: var(--md-sys-color-primary); cursor: pointer;
+}
+.series-work {
+  display: flex; flex: 1 1 auto; align-items: center; gap: 12px; min-block-size: 56px;
+  min-inline-size: 0; padding: 10px 12px; border-radius: var(--md-sys-shape-md);
+  color: var(--md-sys-color-on-surface); text-decoration: none;
+}
+.series-work:hover {
+  background: color-mix(in srgb, var(--md-sys-color-on-surface) var(--md-sys-state-hover-opacity), transparent);
+}
+.series-work:active {
+  background: color-mix(in srgb, var(--md-sys-color-on-surface) var(--md-sys-state-pressed-opacity), transparent);
+}
+.series-work__order {
+  flex: none; min-inline-size: 44px; color: var(--md-sys-color-on-surface-variant);
+  font: var(--md-sys-typescale-label-large); font-variant-numeric: tabular-nums;
+}
+.series-work__text { display: flex; flex: 1 1 auto; flex-direction: column; gap: 2px; min-inline-size: 0; }
+.series-work__title { font: var(--md-sys-typescale-title-small); overflow-wrap: anywhere; }
+.series-work__meta { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-typescale-body-small); }
+.series-work__cue {
+  flex: none; inline-size: 18px; block-size: 18px; color: var(--md-sys-color-on-surface-variant);
+  transition: transform var(--md-sys-motion-short-4, 180ms) ease;
+}
+.series-work-item.is-expanded .series-work__cue { transform: rotate(180deg); }
+.series-work__read-toggle.is-read,
+.series-work__chapter-mark.is-read { color: var(--md-sys-color-primary); }
+.chapter-row__cue--read { color: var(--md-sys-color-on-surface-variant); opacity: 0.8; }
+
+.series-works-toolbar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-block: 8px 12px;
+}
+.series-works-toolbar__select-all {
+  display: inline-flex; align-items: center; gap: 8px; padding-inline: 8px; min-block-size: 44px;
+  font: var(--md-sys-typescale-label-large); cursor: pointer; margin-inline-end: auto; white-space: nowrap;
+}
+.series-work__chapters { padding-inline-start: 36px; padding-block: 4px 12px; }
+.series-work__chapters-empty { margin: 8px 12px; font: var(--md-sys-typescale-body-small); }
+.series-work__chapter-item {
+  display: flex; flex-direction: row; flex-wrap: nowrap; align-items: center; gap: 4px; min-inline-size: 0;
+}
+.series-work__chapter-item .chapter-row { flex: 1 1 auto; min-inline-size: 0; }
+.series-work__chapter-item--read .chapter-row__text,
+.series-work__chapter-item--read .chapter-row__index {
+  color: var(--md-sys-color-on-surface-variant); opacity: 0.78;
+}
+.series-hero__read-btn.is-read { color: var(--md-sys-color-primary); }
+
+@media (max-width: 599.98px) {
+  .series-work__select { inline-size: 36px; }
+  .series-work__chapter-item .chapter-row { gap: 8px; padding: 8px 6px; }
+  .series-work__chapter-item .chapter-row__index { inline-size: 26px; }
+  .series-work__chapters { padding-inline-start: 16px; }
+}
+
+/* --- Clickable Page Counter & Jump-to-Page Dialog --- */
+.novel-hud__page-btn,
+button.manga-reader__counter {
+  appearance: none; border: 0; background: transparent; color: inherit;
+  font: inherit; cursor: pointer; white-space: nowrap; flex: none;
+  padding: 6px 10px; border-radius: var(--md-sys-shape-full);
+  font-variant-numeric: tabular-nums;
+}
+.novel-hud__page-btn:hover,
+button.manga-reader__counter:hover {
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+.reader-jump-dialog { max-inline-size: min(360px, calc(100vw - 32px)); inline-size: 100%; }
+.reader-jump__form { display: flex; flex-direction: column; gap: 14px; }
+.reader-jump__label { font: var(--md-sys-typescale-label-large); color: var(--md-sys-color-on-surface-variant); }
+.reader-jump__input { inline-size: 100%; font-variant-numeric: tabular-nums; }
+.reader-jump__slider { inline-size: 100%; accent-color: var(--md-sys-color-primary); }
+
+/* --- Material 3 Seed Color Picker --- */
+.theme-seed-row {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-block: 8px 12px;
+}
+.theme-seed-swatch {
+  position: relative; display: inline-grid; place-items: center;
+  inline-size: 40px; block-size: 40px; border-radius: var(--md-sys-shape-full);
+  border: 2px solid transparent; padding: 0; cursor: pointer;
+  background: var(--seed-swatch-color, var(--md-sys-color-primary));
+  color: #ffffff; transition: transform 140ms ease, border-color 140ms ease;
+}
+.theme-seed-swatch[aria-pressed="true"] {
+  border-color: var(--md-sys-color-on-surface);
+  box-shadow: 0 0 0 2px var(--md-sys-color-surface) inset;
+}
+.theme-seed-swatch .md-icon { inline-size: 18px; block-size: 18px; opacity: 0; }
+.theme-seed-swatch[aria-pressed="true"] .md-icon { opacity: 1; }
+.theme-seed-custom {
+  display: inline-flex; align-items: center; gap: 8px; min-block-size: 40px;
+  padding: 0 12px; border-radius: var(--md-sys-shape-full);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  font: var(--md-sys-typescale-label-large); cursor: pointer;
+}
+.theme-seed-custom input[type="color"] {
+  inline-size: 24px; block-size: 24px; border: 0; padding: 0; background: none; cursor: pointer;
+}
+
+/* --- Generated Deterministic Covers (AO3 & Coverless Local Works) --- */
+.generated-cover {
+  position: absolute; inset: 0; display: flex; flex-direction: column;
+  justify-content: space-between; padding: 14px;
+  background: linear-gradient(155deg, var(--gen-bg-a, #3b2d5f), var(--gen-bg-b, #1d1630));
+  color: var(--gen-fg, #f4effa);
+  overflow: hidden;
+}
+.generated-cover__badge {
+  align-self: flex-start; padding: 2px 8px; border-radius: var(--md-sys-shape-full);
+  background: color-mix(in srgb, var(--gen-accent, #d0bcff) 24%, transparent);
+  color: var(--gen-fg, #f4effa);
+  font: var(--md-sys-typescale-label-small); letter-spacing: 0.04em; text-transform: uppercase;
+}
+.generated-cover__title {
+  margin: 0; font: var(--md-sys-typescale-title-small); line-height: 1.25;
+  display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden;
+}
+.generated-cover__author {
+  margin: 0; font: var(--md-sys-typescale-body-small); opacity: 0.82;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+
+/* --- Novel Reader Full-Page Illustrations (Manga-style) --- */
+.novel-reader[data-mode="paginated"] .novel-block--illustration,
+.novel-reader[data-mode="paginated"] .novel-prose figure:has(img),
+.novel-reader[data-mode="paginated"] .novel-prose p:has(> img:only-child),
+.novel-reader[data-mode="paginated"] .novel-prose div:has(> img:only-child),
+.novel-reader[data-mode="paginated"] .novel-prose svg:has(image) {
+  break-before: column;
+  break-after: column;
+  break-inside: avoid;
+  page-break-before: always;
+  page-break-after: always;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  block-size: calc(var(--novel-col-height, 100%) - 4px);
+  inline-size: 100%;
+  margin: 0;
+  padding: 0;
+}
+.novel-reader[data-mode="paginated"] .novel-block--illustration img,
+.novel-reader[data-mode="paginated"] .novel-prose img,
+.novel-reader[data-mode="paginated"] .novel-prose svg:has(image) {
+  display: block;
+  max-inline-size: 100%;
+  max-block-size: calc(var(--novel-col-height, 80dvh) - 16px);
+  inline-size: auto;
+  block-size: auto;
+  object-fit: contain;
+  margin-inline: auto;
+}
+.novel-reader[data-mode="continuous"] .novel-prose img,
+.novel-reader[data-mode="continuous"] .novel-prose svg:has(image) {
+  display: block;
+  max-inline-size: 100%;
+  max-block-size: 88dvh;
+  inline-size: auto;
+  block-size: auto;
+  object-fit: contain;
+  margin: 1.5rem auto;
+}
+.reader-pdf-switch {
+  position: fixed;
+  inset-block-start: max(12px, env(safe-area-inset-top));
+  inset-inline-end: 16px;
+  z-index: 9;
+}

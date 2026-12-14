@@ -181,6 +181,14 @@ export async function renderAdminExternal({ panel, ctx }) {
     checked: cfg.cacheImages,
   });
 
+  const AO3_MIRRORS = [
+    { value: "https://archiveofourown.org", label: "archiveofourown.org (Official primary)" },
+    { value: "https://archiveofourown.gay", label: "archiveofourown.gay (Official mirror)" },
+    { value: "https://ao3.org", label: "ao3.org (Official short domain)" },
+    { value: "https://archive.transformativeworks.org", label: "archive.transformativeworks.org (OTW mirror)" },
+    { value: "__custom__", label: "Custom URL…" },
+  ];
+
   const baseUrlField = textField({
     id: "ao3-base-url",
     label: "Base URL",
@@ -189,6 +197,28 @@ export async function renderAdminExternal({ panel, ctx }) {
     placeholder: "https://archiveofourown.org",
     hint: "Upstream AO3 origin or mirror.",
   });
+  const normalizedInitUrl = cfg.baseUrl.trim().replace(/\/+$/, "");
+  const matchedMirror = AO3_MIRRORS.find((m) => m.value === normalizedInitUrl)?.value ?? "__custom__";
+  const mirrorSelect = h("select", { class: "select", id: "ao3-mirror-preset", attrs: { "aria-label": "AO3 mirror preset" } },
+    ...AO3_MIRRORS.map((m) => h("option", { value: m.value, text: m.label, selected: m.value === matchedMirror })),
+  );
+  mirrorSelect.value = matchedMirror;
+  mirrorSelect.addEventListener("change", () => {
+    if (mirrorSelect.value !== "__custom__") {
+      baseUrlField.input.value = mirrorSelect.value;
+    } else {
+      baseUrlField.input.focus();
+    }
+  });
+  baseUrlField.input.addEventListener("input", () => {
+    const cur = baseUrlField.input.value.trim().replace(/\/+$/, "");
+    mirrorSelect.value = AO3_MIRRORS.find((m) => m.value === cur)?.value ?? "__custom__";
+  });
+  const mirrorField = h("div", { class: "field" },
+    h("label", { class: "field__label", attrs: { for: "ao3-mirror-preset" }, text: "AO3 Mirror" }),
+    mirrorSelect,
+    h("p", { class: "field__hint", text: "Choose an official AO3 mirror or enter a custom origin below." }),
+  );
   const spacingField = textField({
     id: "ao3-min-spacing",
     label: "Min request spacing (ms)",
@@ -252,7 +282,7 @@ export async function renderAdminExternal({ panel, ctx }) {
   });
   const solverPingRow = h("div", { class: "ao3-actions-row" }, pingButton, pingStatus);
 
-  const upstreamGrid = h("div", { class: "ao3-form-grid" }, baseUrlField.wrapper, spacingField.wrapper);
+  const upstreamGrid = h("div", { class: "ao3-form-grid" }, mirrorField, baseUrlField.wrapper, spacingField.wrapper);
   ao3Card.append(
     enabledSwitch.row,
     writesSwitch.row,

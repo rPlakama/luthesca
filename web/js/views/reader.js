@@ -66,12 +66,40 @@ export async function renderReader(ctx) {
   }
   ctx.setTitle(work.title);
 
-  const pipeline = work.renderPipeline === "pages" ? "pages" : "text";
+  const isPdf = work.format === "pdf";
+  const wantPages = ctx.query.view === "pages"
+    || (!isPdf && work.renderPipeline === "pages")
+    || (isPdf && work.mediaType === "manga" && ctx.query.view !== "text");
+  const pipeline = wantPages ? "pages" : "text";
+  if (isPdf && pipeline === "text" && (!work.chapters || work.chapters.length === 0)) {
+    const pdfChapters = Math.max(1, Math.ceil((Number(work.pageCount) || 1) / 15));
+    work = {
+      ...work,
+      chapterCount: pdfChapters,
+      chapters: Array.from({ length: pdfChapters }, (_, i) => ({
+        idx: i + 1,
+        title: `Pages ${i * 15 + 1}–${Math.min((i + 1) * 15, Number(work.pageCount) || 1)}`,
+        wordCount: 1000,
+      })),
+    };
+  }
   document.documentElement.dataset.readerPipeline = pipeline;
   try {
-    return pipeline === "pages"
+    const dispose = pipeline === "pages"
       ? await mountPagesReader(ctx, view, work)
       : await mountTextReader(ctx, view, work);
+    if (isPdf) {
+      const altView = pipeline === "pages" ? "text" : "pages";
+      const toggle = h("button", {
+        class: "button button--tonal reader-pdf-switch",
+        type: "button",
+        text: pipeline === "pages" ? "Reflowable text" : "Fixed pages",
+        attrs: { "aria-label": pipeline === "pages" ? "Switch PDF to reflowable text reader" : "Switch PDF to fixed-page reader" },
+        on: { click: () => ctx.navigate(`/reader/${encodeURIComponent(work.id)}?view=${altView}`) },
+      });
+      view.append(toggle);
+    }
+    return dispose;
   } catch (error) {
     console.info(`[reader] ${pipeline} engine mount failed:`, error?.message ?? error);
     view.append(errorState({

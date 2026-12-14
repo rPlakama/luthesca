@@ -254,7 +254,8 @@ impl Ao3Client {
             .clearance
             .as_ref()
             .filter(|c| c.expires_at > now_secs())
-            .map(|c| c.cookie_header.expose());
+            .map(|c| c.cookie_header.expose())
+            .filter(|s| !s.is_empty());
         let cookie = match (active_clearance, self.jar.cookie_header()) {
             (Some(cf), Some(jar)) => Some(format!("{jar}; {cf}")),
             (Some(cf), None) => Some(cf.to_string()),
