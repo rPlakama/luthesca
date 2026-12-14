@@ -46,6 +46,7 @@ pub(crate) const SKELETON_MAX_BYTES: u64 = 8 * 1024 * 1024;
 pub(crate) struct ChapterSource {
     pub(crate) chapter_idx: u32,
     pub(crate) href: String,
+    pub(crate) extra_hrefs: Vec<String>,
     pub(crate) toc_title: Option<String>,
     pub(crate) word_count: u32,
     pub(crate) has_media: bool,
@@ -76,6 +77,13 @@ impl EpubSkeleton {
             bytes = bytes
                 .saturating_add(64)
                 .saturating_add(u64::try_from(chapter.href.len()).unwrap_or(u64::MAX))
+                .saturating_add(
+                    chapter
+                        .extra_hrefs
+                        .iter()
+                        .map(|h| u64::try_from(h.len()).unwrap_or(u64::MAX))
+                        .sum::<u64>(),
+                )
                 .saturating_add(
                     chapter
                         .toc_title
@@ -164,17 +172,40 @@ fn read_skeleton_chapter(
         )));
     };
     let source = decode_text(&bytes);
-    let spine_map: std::collections::HashMap<String, u32> = skeleton
-        .chapters
-        .iter()
-        .map(|c| (c.href.clone(), c.chapter_idx))
-        .collect();
+    let mut spine_map: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
+    for c in &skeleton.chapters {
+        spine_map.insert(c.href.clone(), c.chapter_idx);
+        for extra in &c.extra_hrefs {
+            spine_map.insert(extra.clone(), c.chapter_idx);
+        }
+    }
     let rewritten = super::rewrite::rewrite_epub_html(&source, &reference.href, &spine_map);
     let mut chapter = chapter_from_html_source(
         &rewritten,
         reference.toc_title.clone(),
         Some(reference.href.clone()),
     )?;
+    for extra_href in &reference.extra_hrefs {
+        let Some(extra_bytes) = read_text_zip_entry(path, extra_href, MAX_TEXT_BYTES)? else {
+            return Err(FormatError::invalid(format!(
+                "epub: cached continuation entry {extra_href:?} is missing"
+            )));
+        };
+        let extra_source = decode_text(&extra_bytes);
+        let extra_rewritten =
+            super::rewrite::rewrite_epub_html(&extra_source, extra_href, &spine_map);
+        let extra_ch =
+            chapter_from_html_source(&extra_rewritten, None, Some(extra_href.clone()))?;
+        if !extra_ch.html.is_empty() {
+            if !chapter.html.is_empty() {
+                chapter.html.push('\n');
+            }
+            chapter.html.push_str(&extra_ch.html);
+            chapter.blocks = crate::formats::markup::block_refs(&chapter.html);
+        }
+        chapter.word_count = chapter.word_count.saturating_add(extra_ch.word_count);
+        chapter.has_media |= extra_ch.has_media;
+    }
     if (chapter.word_count == 0 && !chapter.has_media) || chapter.word_count != reference.word_count
     {
         return Err(FormatError::invalid(format!(
@@ -196,6 +227,7 @@ mod tests {
             ChapterSource {
                 chapter_idx: 1,
                 href: "text/ch1.xhtml".to_owned(),
+                extra_hrefs: Vec::new(),
                 toc_title: Some("One".to_owned()),
                 word_count: 10,
                 has_media: false,
@@ -203,6 +235,7 @@ mod tests {
             ChapterSource {
                 chapter_idx: 2,
                 href: "text/ch2.xhtml".to_owned(),
+                extra_hrefs: Vec::new(),
                 toc_title: None,
                 word_count: 20,
                 has_media: false,

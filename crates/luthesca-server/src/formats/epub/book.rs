@@ -171,11 +171,33 @@ pub(crate) fn parse_epub_book_with_skeleton(path: &Path) -> FormatResult<(TextBo
         raw_chapters.push((entry.href.clone(), title, source, css));
     }
 
-    // Pre-assign provisional spine indices for cross-chapter link rewriting.
-    let mut next_idx = 1u32;
-    for (href, _, _, _) in &raw_chapters {
-        spine_map.insert(href.clone(), next_idx);
-        next_idx = next_idx.saturating_add(1);
+    // Count how many spine items match a TOC entry. When an EPUB ships a real
+    // Table of Contents (2+ matched spine items), spine items without a TOC
+    // entry are continuation chunks or mid-chapter illustrations and merge into
+    // their parent TOC chapter instead of creating synthetic "Chapter N" rows.
+    let toc_spine_matches = raw_chapters
+        .iter()
+        .filter(|(_, title, _, _)| title.is_some())
+        .count();
+    let group_by_toc = toc_spine_matches >= 2;
+
+    // Pre-assign logical chapter indices for cross-chapter link rewriting so
+    // links targeting merged continuation files resolve to the parent chapter.
+    let mut provisional_idx = 0u32;
+    for (href, title, _, _) in &raw_chapters {
+        if group_by_toc {
+            if title.is_some() || provisional_idx == 0 {
+                if title.is_some() {
+                    provisional_idx = provisional_idx.saturating_add(1);
+                }
+            }
+            if provisional_idx > 0 {
+                spine_map.insert(href.clone(), provisional_idx);
+            }
+        } else {
+            provisional_idx = provisional_idx.saturating_add(1);
+            spine_map.insert(href.clone(), provisional_idx);
+        }
     }
 
     for (href, title, source, css) in raw_chapters {
@@ -189,6 +211,39 @@ pub(crate) fn parse_epub_book_with_skeleton(path: &Path) -> FormatResult<(TextBo
         if chapter.word_count == 0 && !chapter.has_media {
             continue;
         }
+
+        if group_by_toc && title.is_none() {
+            if let (Some(parent), Some(parent_src)) =
+                (chapters.last_mut(), chapter_sources.last_mut())
+            {
+                if !chapter.html.is_empty() {
+                    if !parent.html.is_empty() {
+                        parent.html.push('\n');
+                    }
+                    parent.html.push_str(&chapter.html);
+                    parent.blocks = markup::block_refs(&parent.html);
+                }
+                if !css.is_empty() {
+                    if !parent.css.is_empty() {
+                        parent.css.push('\n');
+                    }
+                    parent.css.push_str(&css);
+                }
+                parent.word_count = parent.word_count.saturating_add(chapter.word_count);
+                parent.has_media |= chapter.has_media;
+                parent_src.word_count = parent.word_count;
+                parent_src.has_media = parent.has_media;
+                parent_src.extra_hrefs.push(href.clone());
+                path_to_chapter.insert(href, parent_src.chapter_idx);
+                continue;
+            }
+            // Pre-TOC front matter (cover/credits/blurb < 300 words): skip so
+            // Chapter 1 matches the EPUB's real Table of Contents.
+            if chapter.word_count < 300 {
+                continue;
+            }
+        }
+
         chapter.css = css;
         let Ok(chapter_idx) = u32::try_from(chapters.len() + 1) else {
             break;
@@ -197,6 +252,7 @@ pub(crate) fn parse_epub_book_with_skeleton(path: &Path) -> FormatResult<(TextBo
         chapter_sources.push(ChapterSource {
             chapter_idx,
             href,
+            extra_hrefs: Vec::new(),
             toc_title: title,
             word_count: chapter.word_count,
             has_media: chapter.has_media,

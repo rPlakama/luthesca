@@ -280,3 +280,67 @@ fn opf_description_keeps_text_after_nested_markup() {
         "summary={summary}"
     );
 }
+
+#[test]
+fn epub_groups_continuation_and_illustration_spine_items_under_toc_chapters() {
+    let opf = r##"<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Arc 8 Vol</dc:title></metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="front" href="front.xhtml" media-type="application/xhtml+xml"/>
+    <item id="c16" href="c16.xhtml" media-type="application/xhtml+xml"/>
+    <item id="ill" href="ill.xhtml" media-type="application/xhtml+xml"/>
+    <item id="c17a" href="c17a.xhtml" media-type="application/xhtml+xml"/>
+    <item id="c17b" href="c17b.xhtml" media-type="application/xhtml+xml"/>
+    <item id="img1" href="img1.png" media-type="image/png"/>
+  </manifest>
+  <spine>
+    <itemref idref="front"/>
+    <itemref idref="c16"/>
+    <itemref idref="ill"/>
+    <itemref idref="c17a"/>
+    <itemref idref="c17b"/>
+  </spine>
+</package>"##;
+    let nav = r##"<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+<body><nav epub:type="toc"><ol>
+  <li><a href="c16.xhtml">Arc 8 Chapter 16</a></li>
+  <li><a href="c17a.xhtml">Arc 8 Chapter 17</a></li>
+</ol></nav></body></html>"##;
+    let file = build_epub(owned(vec![
+        ("META-INF/container.xml", CONTAINER.as_bytes().to_vec()),
+        ("OEBPS/content.opf", opf.as_bytes().to_vec()),
+        ("OEBPS/nav.xhtml", nav.as_bytes().to_vec()),
+        ("OEBPS/front.xhtml", b"<html xmlns=\"http://www.w3.org/1999/xhtml\"><body><p>Credits page.</p></body></html>".to_vec()),
+        ("OEBPS/c16.xhtml", b"<html xmlns=\"http://www.w3.org/1999/xhtml\"><body><p>Chapter 16 prose.</p></body></html>".to_vec()),
+        ("OEBPS/ill.xhtml", b"<html xmlns=\"http://www.w3.org/1999/xhtml\"><body><p><img src=\"img1.png\" alt=\"art\"/></p></body></html>".to_vec()),
+        ("OEBPS/c17a.xhtml", b"<html xmlns=\"http://www.w3.org/1999/xhtml\"><body><p>Chapter 17 part one.</p></body></html>".to_vec()),
+        ("OEBPS/c17b.xhtml", b"<html xmlns=\"http://www.w3.org/1999/xhtml\"><body><p>Chapter 17 part two.</p></body></html>".to_vec()),
+        ("OEBPS/img1.png", b"\x89PNG\r\n\x1a\n".to_vec()),
+    ]));
+
+    let book = parse_epub_book(file.path()).expect("parse grouped epub");
+    assert_eq!(book.chapters.len(), 2, "only the 2 real TOC chapters should be listed");
+    assert_eq!(book.chapters[0].title.as_deref(), Some("Arc 8 Chapter 16"));
+    assert!(book.chapters[0].html.contains("Chapter 16 prose."));
+    assert!(book.chapters[0].html.contains("<img"), "trailing illustration merged into ch 16");
+    assert_eq!(book.chapters[1].title.as_deref(), Some("Arc 8 Chapter 17"));
+    assert!(book.chapters[1].html.contains("Chapter 17 part one."));
+    assert!(book.chapters[1].html.contains("Chapter 17 part two."));
+
+    let adapter = EpubAdapter::default();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let inspected = runtime.block_on(adapter.inspect(file.path())).expect("inspect");
+    assert_eq!(inspected.chapter_count, 2);
+    let record = WorkRecord::new("w", "epub", RenderPipeline::Text, file.path());
+    let cached_ch2 = runtime
+        .block_on(adapter.read_chapter(&record, 2))
+        .expect("cached skeleton read of merged ch 17");
+    assert!(cached_ch2.html.contains("Chapter 17 part one."));
+    assert!(cached_ch2.html.contains("Chapter 17 part two."));
+}
