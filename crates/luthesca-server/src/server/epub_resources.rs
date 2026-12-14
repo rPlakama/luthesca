@@ -18,7 +18,7 @@ use super::ApiError;
 use super::AppState;
 use super::auth::Authenticated;
 use super::catalog::load_work;
-use super::services::content_hash;
+use super::services::{content_hash, if_none_match_matches};
 use crate::formats::epub::{open_text_archive, read_text_zip_entry, safe_entry_name};
 use crate::formats::markup::MAX_IMAGE_BYTES;
 use crate::formats::parse_cache::{FileCache, FileVersion};
@@ -90,7 +90,7 @@ pub(crate) async fn work_resource(
     } else {
         "private, max-age=86400"
     };
-    if if_none_match(&headers, &etag) {
+    if if_none_match_matches(&headers, &etag) {
         let mut resp = StatusCode::NOT_MODIFIED.into_response();
         set_header(&mut resp, header::ETAG, &etag);
         set_header(&mut resp, header::CACHE_CONTROL, cache_control);
@@ -160,8 +160,8 @@ fn read_epub_resource(path: &Path, href: &str) -> FormatResult<(Vec<u8>, String)
     Ok((bytes, mime.clone()))
 }
 
-/// Sanitizes embedded SVGs (strips `<script>`, `on*=` handlers, and external URLs).
-pub(crate) fn sanitize_svg(raw: &str) -> String {
+/// Cached `ammonia` builder for embedded EPUB SVGs (constructed once).
+static SVG_SANITIZER: LazyLock<ammonia::Builder<'static>> = LazyLock::new(|| {
     let mut builder = ammonia::Builder::new();
     builder
         .tags(HashSet::from([
@@ -224,19 +224,12 @@ pub(crate) fn sanitize_svg(raw: &str) -> String {
         ]))
         .url_schemes(HashSet::new())
         .url_relative(ammonia::UrlRelative::Deny);
-    builder.clean(raw).to_string()
-}
+    builder
+});
 
-fn if_none_match(headers: &HeaderMap, etag: &str) -> bool {
-    headers
-        .get(header::IF_NONE_MATCH)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|raw| {
-            raw.split(',').any(|candidate| {
-                let c = candidate.trim();
-                c == "*" || c == etag || c.strip_prefix("W/") == Some(etag)
-            })
-        })
+/// Sanitizes embedded SVGs (strips `<script>`, `on*=` handlers, and external URLs).
+pub(crate) fn sanitize_svg(raw: &str) -> String {
+    SVG_SANITIZER.clean(raw).to_string()
 }
 
 fn set_header(response: &mut Response, name: header::HeaderName, value: &str) {

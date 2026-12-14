@@ -23,6 +23,8 @@ import {
   showSnackbar,
 } from "./components.js";
 import { createScanHud } from "./scan_hud.js";
+import { h as el, initials, svg as svgIcon } from "./views/ui.js";
+import { resolvedAppearanceMode as effectiveTheme } from "./views/wasm-client.js";
 
 /* ------------------------------------------------------------------------- */
 
@@ -101,39 +103,6 @@ export function setPendingUsername(username) {
   } catch {
     /* storage may be unavailable */
   }
-}
-
-function svgIcon(name, className = "md-icon") {
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  svg.setAttribute("class", className);
-  svg.setAttribute("aria-hidden", "true");
-  const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
-  use.setAttribute("href", `#i-${name}`);
-  svg.append(use);
-  return svg;
-}
-
-function el(tag, props = {}, ...children) {
-  const node = document.createElement(tag);
-  if (props.class) node.className = props.class;
-  if (props.text !== undefined) node.textContent = String(props.text);
-  for (const [name, value] of Object.entries(props.attrs ?? {})) {
-    if (value === undefined || value === null || value === false) continue;
-    node.setAttribute(name, value === true ? "" : String(value));
-  }
-  for (const child of children) {
-    if (child === undefined || child === null || child === false) continue;
-    node.append(child instanceof Node ? child : document.createTextNode(String(child)));
-  }
-  return node;
-}
-
-function effectiveTheme() {
-  const root = document.documentElement;
-  if (root.dataset.theme === "light" || root.dataset.theme === "dark") return root.dataset.theme;
-  return typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: light)").matches
-    ? "light"
-    : "dark";
 }
 
 /**
@@ -674,12 +643,6 @@ export function createShell(handlers = {}) {
 /* ------------------------------------------------------------------------- */
 /* Helpers                                                                   */
 /* ------------------------------------------------------------------------- */
-function initials(name) {
-  const text = String(name ?? "").trim();
-  if (!text) return "?";
-  return text.split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase();
-}
-
 /** Human-readable message for an api.js error (401/403/404/410/429 aware). */
 export function apiErrorMessage(error, fallback = "Something went wrong") {
   if (!error) return fallback;

@@ -21,7 +21,7 @@ use super::ApiError;
 use super::AppState;
 use super::auth::Authenticated;
 use super::catalog::load_work;
-use super::services::Services;
+use super::services::{Services, if_none_match_matches};
 use crate::formats::archives::{ArchiveKind, EntryCompression, probe as probe_archive};
 use crate::formats::images::{ImageDirAdapter, probe_dimensions, sniff_image_mime};
 use crate::formats::{AcceptCaps, RenderPipeline};
@@ -109,7 +109,7 @@ pub(crate) async fn work_page_manifest(
         work.fs_mtime_ns, work.fs_size, work.page_count
     );
     let cache_control = "private, max-age=86400";
-    if if_none_match(&headers, &etag) {
+    if if_none_match_matches(&headers, &etag) {
         let mut resp = StatusCode::NOT_MODIFIED.into_response();
         apply_cache_headers(&mut resp, &etag, cache_control);
         return Ok(resp);
@@ -464,18 +464,6 @@ async fn save_to_db(
         .await?;
     tx.commit().await?;
     Ok(())
-}
-
-fn if_none_match(headers: &HeaderMap, etag: &str) -> bool {
-    headers
-        .get(header::IF_NONE_MATCH)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|raw| {
-            raw.split(',').any(|candidate| {
-                let c = candidate.trim();
-                c == "*" || c == etag || c.strip_prefix("W/") == Some(etag)
-            })
-        })
 }
 
 fn apply_cache_headers(response: &mut Response, etag: &str, cache_control: &str) {

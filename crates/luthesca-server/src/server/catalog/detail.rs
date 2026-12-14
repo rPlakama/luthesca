@@ -11,7 +11,7 @@ use axum::response::Json;
 use serde::Serialize;
 use serde_json::Value;
 
-use super::{ProgressView, cover_url, load_tags, load_work};
+use super::{ProgressView, cover_url, load_tags};
 use crate::server::auth::{Account, Authenticated};
 use crate::server::services::{decode, decode_opt};
 use crate::server::{ApiError, AppState};
@@ -92,47 +92,52 @@ pub(super) async fn work_detail(
     Path(work_id): Path<String>,
 ) -> Result<Json<WorkDetailResponse>, ApiError> {
     let account = &session.account;
-    load_work(&state, account, &work_id).await?;
-    let row = sqlx::query(
-        "SELECT w.id, w.library_id, w.series_id, w.series_order, w.media_type, w.format, \
-         w.render_pipeline, w.title, w.author, w.summary, w.language, w.fs_size, w.page_count, \
-         w.chapter_count, w.content_hash, w.cover_id, w.added_at, w.updated_at, \
-         s.title AS series_title FROM works w LEFT JOIN series s ON s.id = w.series_id \
-         WHERE w.id = ?1",
-    )
-    .bind(&work_id)
-    .fetch_optional(&state.databases.library_read)
-    .await
+    let row = if account.role.is_admin() {
+        sqlx::query(
+            "SELECT w.id, w.library_id, w.series_id, w.series_order, w.media_type, w.format, \
+             w.render_pipeline, w.title, w.author, w.summary, w.language, w.fs_size, w.page_count, \
+             w.chapter_count, w.content_hash, w.cover_id, w.added_at, w.updated_at, \
+             s.title AS series_title, COALESCE(lr.enabled, 0) AS can_access \
+             FROM works w \
+             LEFT JOIN series s ON s.id = w.series_id \
+             LEFT JOIN library_roots lr ON lr.id = w.library_id \
+             WHERE w.id = ?1",
+        )
+        .bind(&work_id)
+        .fetch_optional(&state.databases.library_read)
+        .await
+    } else {
+        sqlx::query(
+            "SELECT w.id, w.library_id, w.series_id, w.series_order, w.media_type, w.format, \
+             w.render_pipeline, w.title, w.author, w.summary, w.language, w.fs_size, w.page_count, \
+             w.chapter_count, w.content_hash, w.cover_id, w.added_at, w.updated_at, \
+             s.title AS series_title, \
+             CASE WHEN lr.enabled = 1 AND a.can_read = 1 THEN 1 ELSE 0 END AS can_access \
+             FROM works w \
+             LEFT JOIN series s ON s.id = w.series_id \
+             LEFT JOIN library_roots lr ON lr.id = w.library_id \
+             LEFT JOIN account_library_access a ON a.library_id = w.library_id AND a.account_id = ?2 \
+             WHERE w.id = ?1",
+        )
+        .bind(&work_id)
+        .bind(&account.id)
+        .fetch_optional(&state.databases.library_read)
+        .await
+    }
     .map_err(|error| ApiError::database("load work detail", error))?
     .ok_or(ApiError::NotFound)?;
-
-    let mut chapters = Vec::new();
-    let chapter_rows = sqlx::query(
-        "SELECT idx, title, page_count, word_count FROM chapters WHERE work_id = ?1 \
-         ORDER BY idx ASC LIMIT ?2",
-    )
-    .bind(&work_id)
-    .bind(MAX_CHAPTERS)
-    .fetch_all(&state.databases.library_read)
-    .await
-    .map_err(|error| ApiError::database("load work chapters", error))?;
-    for chapter in &chapter_rows {
-        chapters.push(ChapterView {
-            idx: decode(chapter, "idx")?,
-            title: decode(chapter, "title")?,
-            page_count: decode(chapter, "page_count")?,
-            word_count: decode(chapter, "word_count")?,
-        });
+    if decode::<i64>(&row, "can_access")? == 0 {
+        return Err(ApiError::Forbidden);
     }
 
-    let progress = load_progress(&state, account, &work_id).await?;
-    let tags = load_tags(&state, std::slice::from_ref(&work_id))
-        .await?
-        .remove(&work_id)
-        .unwrap_or_default();
     let cover_id: Option<String> = decode_opt(&row, "cover_id")?;
-    let palette = load_palette(&state, cover_id.as_deref()).await?;
-    let cover = load_cover_view(&state, &work_id, cover_id.as_deref()).await?;
+    let (chapters, progress, mut tags_map, (cover, palette)) = tokio::try_join!(
+        load_chapters(&state, &work_id),
+        load_progress(&state, account, &work_id),
+        load_tags(&state, std::slice::from_ref(&work_id)),
+        load_cover_and_palette(&state, &work_id, cover_id.as_deref()),
+    )?;
+    let tags = tags_map.remove(&work_id).unwrap_or_default();
 
     Ok(Json(WorkDetailResponse {
         work: WorkDetail {
@@ -189,53 +194,52 @@ pub(crate) async fn load_progress(
     super::decode_progress(&row)
 }
 
-/// Loads the persisted M3 dark/light palette for a cover.
-async fn load_palette(
+async fn load_chapters(state: &AppState, work_id: &str) -> Result<Vec<ChapterView>, ApiError> {
+    let chapter_rows = sqlx::query(
+        "SELECT idx, title, page_count, word_count FROM chapters WHERE work_id = ?1 \
+         ORDER BY idx ASC LIMIT ?2",
+    )
+    .bind(work_id)
+    .bind(MAX_CHAPTERS)
+    .fetch_all(&state.databases.library_read)
+    .await
+    .map_err(|error| ApiError::database("load work chapters", error))?;
+    let mut chapters = Vec::with_capacity(chapter_rows.len());
+    for chapter in &chapter_rows {
+        chapters.push(ChapterView {
+            idx: decode(chapter, "idx")?,
+            title: decode(chapter, "title")?,
+            page_count: decode(chapter, "page_count")?,
+            word_count: decode(chapter, "word_count")?,
+        });
+    }
+    Ok(chapters)
+}
+
+/// Loads the cover metadata and persisted M3 palette in one `media.db` query.
+async fn load_cover_and_palette(
     state: &AppState,
+    work_id: &str,
     cover_id: Option<&str>,
-) -> Result<Option<PaletteView>, ApiError> {
+) -> Result<(Option<CoverView>, Option<PaletteView>), ApiError> {
     let Some(cover_id) = cover_id else {
-        return Ok(None);
+        return Ok((None, None));
     };
     let row = sqlx::query(
-        "SELECT seed, colorfulness, generator, dark_json, light_json FROM cover_color \
-         WHERE cover_id = ?1",
+        "SELECT c.id, c.width, c.height, c.mime, c.size_bytes, \
+         cc.seed, cc.colorfulness, cc.generator, cc.dark_json, cc.light_json \
+         FROM covers c LEFT JOIN cover_color cc ON cc.cover_id = c.id \
+         WHERE c.id = ?1",
     )
     .bind(cover_id)
     .fetch_optional(&state.databases.media)
     .await
-    .map_err(|error| ApiError::database("load cover palette", error))?;
+    .map_err(|error| ApiError::database("load cover metadata and palette", error))?;
     let Some(row) = row else {
-        return Ok(None);
-    };
-    Ok(Some(PaletteView {
-        seed: decode(&row, "seed")?,
-        colorfulness: decode(&row, "colorfulness")?,
-        generator: decode(&row, "generator")?,
-        dark: parse_json(&decode::<String>(&row, "dark_json")?),
-        light: parse_json(&decode::<String>(&row, "light_json")?),
-    }))
-}
-
-/// Loads the cover metadata for one work.
-async fn load_cover_view(
-    state: &AppState,
-    work_id: &str,
-    cover_id: Option<&str>,
-) -> Result<Option<CoverView>, ApiError> {
-    let Some(cover_id) = cover_id else {
-        return Ok(None);
-    };
-    let row = sqlx::query("SELECT id, width, height, mime, size_bytes FROM covers WHERE id = ?1")
-        .bind(cover_id)
-        .fetch_optional(&state.databases.media)
-        .await
-        .map_err(|error| ApiError::database("load cover metadata", error))?;
-    let Some(row) = row else {
-        return Ok(None);
+        return Ok((None, None));
     };
     let id: String = decode(&row, "id")?;
-    Ok(Some(CoverView {
+    let cover = CoverView {
         thumb_url: format!("/api/v1/works/{work_id}/cover?size=thumb"),
         full_url: format!("/api/v1/works/{work_id}/cover?size=full"),
         id,
@@ -243,7 +247,19 @@ async fn load_cover_view(
         height: decode(&row, "height")?,
         mime: decode(&row, "mime")?,
         size_bytes: decode(&row, "size_bytes")?,
-    }))
+    };
+    let seed: Option<i64> = decode_opt(&row, "seed")?;
+    let palette = match seed {
+        Some(seed) => Some(PaletteView {
+            seed,
+            colorfulness: decode(&row, "colorfulness")?,
+            generator: decode(&row, "generator")?,
+            dark: parse_json(&decode::<String>(&row, "dark_json")?),
+            light: parse_json(&decode::<String>(&row, "light_json")?),
+        }),
+        None => None,
+    };
+    Ok((Some(cover), palette))
 }
 
 /// Parses a persisted palette JSON object without surfacing parse details.

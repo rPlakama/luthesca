@@ -659,6 +659,27 @@ export function fallbackGridLayout(config, totalItems, viewportWidth, viewportHe
   return { start, end, length: end - start, columns, rows, cardWidth, cardHeight, totalHeight, positions };
 }
 
+let cachedGridCalc = null;
+let cachedGridKey = "";
+
+function getGridCalculator(module, config) {
+  const key = `${config.minCardWidth}:${config.cardAspect}:${config.gap}:${config.padding}:${config.overscanRows}:${config.maxColumns}`;
+  if (cachedGridCalc && cachedGridKey === key) return cachedGridCalc;
+  if (cachedGridCalc && typeof cachedGridCalc.free === "function") {
+    try { cachedGridCalc.free(); } catch { /* already freed */ }
+  }
+  cachedGridCalc = new module.GridCalculator(
+    config.minCardWidth,
+    config.cardAspect,
+    config.gap,
+    config.padding,
+    config.overscanRows,
+    config.maxColumns,
+  );
+  cachedGridKey = key;
+  return cachedGridCalc;
+}
+
 /**
  * Compute one mounted grid window. Uses `GridCalculator` when WASM is ready,
  * otherwise the arithmetic-identical JS mirror. Returns a stable shape.
@@ -668,18 +689,11 @@ export async function gridLayout(totalItems, viewportWidth, viewportHeight, scro
   const config = options.config ?? FALLBACK_CONFIG;
   if (module && typeof module.GridCalculator === "function") {
     try {
-      const calculator = new module.GridCalculator(
-        config.minCardWidth,
-        config.cardAspect,
-        config.gap,
-        config.padding,
-        config.overscanRows,
-        config.maxColumns,
-      );
+      const calculator = getGridCalculator(module, config);
       let slice = null;
       try {
         slice = calculator.layout(totalItems, viewportWidth, viewportHeight, scrollTop);
-        const positions = Array.from(slice.positions());
+        const positions = slice.positions();
         return {
           start: slice.start,
           end: slice.end,
@@ -694,9 +708,13 @@ export async function gridLayout(totalItems, viewportWidth, viewportHeight, scro
         };
       } finally {
         if (typeof slice?.free === "function") slice.free();
-        if (typeof calculator.free === "function") calculator.free();
       }
     } catch (error) {
+      if (cachedGridCalc && typeof cachedGridCalc.free === "function") {
+        try { cachedGridCalc.free(); } catch { /* already freed */ }
+      }
+      cachedGridCalc = null;
+      cachedGridKey = "";
       console.info("[wasm] grid layout failed, using JS fallback:", error?.message ?? error);
     }
   }

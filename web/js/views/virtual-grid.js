@@ -28,6 +28,8 @@ export class VirtualGrid {
     this.onLayout = typeof options.onLayout === "function" ? options.onLayout : null;
     this.items = [];
     this.mounted = new Map();
+    this.mountedItems = new Map();
+    this.mountedLayout = new WeakMap();
     this.layoutVersion = 0;
     this.frame = 0;
     this.destroyed = false;
@@ -67,9 +69,15 @@ export class VirtualGrid {
     if (element) {
       const next = this.wrapItem(this.renderItem(item, index), index);
       if (!next) return;
-      this.positionElement(next, this.lastPositions?.[index] ?? null);
+      this.positionElement(
+        next,
+        this.lastPositions?.[index] ?? null,
+        this.lastGeometry?.cardWidth,
+        this.lastGeometry?.cardHeight,
+      );
       element.replaceWith(next);
       this.mounted.set(index, next);
+      this.mountedItems.set(index, item);
     }
   }
 
@@ -128,37 +136,53 @@ export class VirtualGrid {
     this.lastGeometry = slice;
     this.columns = slice.columns;
     this.rows = slice.rows;
-    this.container.style.setProperty("block-size", `${Math.max(0, slice.totalHeight)}px`);
+    const heightPx = `${Math.max(0, slice.totalHeight)}px`;
+    if (this.lastTotalHeightPx !== heightPx) {
+      this.lastTotalHeightPx = heightPx;
+      this.container.style.setProperty("block-size", heightPx);
+    }
     if (slice.cardWidth > 0) {
-      this.container.style.setProperty("--lib-card-width", `${slice.cardWidth}px`);
+      const cardWidthPx = `${slice.cardWidth}px`;
+      if (this.lastCardWidthPx !== cardWidthPx) {
+        this.lastCardWidthPx = cardWidthPx;
+        this.container.style.setProperty("--lib-card-width", cardWidthPx);
+      }
     }
-    const positions = {};
-    for (let offset = 0; offset < slice.length; offset += 1) {
-      positions[slice.start + offset] = [
-        slice.positions[offset * 2],
-        slice.positions[offset * 2 + 1],
-      ];
-    }
-    this.lastPositions = positions;
-    const wanted = new Set();
-    for (let index = slice.start; index < slice.end; index += 1) wanted.add(index);
     for (const [index, element] of this.mounted) {
-      if (!wanted.has(index)) {
+      if (index < slice.start || index >= slice.end) {
         element.remove();
         this.mounted.delete(index);
+        this.mountedItems.delete(index);
       }
     }
-    for (const index of wanted) {
-      if (!this.items[index]) continue;
+    const positions = {};
+    const fragment = document.createDocumentFragment();
+    let appended = 0;
+    for (let offset = 0; offset < slice.length; offset += 1) {
+      const index = slice.start + offset;
+      const pos = [slice.positions[offset * 2], slice.positions[offset * 2 + 1]];
+      positions[index] = pos;
+      const item = this.items[index];
+      if (!item) continue;
       let element = this.mounted.get(index);
+      if (element && this.mountedItems.get(index) !== item) {
+        element.remove();
+        this.mounted.delete(index);
+        this.mountedItems.delete(index);
+        element = null;
+      }
       if (!element) {
-        element = this.wrapItem(this.renderItem(this.items[index], index), index);
+        element = this.wrapItem(this.renderItem(item, index), index);
         if (!element) continue;
         this.mounted.set(index, element);
-        this.container.append(element);
+        this.mountedItems.set(index, item);
+        fragment.append(element);
+        appended += 1;
       }
-      this.positionElement(element, positions[index], slice.cardWidth, slice.cardHeight);
+      this.positionElement(element, pos, slice.cardWidth, slice.cardHeight);
     }
+    if (appended > 0) this.container.append(fragment);
+    this.lastPositions = positions;
     if (this.onLayout) this.onLayout(slice);
     this.maybeAskForMore(slice, scrollTop, viewportHeight);
   }
@@ -180,10 +204,22 @@ export class VirtualGrid {
 
   positionElement(element, position, cardWidth, cardHeight) {
     if (!position) return;
-    const [x, y] = position;
-    element.style.setProperty("transform", `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`);
-    if (cardWidth > 0) element.style.setProperty("inline-size", `${cardWidth}px`);
-    if (cardHeight > 0) element.style.setProperty("block-size", `${cardHeight}px`);
+    const x = Math.round(position[0]);
+    const y = Math.round(position[1]);
+    const prev = this.mountedLayout.get(element);
+    if (prev && prev.x === x && prev.y === y && prev.w === cardWidth && prev.h === cardHeight) {
+      return;
+    }
+    if (!prev || prev.x !== x || prev.y !== y) {
+      element.style.setProperty("transform", `translate3d(${x}px, ${y}px, 0)`);
+    }
+    if (cardWidth > 0 && (!prev || prev.w !== cardWidth)) {
+      element.style.setProperty("inline-size", `${cardWidth}px`);
+    }
+    if (cardHeight > 0 && (!prev || prev.h !== cardHeight)) {
+      element.style.setProperty("block-size", `${cardHeight}px`);
+    }
+    this.mountedLayout.set(element, { x, y, w: cardWidth, h: cardHeight });
   }
 
   maybeAskForMore(slice, scrollTop, viewportHeight) {
@@ -266,6 +302,7 @@ export class VirtualGrid {
     if (this.resizeObserver) this.resizeObserver.disconnect();
     for (const element of this.mounted.values()) element.remove();
     this.mounted.clear();
+    this.mountedItems.clear();
     this.container.removeAttribute("role");
     this.container.style.removeProperty("block-size");
   }

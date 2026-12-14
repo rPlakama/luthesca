@@ -353,10 +353,16 @@ fn closest_result_handles_real_typos_word_order_and_cross_column() {
     assert_eq!(catalog.search("onepeice", 5)[0].row.work_id, "onepiece");
 
     // Out-of-order words ("journey frieren")
-    assert_eq!(catalog.search("journey frieren", 5)[0].row.work_id, "frieren");
+    assert_eq!(
+        catalog.search("journey frieren", 5)[0].row.work_id,
+        "frieren"
+    );
 
     // Cross-column match (title + author: "frieren yamada")
-    assert_eq!(catalog.search("frieren yamada", 5)[0].row.work_id, "frieren");
+    assert_eq!(
+        catalog.search("frieren yamada", 5)[0].row.work_id,
+        "frieren"
+    );
 
     // Partial multi-word fallback ("frieren xyzzy")
     assert_eq!(catalog.search("frieren xyzzy", 5)[0].row.work_id, "frieren");
@@ -379,4 +385,42 @@ async fn fts_relaxes_multiword_queries_to_closest_partial_match() {
         .expect("relaxed fts");
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].work_id, "frieren");
+}
+
+#[test]
+fn banded_damerau_levenshtein_handles_ascii_unicode_and_long_strings() {
+    use super::fuzzy::bounded_damerau_levenshtein;
+
+    assert_eq!(bounded_damerau_levenshtein("", "", 0), Some(0));
+    assert_eq!(bounded_damerau_levenshtein("", "ab", 2), Some(2));
+    assert_eq!(bounded_damerau_levenshtein("", "abc", 2), None);
+    assert_eq!(
+        bounded_damerau_levenshtein("freiren", "frieren", 1),
+        Some(1)
+    );
+    assert_eq!(bounded_damerau_levenshtein("abcdef", "abcfed", 2), Some(2));
+    assert_eq!(bounded_damerau_levenshtein("abcdef", "xyzuvw", 2), None);
+    // Unicode / CJK transposition and substitution (stack path <= 64 chars)
+    assert_eq!(
+        bounded_damerau_levenshtein("葬送のフリーレン", "葬送のフリレーン", 1),
+        Some(1)
+    );
+    assert_eq!(bounded_damerau_levenshtein("café", "cafe", 1), Some(1));
+    // Long strings (> 64 chars, exercises heap fallback path)
+    let long_a = "a".repeat(70);
+    let mut long_b = "a".repeat(68);
+    long_b.push_str("bc");
+    assert_eq!(bounded_damerau_levenshtein(&long_a, &long_b, 2), Some(2));
+    assert_eq!(bounded_damerau_levenshtein(&long_a, &long_b, 1), None);
+}
+
+#[test]
+fn clean_query_normalizes_edge_cases() {
+    assert_eq!(clean_query(""), "");
+    assert_eq!(clean_query("   !!!---   "), "");
+    assert_eq!(
+        clean_query("  Re:Zero — Starting Life! "),
+        "Re Zero Starting Life"
+    );
+    assert_eq!(clean_query("葬送のフリーレン"), "葬送のフリーレン");
 }

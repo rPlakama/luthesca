@@ -48,7 +48,7 @@ use super::AppState;
 use super::auth::Authenticated;
 use super::catalog::{WorkAccess, load_work};
 use super::chapter_cache;
-use super::services::{Services, decode, decode_opt, is_safe_cache_file};
+use super::services::{Services, decode, decode_opt, if_none_match_matches, is_safe_cache_file};
 use crate::formats::{AcceptCaps, FormatError, RenderPipeline, WorkRecord, snap_edge};
 
 /// The media routes.
@@ -150,12 +150,12 @@ async fn work_cover(
             (store.thumb_dir(), file_thumb, mime)
         }
     };
-    let bytes = read_cached_file(directory, &file).await?;
     let etag = format!("\"cover-{hash}-{}\"", size.tag());
     let cache_control = "private, max-age=86400";
-    let mut response = if if_none_match_matches(&headers, &etag) {
+    let mut response = if is_safe_cache_file(&file) && if_none_match_matches(&headers, &etag) {
         StatusCode::NOT_MODIFIED.into_response()
     } else {
+        let bytes = read_cached_file(directory, &file).await?;
         match range_from_headers(&headers, bytes.len()) {
             RangeResult::Full => (StatusCode::OK, Body::from(bytes)).into_response(),
             RangeResult::Partial(range) => {
@@ -322,8 +322,10 @@ async fn work_page(
         .await
         .map_err(|error| map_format_error("read page", error))?;
 
-    let (status, body) = match range_from_headers(&headers, payload.bytes.len()) {
-        RangeResult::Full => (StatusCode::OK, payload.bytes.clone()),
+    let total_len = payload.bytes.len();
+    let range_result = range_from_headers(&headers, total_len);
+    let (status, body) = match range_result {
+        RangeResult::Full => (StatusCode::OK, payload.bytes),
         RangeResult::Partial(range) => {
             let slice = payload
                 .bytes
@@ -337,7 +339,7 @@ async fn work_page(
             insert_header(
                 &mut response,
                 header::CONTENT_RANGE,
-                &format!("bytes */{}", payload.bytes.len()),
+                &format!("bytes */{total_len}"),
             );
             return Ok(response);
         }
@@ -373,16 +375,11 @@ async fn work_page(
         header::HeaderName::from_static("server-timing"),
         &format!("total;dur={:.2}", started.elapsed().as_secs_f64() * 1000.0),
     );
-    if let RangeResult::Partial(range) = range_from_headers(&headers, payload.bytes.len()) {
+    if let RangeResult::Partial(range) = range_result {
         insert_header(
             &mut response,
             header::CONTENT_RANGE,
-            &format!(
-                "bytes {}-{}/{}",
-                range.start,
-                range.end,
-                payload.bytes.len()
-            ),
+            &format!("bytes {}-{}/{total_len}", range.start, range.end),
         );
     }
     Ok(response)
@@ -608,20 +605,6 @@ fn accept_header(headers: &HeaderMap) -> Option<&str> {
     headers
         .get(header::ACCEPT)
         .and_then(|value| value.to_str().ok())
-}
-
-/// Whether `If-None-Match` names `etag` (weak comparison, `*` wildcard).
-fn if_none_match_matches(headers: &HeaderMap, etag: &str) -> bool {
-    let Some(raw) = headers
-        .get(header::IF_NONE_MATCH)
-        .and_then(|value| value.to_str().ok())
-    else {
-        return false;
-    };
-    raw.split(',').any(|candidate| {
-        let candidate = candidate.trim();
-        candidate == "*" || candidate.trim_start_matches("W/") == etag
-    })
 }
 
 /// Inserts one response header, logging but never failing on invalid values.

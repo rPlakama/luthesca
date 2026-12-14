@@ -502,6 +502,30 @@ pub(crate) fn parse_pipeline(raw: &str) -> Result<crate::formats::RenderPipeline
     }
 }
 
+/// Evaluates an `If-None-Match` header string against `etag` (weak comparison
+/// and `*` wildcard, case-insensitive over quoted token body).
+#[must_use]
+pub(crate) fn if_none_match_str(raw: &str, etag: &str) -> bool {
+    let target = etag.trim_matches('"');
+    raw.split(',').any(|candidate| {
+        let candidate = candidate.trim();
+        if candidate == "*" {
+            return true;
+        }
+        let candidate = candidate.strip_prefix("W/").unwrap_or(candidate);
+        candidate.trim_matches('"').eq_ignore_ascii_case(target)
+    })
+}
+
+/// Whether the request `If-None-Match` header matches `etag`.
+#[must_use]
+pub(crate) fn if_none_match_matches(headers: &axum::http::HeaderMap, etag: &str) -> bool {
+    headers
+        .get(axum::http::header::IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|raw| if_none_match_str(raw, etag))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -543,5 +567,15 @@ mod tests {
         assert_eq!(snapshot.last.expect("report").scan_id, scan_id);
         slot.abort();
         assert!(!slot.snapshot().running);
+    }
+
+    #[test]
+    fn if_none_match_handles_weak_wildcard_and_case() {
+        assert!(if_none_match_str("\"abc-123\"", "\"abc-123\""));
+        assert!(if_none_match_str("W/\"ABC-123\"", "\"abc-123\""));
+        assert!(if_none_match_str("\"other\", W/\"abc-123\"", "\"abc-123\""));
+        assert!(if_none_match_str("*", "\"abc-123\""));
+        assert!(!if_none_match_str("\"other\"", "\"abc-123\""));
+        assert!(!if_none_match_str("", "\"abc-123\""));
     }
 }

@@ -2,9 +2,20 @@
  * Pure-JS fallback for the WASM `MangaRing` when WebAssembly is unavailable.
  */
 
-const DEFAULT_CEILING_BYTES = 150 * 1024 * 1024;
+export const DEFAULT_CEILING_BYTES = 150 * 1024 * 1024; // §A.1.7 strict ceiling
 const RING_BEHIND = 2;
 const RING_AHEAD = 8;
+
+export const EDGE_BUCKETS = [640, 1080, 1440, 1920, 2400];
+
+/** Snaps a requested long-edge pixel count to the server's quantized bucket. */
+export function snapEdge(edge) {
+  const target = Number(edge) || 1080;
+  for (const bucket of EDGE_BUCKETS) {
+    if (target <= bucket) return bucket;
+  }
+  return 2400;
+}
 
 export class FallbackRing {
   constructor(pageCount, ceilingBytes, wideAt) {

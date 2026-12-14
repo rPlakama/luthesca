@@ -12,23 +12,12 @@
  * handlers at the bottom of this file for every field.
  */
 
-import { FallbackRing } from "./worker_ring.js";
+import { DEFAULT_CEILING_BYTES, FallbackRing, snapEdge } from "./worker_ring.js";
 
-const DEFAULT_CEILING_BYTES = 150 * 1024 * 1024; // §A.1.7 strict ceiling
-const EDGE_BUCKETS = [640, 1080, 1440, 1920, 2400];
-const RING_BEHIND = 2;
-const RING_AHEAD = 8;
 const MAX_PARALLEL_DECODES = 4;
 const MAX_FAILED_RETRY_MS = 5000;
 const CROP_ANALYSIS_EDGE = 96;
 const WASM_URL = new URL("../wasm/luthesca_wasm.js", import.meta.url).href;
-function snapEdge(edge) {
-  const target = Number(edge) || 1080;
-  for (const bucket of EDGE_BUCKETS) {
-    if (target <= bucket) return bucket;
-  }
-  return 2400;
-}
 const state = {
   workId: null,
   workVersion: null,
@@ -69,6 +58,7 @@ const state = {
   lastStatus: null,
   scratch: null,
   probeCanvas: null,
+  lumaBuffer: null,
   stageColor: "#101014",
 };
 async function loadWasm(url) {
@@ -195,10 +185,14 @@ async function detectCrop(bitmap) {
     if (!ctx) return null;
     ctx.drawImage(bitmap, 0, 0, width, height);
     const { data } = ctx.getImageData(0, 0, width, height);
-    const luma = new Uint8Array(width * height);
-    for (let index = 0; index < luma.length; index += 1) {
+    const pixelCount = width * height;
+    if (!state.lumaBuffer || state.lumaBuffer.length !== pixelCount) {
+      state.lumaBuffer = new Uint8Array(pixelCount);
+    }
+    const luma = state.lumaBuffer;
+    for (let index = 0; index < pixelCount; index += 1) {
       const offset = index * 4;
-      luma[index] = Math.round(0.2126 * data[offset] + 0.7152 * data[offset + 1] + 0.0722 * data[offset + 2]);
+      luma[index] = (54 * data[offset] + 183 * data[offset + 1] + 19 * data[offset + 2]) >> 8;
     }
     let insets = [0, 0, 0, 0];
     if (state.wasm && typeof state.wasm.manga_crop_insets === "function") {
@@ -440,10 +434,10 @@ function spreadPages() {
 }
 function startPrefetch() {
   if (state.closed || !state.ring) return;
-  for (const page of [...state.inFlight.keys()]) {
-    if (!state.ring.window().includes(page)) cancelFlight(page);
-  }
   const window = state.ring.window();
+  for (const page of [...state.inFlight.keys()]) {
+    if (!window.includes(page)) cancelFlight(page);
+  }
   if (window.includes(state.page) && !state.bitmaps.has(state.page)) {
     maybeDecode(state.page);
   }

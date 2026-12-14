@@ -48,7 +48,9 @@ use axum::response::Response;
 use axum::routing::get;
 use bytes::Bytes;
 use include_dir::{Dir, include_dir};
-use sha2::{Digest, Sha256};
+
+use super::services::if_none_match_matches;
+use crate::scanner::covers::sha256_hex;
 
 /// Files the running client cannot work without (§A.1.7).
 pub const REQUIRED_ASSETS: [&str; 3] = [
@@ -71,7 +73,14 @@ pub struct Asset {
     path: String,
     bytes: &'static [u8],
     mime: String,
+    mime_header: Option<HeaderValue>,
     sha256: String,
+    etag_identity: String,
+    etag_gzip: String,
+    etag_zstd: String,
+    etag_identity_header: Option<HeaderValue>,
+    etag_gzip_header: Option<HeaderValue>,
+    etag_zstd_header: Option<HeaderValue>,
     gzip: OnceLock<Bytes>,
     zstd: OnceLock<Bytes>,
 }
@@ -104,11 +113,23 @@ impl Asset {
     /// Quoted strong ETag for the identity representation.
     #[must_use]
     pub fn etag(&self) -> String {
-        self.etag_for(Encoding::Identity)
+        self.etag_identity.clone()
     }
 
-    fn etag_for(&self, encoding: Encoding) -> String {
-        format!("\"{}{}\"", self.sha256, encoding.suffix())
+    fn etag_for(&self, encoding: Encoding) -> &str {
+        match encoding {
+            Encoding::Identity => &self.etag_identity,
+            Encoding::Gzip => &self.etag_gzip,
+            Encoding::Zstd => &self.etag_zstd,
+        }
+    }
+
+    fn etag_header_for(&self, encoding: Encoding) -> Option<&HeaderValue> {
+        match encoding {
+            Encoding::Identity => self.etag_identity_header.as_ref(),
+            Encoding::Gzip => self.etag_gzip_header.as_ref(),
+            Encoding::Zstd => self.etag_zstd_header.as_ref(),
+        }
     }
 
     fn is_html(&self) -> bool {
@@ -172,12 +193,26 @@ impl Assets {
         for (path, bytes) in entries {
             let position = store.entries.len();
             let mime = mime_for_path(&path);
+            let mime_header = HeaderValue::from_str(&mime).ok();
             let sha256 = sha256_hex(bytes);
+            let etag_identity = format!("\"{sha256}\"");
+            let etag_gzip = format!("\"{sha256}{}\"", Encoding::Gzip.suffix());
+            let etag_zstd = format!("\"{sha256}{}\"", Encoding::Zstd.suffix());
+            let etag_identity_header = HeaderValue::from_str(&etag_identity).ok();
+            let etag_gzip_header = HeaderValue::from_str(&etag_gzip).ok();
+            let etag_zstd_header = HeaderValue::from_str(&etag_zstd).ok();
             store.entries.push(Asset {
                 path: path.clone(),
                 bytes,
                 mime,
+                mime_header,
                 sha256,
+                etag_identity,
+                etag_gzip,
+                etag_zstd,
+                etag_identity_header,
+                etag_gzip_header,
+                etag_zstd_header,
                 gzip: OnceLock::new(),
                 zstd: OnceLock::new(),
             });
@@ -382,12 +417,8 @@ fn respond_asset(asset: &Asset, uri: &Uri, headers: &HeaderMap) -> Response {
     let etag = asset.etag_for(encoding);
     let cache = cache_control(asset, uri);
 
-    if let Some(candidate) = headers
-        .get(header::IF_NONE_MATCH)
-        .and_then(|value| value.to_str().ok())
-        && if_none_match_matches(candidate, &etag)
-    {
-        return not_modified(&etag, cache);
+    if if_none_match_matches(headers, etag) {
+        return not_modified(asset.etag_header_for(encoding), cache);
     }
 
     let (body, content_encoding) = match asset.compressed(encoding) {
@@ -405,15 +436,13 @@ fn respond_asset(asset: &Asset, uri: &Uri, headers: &HeaderMap) -> Response {
     let mut response = Response::new(body);
     *response.status_mut() = StatusCode::OK;
     let out = response.headers_mut();
-    if let Ok(value) = HeaderValue::from_str(&asset.mime) {
-        out.insert(header::CONTENT_TYPE, value);
+    if let Some(value) = asset.mime_header.as_ref() {
+        out.insert(header::CONTENT_TYPE, value.clone());
     }
-    if let Ok(value) = HeaderValue::from_str(&etag) {
-        out.insert(header::ETAG, value);
+    if let Some(value) = asset.etag_header_for(encoding) {
+        out.insert(header::ETAG, value.clone());
     }
-    if let Ok(value) = HeaderValue::from_str(cache) {
-        out.insert(header::CACHE_CONTROL, value);
-    }
+    out.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
     if let Some(name) = content_encoding {
         out.insert(header::CONTENT_ENCODING, HeaderValue::from_static(name));
     }
@@ -425,16 +454,14 @@ fn respond_asset(asset: &Asset, uri: &Uri, headers: &HeaderMap) -> Response {
     response
 }
 
-fn not_modified(etag: &str, cache: &str) -> Response {
+fn not_modified(etag: Option<&HeaderValue>, cache: &'static str) -> Response {
     let mut response = Response::new(Body::empty());
     *response.status_mut() = StatusCode::NOT_MODIFIED;
     let out = response.headers_mut();
-    if let Ok(value) = HeaderValue::from_str(etag) {
-        out.insert(header::ETAG, value);
+    if let Some(value) = etag {
+        out.insert(header::ETAG, value.clone());
     }
-    if let Ok(value) = HeaderValue::from_str(cache) {
-        out.insert(header::CACHE_CONTROL, value);
-    }
+    out.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
     out.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
     response
 }
@@ -476,18 +503,6 @@ fn query_matches_hash(query: &str, sha256: &str) -> bool {
         (8..=64).contains(&value.len())
             && value.bytes().all(|byte| byte.is_ascii_hexdigit())
             && sha256.starts_with(&value.to_ascii_lowercase())
-    })
-}
-
-fn if_none_match_matches(header: &str, etag: &str) -> bool {
-    let target = etag.trim_matches('"');
-    header.split(',').any(|candidate| {
-        let candidate = candidate.trim();
-        if candidate == "*" {
-            return true;
-        }
-        let candidate = candidate.strip_prefix("W/").unwrap_or(candidate);
-        candidate.trim_matches('"').eq_ignore_ascii_case(target)
     })
 }
 
@@ -621,17 +636,6 @@ fn quality<'a>(params: &mut impl Iterator<Item = &'a str>) -> f64 {
         }
     }
     1.0
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let digest = Sha256::digest(bytes);
-    let mut hex = String::with_capacity(64);
-    for byte in digest {
-        hex.push(char::from(HEX[usize::from(byte >> 4)]));
-        hex.push(char::from(HEX[usize::from(byte & 0x0f)]));
-    }
-    hex
 }
 
 fn gzip_bytes(bytes: &[u8]) -> Bytes {

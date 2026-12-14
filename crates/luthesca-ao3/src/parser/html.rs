@@ -1,6 +1,7 @@
 //! Shared HTML, numeric extraction, and ammonia sanitization primitives.
 
 use std::collections::HashSet;
+use std::sync::LazyLock;
 
 use ammonia::Builder;
 use scraper::{ElementRef, Selector};
@@ -9,7 +10,14 @@ use crate::error::{Ao3Error, Result};
 
 /// Collapses runs of Unicode whitespace into single ASCII spaces and trims ends.
 pub fn collapse_whitespace(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    let mut out = String::with_capacity(text.len());
+    for (idx, part) in text.split_whitespace().enumerate() {
+        if idx > 0 {
+            out.push(' ');
+        }
+        out.push_str(part);
+    }
+    out
 }
 
 /// Collects text nodes from an HTML element and collapses whitespace.
@@ -38,15 +46,20 @@ pub(crate) fn parse_selector(selector: &str) -> Result<Selector> {
         .map_err(|_| Ao3Error::UpstreamChanged(format!("parser selector is invalid: {selector}")))
 }
 
-/// Sanitizes untrusted AO3 `userstuff` HTML with `ammonia`, allowing safe
-/// literary formatting tags and images (http/https/relative `/api/v1/ao3/images/`).
-pub fn sanitize_userstuff_html(html: &str) -> String {
+/// Cached `ammonia` sanitizer for AO3 `userstuff` HTML (constructed once).
+static USERSTUFF_SANITIZER: LazyLock<Builder<'static>> = LazyLock::new(|| {
     let mut builder = Builder::default();
     let schemes: HashSet<&str> = ["http", "https", "mailto"].into_iter().collect();
     builder.url_schemes(schemes);
     builder.url_relative(ammonia::UrlRelative::PassThrough);
     builder.add_generic_attributes(["align", "dir", "lang"]);
-    builder.clean(html).to_string()
+    builder
+});
+
+/// Sanitizes untrusted AO3 `userstuff` HTML with `ammonia`, allowing safe
+/// literary formatting tags and images (http/https/relative `/api/v1/ao3/images/`).
+pub fn sanitize_userstuff_html(html: &str) -> String {
+    USERSTUFF_SANITIZER.clean(html).to_string()
 }
 
 /// Strips all HTML tags into plain text (used for FTS5 indexing).

@@ -186,10 +186,8 @@ pub(crate) fn parse_epub_book_with_skeleton(path: &Path) -> FormatResult<(TextBo
     let mut provisional_idx = 0u32;
     for (href, title, _, _) in &raw_chapters {
         if group_by_toc {
-            if title.is_some() || provisional_idx == 0 {
-                if title.is_some() {
-                    provisional_idx = provisional_idx.saturating_add(1);
-                }
+            if title.is_some() {
+                provisional_idx = provisional_idx.saturating_add(1);
             }
             if provisional_idx > 0 {
                 spine_map.insert(href.clone(), provisional_idx);

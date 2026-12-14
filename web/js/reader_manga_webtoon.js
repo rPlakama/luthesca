@@ -6,14 +6,7 @@
  * unmounts images outside `[current - 6 .. current + 10]` to bound memory.
  */
 
-const EDGE_BUCKETS = [640, 1080, 1440, 1920, 2400];
-
-function snapEdge(edge) {
-  for (const b of EDGE_BUCKETS) {
-    if (edge <= b) return b;
-  }
-  return 2400;
-}
+import { snapEdge } from "./worker_ring.js";
 
 export class WebtoonScroller {
   constructor({ stage, apiBase, workId, workVersion, pageCount, pages = [], initialPage = 0, onPageChange, onScroll }) {
@@ -29,11 +22,13 @@ export class WebtoonScroller {
     this.destroyed = false;
     this.programmaticLock = false;
     this.slots = [];
+    this.mountedSlots = new Set();
+    this.syncFrame = 0;
 
     this.strip = document.createElement("div");
     this.strip.className = "manga-webtoon__strip";
-    this.stage.append(this.strip);
 
+    const fragment = document.createDocumentFragment();
     for (let i = 0; i < this.pageCount; i += 1) {
       const slot = document.createElement("div");
       slot.className = "manga-webtoon__slot";
@@ -44,9 +39,11 @@ export class WebtoonScroller {
       } else {
         slot.style.minHeight = "60vh";
       }
-      this.strip.append(slot);
+      fragment.append(slot);
       this.slots.push(slot);
     }
+    this.strip.append(fragment);
+    this.stage.append(this.strip);
 
     this.mountObserver = new IntersectionObserver(
       (entries) => {
@@ -58,7 +55,7 @@ export class WebtoonScroller {
       { root: this.stage, rootMargin: "250% 0px" },
     );
     this.activeObserver = new IntersectionObserver(
-      () => this.syncActivePage(),
+      () => this.scheduleSyncActivePage(),
       { root: this.stage, threshold: [0.01, 0.25, 0.5] },
     );
     for (const slot of this.slots) {
@@ -66,7 +63,7 @@ export class WebtoonScroller {
       this.activeObserver.observe(slot);
     }
     this.onScroll = () => {
-      if (!this.programmaticLock) this.syncActivePage();
+      if (!this.programmaticLock) this.scheduleSyncActivePage();
       this.onScrollCallback?.();
     };
     this.stage.addEventListener("scroll", this.onScroll, { passive: true });
@@ -85,7 +82,7 @@ export class WebtoonScroller {
   mountSlot(idx) {
     if (this.destroyed) return;
     const slot = this.slots[idx];
-    if (!slot || slot.querySelector("img")) return;
+    if (!slot || this.mountedSlots.has(idx)) return;
     const img = document.createElement("img");
     img.className = "manga-webtoon__img";
     img.decoding = "async";
@@ -93,43 +90,61 @@ export class WebtoonScroller {
     img.alt = `Page ${idx + 1}`;
     img.src = this.pageUrl(idx);
     slot.append(img);
+    this.mountedSlots.add(idx);
     this.evictFarSlots();
   }
 
   evictFarSlots() {
     const minKeep = Math.max(0, this.current - 6);
     const maxKeep = Math.min(this.pageCount - 1, this.current + 10);
-    for (let i = 0; i < this.slots.length; i += 1) {
-      if (i >= minKeep && i <= maxKeep) continue;
-      const img = this.slots[i].querySelector("img");
+    for (const idx of this.mountedSlots) {
+      if (idx >= minKeep && idx <= maxKeep) continue;
+      const img = this.slots[idx]?.querySelector("img");
       if (img) {
         img.src = "";
         img.remove();
       }
+      this.mountedSlots.delete(idx);
     }
   }
 
+  scheduleSyncActivePage() {
+    if (this.destroyed || this.programmaticLock || this.syncFrame) return;
+    this.syncFrame = requestAnimationFrame(() => {
+      this.syncFrame = 0;
+      this.syncActivePage();
+    });
+  }
+
   syncActivePage() {
-    if (this.destroyed || this.programmaticLock) return;
+    if (this.destroyed || this.programmaticLock || this.slots.length === 0) return;
     const stageRect = this.stage.getBoundingClientRect();
-    const lastSlot = this.slots[this.slots.length - 1];
-    if (lastSlot) {
-      const lastRect = lastSlot.getBoundingClientRect();
-      if (lastRect.top < stageRect.bottom && lastRect.bottom <= stageRect.bottom + 2) {
-        this.setCurrent(this.slots.length - 1);
-        return;
-      }
+    const lastIdx = this.slots.length - 1;
+    const lastRect = this.slots[lastIdx].getBoundingClientRect();
+    if (lastRect.top < stageRect.bottom && lastRect.bottom <= stageRect.bottom + 2) {
+      this.setCurrent(lastIdx);
+      return;
     }
     const bandY = stageRect.top + stageRect.height * 0.35;
+    // O(log N) binary search for the first slot whose bottom reaches stageRect.top.
+    let lo = 0;
+    let hi = lastIdx;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (this.slots[mid].getBoundingClientRect().bottom < stageRect.top) lo = mid + 1;
+      else hi = mid;
+    }
     let bestIdx = this.current;
     let bestDist = Infinity;
-    for (let i = 0; i < this.slots.length; i += 1) {
+    for (let i = lo; i <= lastIdx; i += 1) {
       const rect = this.slots[i].getBoundingClientRect();
-      if (rect.bottom < stageRect.top || rect.top > stageRect.bottom) continue;
+      if (rect.top > stageRect.bottom) break;
+      if (rect.bottom < stageRect.top) continue;
       const dist = rect.top <= bandY && rect.bottom >= bandY ? 0 : Math.abs(rect.top - bandY);
       if (dist < bestDist) {
         bestDist = dist;
         bestIdx = i;
+        if (dist === 0) break;
       }
     }
     this.setCurrent(bestIdx);
@@ -162,13 +177,18 @@ export class WebtoonScroller {
   destroy() {
     if (this.destroyed) return;
     this.destroyed = true;
+    if (this.syncFrame) {
+      cancelAnimationFrame(this.syncFrame);
+      this.syncFrame = 0;
+    }
     this.mountObserver.disconnect();
     this.activeObserver.disconnect();
     this.stage.removeEventListener("scroll", this.onScroll);
-    for (const slot of this.slots) {
-      const img = slot.querySelector("img");
+    for (const idx of this.mountedSlots) {
+      const img = this.slots[idx]?.querySelector("img");
       if (img) img.src = "";
     }
+    this.mountedSlots.clear();
     this.strip.remove();
     this.slots = [];
   }

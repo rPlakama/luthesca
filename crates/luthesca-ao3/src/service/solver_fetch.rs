@@ -49,17 +49,18 @@ impl Ao3Service {
 
         // Reuse active Cloudflare clearance via direct HTTP in `auto` mode so we
         // don't launch a fresh headless browser on every single AO3 page load.
-        if mode == SolverMode::Auto && self.has_active_clearance(account_id).await {
-            if let Ok(resp) = self.fetch_get_direct(account_id, path).await {
-                if !is_challenge_response(&resp) {
-                    return Ok(resp);
-                }
-                tracing::info!(
-                    status = resp.status,
-                    path = %sanitize_path(path),
-                    "AO3 direct read hit challenge; re-solving via FlareSolverr"
-                );
+        if mode == SolverMode::Auto
+            && self.has_active_clearance(account_id).await
+            && let Ok(resp) = self.fetch_get_direct(account_id, path).await
+        {
+            if !is_challenge_response(&resp) {
+                return Ok(resp);
             }
+            tracing::info!(
+                status = resp.status,
+                path = %sanitize_path(path),
+                "AO3 direct read hit challenge; re-solving via FlareSolverr"
+            );
         }
 
         if let Some(solved) = self.try_solve_get(account_id, path, &cfg).await {

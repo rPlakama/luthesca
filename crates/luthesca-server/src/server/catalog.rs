@@ -99,16 +99,25 @@ pub(crate) async fn is_library_readable(
     account: &Account,
     library_id: &str,
 ) -> Result<bool, ApiError> {
-    let enabled: Option<i64> =
+    let readable: Option<i64> = if account.role.is_admin() {
         sqlx::query_scalar("SELECT 1 FROM library_roots WHERE id = ?1 AND enabled = 1")
             .bind(library_id)
             .fetch_optional(&state.databases.library_read)
             .await
-            .map_err(|error| ApiError::database("check library root", error))?;
-    if enabled.is_none() {
-        return Ok(false);
-    }
-    super::can_read_library(&state.databases, account, library_id).await
+            .map_err(|error| ApiError::database("check library root", error))?
+    } else {
+        sqlx::query_scalar(
+            "SELECT 1 FROM library_roots lr \
+             JOIN account_library_access a ON a.library_id = lr.id \
+             WHERE lr.id = ?1 AND lr.enabled = 1 AND a.account_id = ?2 AND a.can_read = 1",
+        )
+        .bind(library_id)
+        .bind(&account.id)
+        .fetch_optional(&state.databases.library_read)
+        .await
+        .map_err(|error| ApiError::database("check library root access", error))?
+    };
+    Ok(readable.is_some())
 }
 
 /// A work row resolved for a content/media request.
@@ -145,17 +154,33 @@ pub(crate) async fn load_work(
     account: &Account,
     work_id: &str,
 ) -> Result<WorkAccess, ApiError> {
-    let row = sqlx::query(
-        "SELECT id, library_id, format, render_pipeline, fs_path, fs_size, fs_mtime_ns, \
-         page_count, chapter_count, cover_id, content_hash FROM works WHERE id = ?1",
-    )
-    .bind(work_id)
-    .fetch_optional(&state.databases.library_read)
-    .await
+    let row = if account.role.is_admin() {
+        sqlx::query(
+            "SELECT w.id, w.format, w.render_pipeline, w.fs_path, w.fs_size, w.fs_mtime_ns, \
+             w.page_count, w.chapter_count, w.cover_id, COALESCE(lr.enabled, 0) AS can_access \
+             FROM works w LEFT JOIN library_roots lr ON lr.id = w.library_id WHERE w.id = ?1",
+        )
+        .bind(work_id)
+        .fetch_optional(&state.databases.library_read)
+        .await
+    } else {
+        sqlx::query(
+            "SELECT w.id, w.format, w.render_pipeline, w.fs_path, w.fs_size, w.fs_mtime_ns, \
+             w.page_count, w.chapter_count, w.cover_id, \
+             CASE WHEN lr.enabled = 1 AND a.can_read = 1 THEN 1 ELSE 0 END AS can_access \
+             FROM works w \
+             LEFT JOIN library_roots lr ON lr.id = w.library_id \
+             LEFT JOIN account_library_access a ON a.library_id = w.library_id AND a.account_id = ?2 \
+             WHERE w.id = ?1",
+        )
+        .bind(work_id)
+        .bind(&account.id)
+        .fetch_optional(&state.databases.library_read)
+        .await
+    }
     .map_err(|error| ApiError::database("load work", error))?
     .ok_or(ApiError::NotFound)?;
-    let library_id: String = decode(&row, "library_id")?;
-    if !is_library_readable(state, account, &library_id).await? {
+    if decode::<i64>(&row, "can_access")? == 0 {
         return Err(ApiError::Forbidden);
     }
     let render_pipeline: String = decode(&row, "render_pipeline")?;
@@ -179,6 +204,7 @@ pub(crate) async fn ensure_works_readable(
     account: &Account,
     work_ids: &[String],
 ) -> Result<(), ApiError> {
+    let mut verified_libraries = HashSet::new();
     for chunk in work_ids.chunks(IN_BATCH) {
         let mut sql = String::from("SELECT id, library_id FROM works WHERE id IN (");
         push_placeholders(&mut sql, chunk.len());
@@ -195,8 +221,11 @@ pub(crate) async fn ensure_works_readable(
         for row in &rows {
             let id: String = decode(row, "id")?;
             let library_id: String = decode(row, "library_id")?;
-            if !is_library_readable(state, account, &library_id).await? {
-                return Err(ApiError::Forbidden);
+            if !verified_libraries.contains(&library_id) {
+                if !is_library_readable(state, account, &library_id).await? {
+                    return Err(ApiError::Forbidden);
+                }
+                verified_libraries.insert(library_id);
             }
             found.insert(id);
         }
@@ -369,11 +398,14 @@ async fn list_works(
         Some(raw) => Some(decode_cursor(raw, sort, key_arity(sort))?),
         None => None,
     };
-    if let Some(library_id) = query.library_id.as_deref()
-        && !is_library_readable(&state, account, library_id).await?
-    {
-        return Err(ApiError::Forbidden);
-    }
+    let scoped_library = if let Some(library_id) = query.library_id {
+        if !is_library_readable(&state, account, &library_id).await? {
+            return Err(ApiError::Forbidden);
+        }
+        Some(vec![library_id])
+    } else {
+        None
+    };
     let media_type = validate_choice(
         query.media_type.as_deref(),
         &["manga", "novel", "book"],
@@ -384,7 +416,10 @@ async fn list_works(
         &["unread", "reading", "completed"],
         "status",
     )?;
-    let allowed = readable_library_ids(&state, account).await?;
+    let allowed = match scoped_library {
+        Some(ids) => ids,
+        None => readable_library_ids(&state, account).await?,
+    };
     if allowed.is_empty() {
         return Ok(Json(WorksResponse {
             items: Vec::new(),
@@ -397,10 +432,6 @@ async fn list_works(
     push_placeholders(&mut sql, allowed.len());
     sql.push(')');
     let mut binds: Vec<Bind> = Vec::new();
-    if let Some(library_id) = query.library_id {
-        sql.push_str(" AND w.library_id = ?");
-        binds.push(Bind::Text(library_id));
-    }
     if let Some(media_type) = media_type {
         sql.push_str(" AND w.media_type = ?");
         binds.push(Bind::Text(media_type));
@@ -504,9 +535,10 @@ async fn build_summaries(
     for row in &rows {
         let id: String = decode(row, "id")?;
         ids.push(id.clone());
+        let cover_id: Option<String> = decode_opt(row, "cover_id")?;
         let progress = decode_progress(row)?;
         items.push(WorkSummary {
-            cover_url: cover_url(&id, decode_opt::<String>(row, "cover_id")?.as_deref()),
+            cover_url: cover_url(&id, cover_id.as_deref()),
             id,
             library_id: decode(row, "library_id")?,
             series_id: decode_opt(row, "series_id")?,
@@ -521,7 +553,7 @@ async fn build_summaries(
             language: decode_opt(row, "language")?,
             page_count: decode(row, "page_count")?,
             chapter_count: decode(row, "chapter_count")?,
-            cover_id: decode_opt(row, "cover_id")?,
+            cover_id,
             added_at: decode(row, "added_at")?,
             updated_at: decode(row, "updated_at")?,
             tags: Vec::new(),

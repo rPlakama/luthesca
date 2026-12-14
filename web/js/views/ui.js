@@ -71,10 +71,16 @@ function applyProps(element, props) {
 }
 
 function appendChildren(element, children) {
-  for (const child of children.flat(Infinity)) {
+  for (let index = 0; index < children.length; index += 1) {
+    const child = children[index];
     if (child === undefined || child === null || child === false) continue;
-    if (child instanceof Node) element.append(child);
-    else element.append(document.createTextNode(String(child)));
+    if (Array.isArray(child)) {
+      appendChildren(element, child);
+    } else if (child instanceof Node) {
+      element.append(child);
+    } else {
+      element.append(document.createTextNode(String(child)));
+    }
   }
 }
 
@@ -196,6 +202,26 @@ export function updateWavy(element, value, label) {
   if (label) element.setAttribute("aria-label", label);
 }
 
+function circularProgressSvg() {
+  const svgEl = document.createElementNS(SVG_NS, "svg");
+  svgEl.setAttribute("class", "progress-circular__svg");
+  svgEl.setAttribute("viewBox", "0 0 48 48");
+  svgEl.setAttribute("aria-hidden", "true");
+  const track = document.createElementNS(SVG_NS, "circle");
+  track.setAttribute("class", "progress-circular__track");
+  track.setAttribute("cx", "24");
+  track.setAttribute("cy", "24");
+  track.setAttribute("r", "20");
+  const indicator = document.createElementNS(SVG_NS, "circle");
+  indicator.setAttribute("class", "progress-circular__indicator");
+  indicator.setAttribute("cx", "24");
+  indicator.setAttribute("cy", "24");
+  indicator.setAttribute("r", "20");
+  indicator.setAttribute("pathLength", "100");
+  svgEl.append(track, indicator);
+  return svgEl;
+}
+
 export function circularProgress(value = 0, label = "Progress") {
   const wrapper = h("span", {
     class: "progress-circular",
@@ -207,50 +233,16 @@ export function circularProgress(value = 0, label = "Progress") {
       "aria-valuenow": String(Math.round(value)),
     },
   });
-  const ns = SVG_NS;
-  const svgEl = document.createElementNS(ns, "svg");
-  svgEl.setAttribute("class", "progress-circular__svg");
-  svgEl.setAttribute("viewBox", "0 0 48 48");
-  svgEl.setAttribute("aria-hidden", "true");
-  const track = document.createElementNS(ns, "circle");
-  track.setAttribute("class", "progress-circular__track");
-  track.setAttribute("cx", "24");
-  track.setAttribute("cy", "24");
-  track.setAttribute("r", "20");
-  const indicator = document.createElementNS(ns, "circle");
-  indicator.setAttribute("class", "progress-circular__indicator");
-  indicator.setAttribute("cx", "24");
-  indicator.setAttribute("cy", "24");
-  indicator.setAttribute("r", "20");
-  indicator.setAttribute("pathLength", "100");
-  svgEl.append(track, indicator);
-  wrapper.append(svgEl);
+  wrapper.append(circularProgressSvg());
   wrapper.style.setProperty("--progress", String(Math.round(value)));
   return wrapper;
 }
 
 export function spinner(label = "Loading") {
-  return h("span", { class: "progress-circular", attrs: { role: "progressbar", "aria-label": label } },
-    (() => {
-      const ns = SVG_NS;
-      const svgEl = document.createElementNS(ns, "svg");
-      svgEl.setAttribute("class", "progress-circular__svg");
-      svgEl.setAttribute("viewBox", "0 0 48 48");
-      svgEl.setAttribute("aria-hidden", "true");
-      const track = document.createElementNS(ns, "circle");
-      track.setAttribute("class", "progress-circular__track");
-      track.setAttribute("cx", "24");
-      track.setAttribute("cy", "24");
-      track.setAttribute("r", "20");
-      const indicator = document.createElementNS(ns, "circle");
-      indicator.setAttribute("class", "progress-circular__indicator");
-      indicator.setAttribute("cx", "24");
-      indicator.setAttribute("cy", "24");
-      indicator.setAttribute("r", "20");
-      indicator.setAttribute("pathLength", "100");
-      svgEl.append(track, indicator);
-      return svgEl;
-    })(),
+  return h(
+    "span",
+    { class: "progress-circular", attrs: { role: "progressbar", "aria-label": label } },
+    circularProgressSvg(),
   );
 }
 
@@ -310,10 +302,12 @@ export function formatBytes(bytes) {
   return `${scaled.toFixed(scaled >= 10 ? 0 : 1)} ${units[unit]}`;
 }
 
+const COUNT_FORMATTER = new Intl.NumberFormat(undefined);
+
 export function formatCount(value) {
   const number = Number(value);
   if (!Number.isFinite(number)) return "—";
-  return new Intl.NumberFormat(undefined).format(number);
+  return COUNT_FORMATTER.format(number);
 }
 
 export function formatDuration(ms) {

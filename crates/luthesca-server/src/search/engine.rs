@@ -62,18 +62,20 @@ impl Engine {
 /// This is the single sanitizer for both engines, so the fuzzy catalog and the
 /// FTS5 query always agree on what a user "typed".
 pub fn clean_query(raw: &str) -> String {
-    raw.chars()
-        .map(|ch| {
-            if ch.is_alphanumeric() || ch.is_whitespace() {
-                ch
-            } else {
-                ' '
+    let mut out = String::with_capacity(raw.len());
+    let mut need_space = false;
+    for ch in raw.chars() {
+        if ch.is_alphanumeric() {
+            if need_space && !out.is_empty() {
+                out.push(' ');
             }
-        })
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
+            out.push(ch);
+            need_space = false;
+        } else {
+            need_space = true;
+        }
+    }
+    out
 }
 
 /// Turns raw user input into a safe FTS5 prefix query.
