@@ -185,3 +185,22 @@ button.manga-reader__counter:hover {
   inset-inline-end: 16px;
   z-index: 9;
 }
+.novel-topbar__toc {
+  flex: none;
+  margin-inline-start: auto;
+  min-block-size: 40px;
+  padding-inline: 14px;
+  gap: 8px;
+}
+.novel-topbar__toc svg {
+  inline-size: 20px;
+  block-size: 20px;
+}
+@media (max-width: 599.98px) {
+  .novel-topbar__toc {
+    padding-inline: 10px;
+  }
+  .novel-topbar__toc-label {
+    display: none;
+  }
+}

@@ -95,8 +95,8 @@ export function createHud(handlers) {
   return { hud, ...refs };
 }
 
-/** Slim immersive top bar: Back button + title/chapter metadata. */
-export function createTopBar({ onBack } = {}) {
+/** Slim immersive top bar: Back button + title/chapter metadata + TOC button. */
+export function createTopBar({ onBack, onToc } = {}) {
   const backButton = element("button", {
     class: "novel-topbar__back", type: "button",
     attrs: { "aria-label": "Back to library", "data-tooltip": "Back" },
@@ -106,8 +106,13 @@ export function createTopBar({ onBack } = {}) {
   const title = element("h1", { class: "novel-reader__title" });
   const chapterTitle = element("p", { class: "novel-reader__chapter" });
   const meta = element("div", { class: "novel-topbar__meta" }, kicker, title, chapterTitle);
-  const header = element("header", { class: "novel-reader__chrome" }, backButton, meta);
-  return { header, backButton, kicker, title, chapterTitle };
+  const tocButton = element("button", {
+    class: "button button--tonal novel-topbar__toc", type: "button",
+    attrs: { "aria-label": "Table of contents", "data-tooltip": "Table of contents" },
+    on: { click: () => onToc?.() },
+  }, icon("toc"), element("span", { class: "novel-topbar__toc-label", text: "Contents" }));
+  const header = element("header", { class: "novel-reader__chrome" }, backButton, meta, tocButton);
+  return { header, backButton, tocButton, kicker, title, chapterTitle };
 }
 
 /** Previous/next chapter bar rendered below the prose. */
@@ -239,6 +244,7 @@ export function createTocDialog(onSelect) {
         }, ...content)));
       }
       if (chapters.length === 0) list.append(element("li", { class: "novel-toc__empty", text: "No chapter list available." }));
+      requestAnimationFrame(() => list.querySelector('[aria-current="true"]')?.scrollIntoView({ block: "center" }));
     },
   };
 }

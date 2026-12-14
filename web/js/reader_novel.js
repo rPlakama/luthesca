@@ -240,7 +240,7 @@ class NovelReader {
       class: "novel-reader",
       dataset: { mode: this.mode, backend: this.backend, spread: String(this.typography.spread === 2 ? 2 : 1) },
     });
-    const topbar = createTopBar({ onBack: () => this.handleBack() });
+    const topbar = createTopBar({ onBack: () => this.handleBack(), onToc: () => this.openToc() });
     this.chromeRefs = {
       header: topbar.header,
       backButton: topbar.backButton,
