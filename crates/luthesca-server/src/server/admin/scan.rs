@@ -210,10 +210,11 @@ async fn execute(
         options = options.with_root_baseline(root, existing);
     }
 
-    // Re-home: drop fast-stat gate entries whose recorded owner differs from
-    // the deepest enabled root containing it (across all enabled libraries so
-    // single-library scans never steal nested child libraries).
+    let reparse_epubs = helpers::needs_epub_reparse(&state.databases.library_read).await;
     let inputs = snapshot.into_scan_inputs(|path, work| {
+        if reparse_epubs && helpers::is_epub_path(path) {
+            return false;
+        }
         root_owner_for(&all_owners, path).is_none_or(|(owner_id, media_type)| {
             !target_ids.contains(owner_id)
                 || (*owner_id == work.library_id && *media_type == work.media_type)
@@ -398,6 +399,14 @@ async fn execute(
         }
     }
 
+    if reparse_epubs {
+        helpers::finish_epub_reparse(
+            &state.databases.scan_write,
+            &state.databases.media,
+            library_id.is_none(),
+        )
+        .await;
+    }
     let revision = match search::library_revision(&state.databases.scan_write).await {
         Ok(revision) => revision.unwrap_or(0).saturating_add(1),
         Err(error) => {

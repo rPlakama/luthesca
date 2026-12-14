@@ -24,6 +24,45 @@ pub(super) struct SiblingSeries {
     pub series_title: Option<String>,
 }
 
+/// Current EPUB TOC chapter-grouping schema version persisted in `meta`.
+const EPUB_TOC_SCHEMA_REV: &str = "2";
+
+/// Returns true when existing EPUBs need a one-time re-inspect to rebuild
+/// TOC-grouped chapter rows after a parser upgrade.
+pub(super) async fn needs_epub_reparse(pool: &SqlitePool) -> bool {
+    sqlx::query_scalar::<_, String>("SELECT value FROM meta WHERE key = 'epub_toc_schema_rev'")
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        .as_deref()
+        != Some(EPUB_TOC_SCHEMA_REV)
+}
+
+pub(super) fn is_epub_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("epub"))
+}
+
+/// Clears stale cached chapter HTML and marks the one-time EPUB re-inspect done.
+pub(super) async fn finish_epub_reparse(
+    scan_write: &SqlitePool,
+    media: &SqlitePool,
+    full_scan: bool,
+) {
+    let _ = sqlx::query("DELETE FROM chapter_cache").execute(media).await;
+    if full_scan {
+        let _ = sqlx::query(
+            "INSERT INTO meta (key, value) VALUES ('epub_toc_schema_rev', ?1) \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        )
+        .bind(EPUB_TOC_SCHEMA_REV)
+        .execute(scan_write)
+        .await;
+    }
+}
+
 /// Canonicalizes every configured path across **all** enabled libraries so
 /// single-library scans still recognize nested child libraries (`B3`).
 ///
