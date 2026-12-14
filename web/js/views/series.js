@@ -27,6 +27,15 @@ import {
   svg,
 } from "./ui.js";
 import { initMenus, initSplitButtons } from "../components.js";
+import {
+  buildChapterRowLink,
+  buildRowOverflowMenu,
+  createSelectionToolbar,
+  isChapterRead,
+  isWorkRead,
+  setChapterReadBoundary,
+  setWorkReadState,
+} from "./read_actions.js";
 import { applyWorkPalette, paintThemeNow } from "./wasm-client.js";
 
 export async function renderSeries(ctx) {
@@ -218,7 +227,27 @@ function buildHero(work, ctx) {
   trigger.append(svg("chevron", "split-button__chevron"));
   splitWrapper.append(main, trigger);
   const menu = buildSeriesActionsMenu(work, ctx, startChapter);
-  const actions = h("div", { class: "series-hero__actions" }, splitWrapper, menu);
+  const completed = isWorkRead(work);
+  const readToggle = h("button", {
+    class: `button ${completed ? "button--tonal series-hero__read-btn is-read" : "button--outlined series-hero__read-btn"}`,
+    type: "button",
+    attrs: {
+      "aria-pressed": String(completed),
+      "aria-label": completed ? `Mark ${work.title} as unread` : `Mark ${work.title} as read`,
+    },
+  }, svg("check"), h("span", { text: completed ? "Read" : "Mark read" }));
+  readToggle.addEventListener("click", async () => {
+    readToggle.disabled = true;
+    try {
+      await setWorkReadState(work, !completed);
+      ctx.shell.notify(`Marked “${work.title}” as ${completed ? "unread" : "read"}`);
+      ctx.rerender?.();
+    } catch (error) {
+      ctx.shell.reportError(error, "Could not update reading status");
+      readToggle.disabled = false;
+    }
+  });
+  const actions = h("div", { class: "series-hero__actions" }, splitWrapper, readToggle, menu);
   hero.append(actions);
 
   const details = h("dl", { class: "info-grid" });
@@ -309,11 +338,12 @@ function buildSeriesActionsMenu(work, ctx, startChapter) {
     attrs: { role: "menu", "aria-label": "Reading actions" },
   });
   const isPages = work.renderPipeline === "pages";
+  const isCompleted = Boolean(work.progress?.completed);
   const items = [
     { value: "start", label: isPages ? "Start from Page 1" : "Start from Chapter 1", icon: "play" },
     { value: "jump", label: "Jump to chapter…", icon: "toc" },
     { value: "collect", label: "Add to collection…", icon: "collections" },
-    { value: "complete", label: "Mark complete", icon: "check" },
+    { value: isCompleted ? "unread" : "complete", label: isCompleted ? "Mark as unread" : "Mark complete", icon: "check" },
   ];
   for (const item of items) {
     const buttonEl = h("button", {
@@ -342,16 +372,14 @@ function buildSeriesActionsMenu(work, ctx, startChapter) {
       }
     } else if (action === "collect") {
       await openAddToCollectionDialog(work, ctx);
-    } else if (action === "complete") {
+    } else if (action === "unread" || action === "complete") {
+      const markRead = action === "complete";
       try {
-        const payload = isPages
-          ? { chapter_idx: work.chapterCount || 1, page_idx: Math.max(0, (work.pageCount || 1) - 1), pct: 1, completed: true }
-          : { chapter_idx: work.chapterCount || 1, pct: 1, completed: true };
-        await api.progress.put(work.id, payload);
-        ctx.shell.notify(`Marked “${work.title}” complete`);
+        await setWorkReadState(work, markRead);
+        ctx.shell.notify(`Marked “${work.title}” as ${markRead ? "read" : "unread"}`);
         ctx.rerender?.();
       } catch (error) {
-        ctx.shell.reportError(error, "Could not mark this title complete");
+        ctx.shell.reportError(error, `Could not mark this title ${markRead ? "complete" : "unread"}`);
       }
     }
   });
@@ -421,45 +449,135 @@ function buildChapterPane(work, ctx) {
   const pane = h("div", { class: "stack" });
   const header = h("div", { class: "section__header" });
   const chapterInfo = chapterSummary(work);
-  header.append(
-    h("h2", { class: "section__title", text: "Chapters" }),
-    h("p", {
-      class: "section__subtitle",
-      text: chapterInfo.delta
-        ? `${chapterInfo.rows} listed · source index ${chapterInfo.raw}`
-        : `${chapterInfo.rows} total`,
-    }),
-  );
+  const subtitle = h("p", { class: "section__subtitle" });
+  header.append(h("h2", { class: "section__title", text: "Chapters" }), subtitle);
   pane.append(header);
   if (!work.chapters || work.chapters.length === 0) {
+    subtitle.textContent = "0 total";
     pane.append(h("p", { class: "muted", text: "This title has no chapter index yet. Run a scan to refresh it." }));
     return pane;
   }
+
+  const chapters = work.chapters;
+  const selectedIdx = new Set();
+  let busy = false;
+
+  const toolbar = createSelectionToolbar({
+    ariaLabel: "Chapter reading actions",
+    selectAllAriaLabel: "Select all chapters",
+    onSelectAll: (checked) => {
+      if (checked) for (const ch of chapters) selectedIdx.add(ch.idx);
+      else selectedIdx.clear();
+      renderChapters();
+    },
+    onMarkRead: () => void applySelection(true),
+    onMarkUnread: () => void applySelection(false),
+  });
+  pane.append(toolbar.element);
+
   const list = h("ol", { class: "chapter-list" });
-  const activeChapter = work.progress?.chapterIdx ?? null;
-  for (const chapter of work.chapters) {
-    const link = h("a", {
-      class: "chapter-row",
-      attrs: {
-        href: `/reader/${encodeURIComponent(work.id)}?chapter=${chapter.idx}`,
-        "aria-current": chapter.idx === activeChapter ? "true" : null,
-      },
-    });
-    if (chapter.idx === activeChapter) {
-      link.append(svg("play", "chapter-row__cue"));
-      link.append(h("span", { class: "visually-hidden", text: "Current chapter" }));
-    }
-    link.append(h("span", { class: "chapter-row__index", text: String(chapter.idx).padStart(2, "0") }));
-    link.append(h("span", { class: "chapter-row__text", text: chapter.title || `Chapter ${chapter.idx}` }));
-    const meta = chapter.wordCount
-      ? `${chapter.wordCount.toLocaleString()} words`
-      : chapter.pageCount
-        ? `${chapter.pageCount} pages`
-        : "";
-    if (meta) link.append(h("span", { class: "chapter-row__meta", text: meta }));
-    list.append(h("li", {}, link));
-  }
   pane.append(list);
+
+  function syncToolbar() {
+    const readCount = chapters.filter((ch) => isChapterRead(work.progress, ch)).length;
+    const base = chapterInfo.delta
+      ? `${chapterInfo.rows} listed · source index ${chapterInfo.raw}`
+      : `${chapterInfo.rows} total`;
+    subtitle.textContent = readCount > 0 ? `${base} · ${readCount}/${chapters.length} read` : base;
+    toolbar.sync({ totalCount: chapters.length, selectedCount: selectedIdx.size, readCount, busy });
+  }
+
+  async function applySelection(markRead) {
+    if (busy) return;
+    busy = true;
+    syncToolbar();
+    try {
+      if (selectedIdx.size === 0) {
+        await setWorkReadState(work, markRead);
+        ctx.shell.notify(`Marked “${work.title}” as ${markRead ? "read" : "unread"}`);
+      } else {
+        const picked = [...selectedIdx].sort((a, b) => a - b);
+        const boundary = markRead ? picked[picked.length - 1] : picked[0];
+        await setChapterReadBoundary(work, chapters, boundary, { markRead });
+        selectedIdx.clear();
+        ctx.shell.notify(
+          markRead ? `Marked read through Ch. ${boundary}` : `Marked unread from Ch. ${boundary}`,
+        );
+      }
+      ctx.rerender?.();
+    } catch (error) {
+      ctx.shell.reportError(error, "Could not update chapter progress");
+      busy = false;
+      syncToolbar();
+    }
+  }
+
+  function renderChapters() {
+    const activeChapter = work.progress?.chapterIdx ?? null;
+    const workCompleted = isWorkRead(work);
+    const items = chapters.map((chapter, pos) => {
+      const chapterRead = isChapterRead(work.progress, chapter);
+      const isCurrent = !workCompleted && chapter.idx === activeChapter && !chapterRead;
+      const item = h("li", {
+        class: `series-work__chapter-item${chapterRead ? " series-work__chapter-item--read" : ""}`,
+      });
+
+      const checkbox = h("input", {
+        class: "series-work__check",
+        type: "checkbox",
+        attrs: { "aria-label": `Select ${chapter.title || `Chapter ${chapter.idx}`}` },
+      });
+      checkbox.checked = selectedIdx.has(chapter.idx);
+      checkbox.addEventListener("change", () => {
+        if (checkbox.checked) selectedIdx.add(chapter.idx);
+        else selectedIdx.delete(chapter.idx);
+        syncToolbar();
+      });
+      const selectLabel = h("label", { class: "series-work__select" }, checkbox);
+      const link = buildChapterRowLink(work.id, chapter, { isCurrent, isRead: chapterRead });
+
+      const overflow = buildRowOverflowMenu({
+        label: chapter.title || `Chapter ${chapter.idx}`,
+        selected: selectedIdx.has(chapter.idx),
+        read: chapterRead,
+        canMarkPrevious: pos > 0,
+        onSelect: () => {
+          if (selectedIdx.has(chapter.idx)) selectedIdx.delete(chapter.idx);
+          else selectedIdx.add(chapter.idx);
+          renderChapters();
+        },
+        onToggleRead: async () => {
+          try {
+            await setChapterReadBoundary(work, chapters, chapter.idx, { markRead: !chapterRead });
+            ctx.shell.notify(
+              !chapterRead ? `Marked read through Ch. ${chapter.idx}` : `Marked unread from Ch. ${chapter.idx}`,
+            );
+            ctx.rerender?.();
+          } catch (error) {
+            ctx.shell.reportError(error, "Could not update chapter progress");
+          }
+        },
+        onMarkPreviousRead: async () => {
+          const prev = chapters[pos - 1];
+          if (!prev) return;
+          try {
+            await setChapterReadBoundary(work, chapters, prev.idx, { markRead: true });
+            ctx.shell.notify(`Marked chapters 1–${prev.idx} as read`);
+            ctx.rerender?.();
+          } catch (error) {
+            ctx.shell.reportError(error, "Could not update chapter progress");
+          }
+        },
+      });
+
+      item.append(selectLabel, link, overflow);
+      return item;
+    });
+    list.replaceChildren(...items);
+    syncToolbar();
+  }
+
+  renderChapters();
   return pane;
 }
 

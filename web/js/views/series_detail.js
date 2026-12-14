@@ -4,9 +4,9 @@
  * Canonical series page: hero (cover, title, author, summary, visible work
  * count, media/format badges) plus the works page ordered by `series_order`
  * (NULLs last) then title, which is exactly the server's `GET /api/v1/series/
- * {id}` order. Every work row links to the existing work detail (`/works/{id}`)
- * and its reading progress, so the old `/series/:id → work detail` alias is
- * gone: `/works/:id` remains the work page.
+ * {id}` order. Every work row links to the work detail (`/works/{id}`), offers
+ * an inline expandable chapter selector, and supports per-work and series-wide
+ * Mark as Read / Unread actions.
  *
  * Unknown *and* account-invisible series answer a typed 404, rendered as the
  * "Series not found" state with a link back to `/series`.
@@ -17,6 +17,15 @@
 
 import { api } from "../api.js";
 import {
+  buildChapterRowLink,
+  buildRowOverflowMenu,
+  createSelectionToolbar,
+  isChapterRead,
+  isWorkRead,
+  setChapterReadBoundary,
+  setWorkReadState,
+} from "./read_actions.js";
+import {
   badge,
   clear,
   errorState,
@@ -24,6 +33,7 @@ import {
   h,
   loadingSkeletonGrid,
   mediaTypeLabel,
+  pct,
   svg,
 } from "./ui.js";
 
@@ -40,38 +50,82 @@ function workCountLabel(count) {
   return `${count.toLocaleString()} ${count === 1 ? "work" : "works"}`;
 }
 
-/** Small caption for a work row: format + page or chapter count. */
+/** Small caption for a work row: format + page or chapter count + progress. */
 function workMeta(work) {
   const bits = [formatLabel(work.format)];
   if (work.mediaType) bits.push(mediaTypeLabel(work.mediaType));
   if (work.chapterCount > 0) bits.push(`${work.chapterCount} ch.`);
   else if (work.pageCount > 0) bits.push(`${work.pageCount} pp.`);
+  if (isWorkRead(work)) {
+    bits.push("Read");
+  } else {
+    const progressPct = Math.round(pct(work.progress));
+    if (progressPct > 0) bits.push(`${progressPct}%`);
+  }
   return bits.join(" · ");
 }
 
-/** One ordered work row; the whole row is the 48dp+ link target. */
-function workRow(work) {
-  const order = formatOrder(work.seriesOrder);
-  const link = h("a", {
-    class: "series-work",
-    attrs: {
-      href: `/works/${encodeURIComponent(work.id)}`,
-      "aria-label": `${order ? `Number ${order} in the series: ` : ""}${work.title}${work.author ? ` by ${work.author}` : ""} — ${workMeta(work)}`,
-    },
+/** Renders the inline expandable chapter list for one work inside a series. */
+function renderChapterDrawer(drawer, work, detail, { onProgressChange, ctx }) {
+  const chapters = Array.isArray(detail?.chapters) ? detail.chapters : [];
+  if (chapters.length === 0) {
+    drawer.replaceChildren(
+      h("p", { class: "muted series-work__chapters-empty", text: "No chapters indexed for this work." }),
+    );
+    return;
+  }
+  const progress = detail.progress ?? work.progress;
+  const activeChapter = progress?.chapterIdx ?? null;
+  const completed = Boolean(progress?.completed);
+  const list = h("ol", { class: "chapter-list series-work__chapter-list" });
+  chapters.forEach((chapter, pos) => {
+    const chapterRead = isChapterRead(progress, chapter);
+    const isCurrent = !completed && activeChapter === chapter.idx && !chapterRead;
+    const item = h("li", {
+      class: `series-work__chapter-item${chapterRead ? " series-work__chapter-item--read" : ""}`,
+    });
+    const link = buildChapterRowLink(work.id, chapter, { isCurrent, isRead: chapterRead });
+
+    const overflow = buildRowOverflowMenu({
+      label: chapter.title || `Chapter ${chapter.idx}`,
+      selected: false,
+      read: chapterRead,
+      canMarkPrevious: pos > 0,
+      onSelect: () => {
+        ctx.navigate?.(`/works/${encodeURIComponent(work.id)}`);
+      },
+      onToggleRead: async () => {
+        try {
+          await setChapterReadBoundary(work, chapters, chapter.idx, { markRead: !chapterRead });
+          detail.progress = work.progress;
+          onProgressChange();
+          renderChapterDrawer(drawer, work, detail, { onProgressChange, ctx });
+          ctx.shell?.notify?.(
+            !chapterRead ? `Marked read through Ch. ${chapter.idx}` : `Marked unread from Ch. ${chapter.idx}`,
+          );
+        } catch (error) {
+          ctx.shell?.reportError?.(error, "Could not update chapter progress");
+        }
+      },
+      onMarkPreviousRead: async () => {
+        const prev = chapters[pos - 1];
+        if (!prev) return;
+        try {
+          await setChapterReadBoundary(work, chapters, prev.idx, { markRead: true });
+          detail.progress = work.progress;
+          onProgressChange();
+          renderChapterDrawer(drawer, work, detail, { onProgressChange, ctx });
+          ctx.shell?.notify?.(`Marked chapters 1–${prev.idx} as read`);
+        } catch (error) {
+          ctx.shell?.reportError?.(error, "Could not update chapter progress");
+        }
+      },
+    });
+
+    item.append(link, overflow);
+    list.append(item);
   });
-  link.append(
-    h("span", {
-      class: "series-work__order",
-      attrs: order ? { "aria-hidden": "true" } : { "aria-hidden": "true" },
-      text: order ? `#${order}` : "—",
-    }),
-  );
-  const text = h("span", { class: "series-work__text" },
-    h("span", { class: "series-work__title", text: work.title }),
-    h("span", { class: "series-work__meta", text: workMeta(work) }),
-  );
-  link.append(text, svg("chevron", "series-work__cue"));
-  return h("li", {}, link);
+  drawer.replaceChildren(list);
 }
 
 function buildHero(series) {
@@ -172,14 +226,24 @@ export async function renderSeriesDetail(ctx) {
       attrs: { "aria-label": `Works in ${series.title}` },
     });
 
-    const header = h("div", { class: "section__header" });
-    header.append(
+    const subtitle = h("p", { class: "section__subtitle" });
+    const header = h("div", { class: "section__header" },
       h("h2", { class: "section__title", text: "Works" }),
-      h("p", {
-        class: "section__subtitle",
-        text: `${workCountLabel(series.workCount)} · ordered by series order`,
-      }),
+      subtitle,
     );
+
+    const toolbar = createSelectionToolbar({
+      ariaLabel: "Series reading actions",
+      selectAllAriaLabel: "Select all works",
+      onSelectAll: (checked) => {
+        if (checked) for (const work of rendered) selectedIds.add(work.id);
+        else selectedIds.clear();
+        renderList();
+      },
+      onMarkRead: () => void applyBulkRead(true),
+      onMarkUnread: () => void applyBulkRead(false),
+    });
+
     const list = h("ol", { class: "chapter-list series-work-list" });
     const more = h("div", { class: "series-work-list__more" });
     const workStatus = h("div", {
@@ -187,14 +251,230 @@ export async function renderSeriesDetail(ctx) {
       attrs: { role: "status", "aria-live": "polite" },
     });
     workStatus.hidden = true;
-    main.append(header, list, more, workStatus);
+    main.append(header, toolbar.element, list, more, workStatus);
     layout.append(aside, main);
     page.append(layout);
     view.append(page);
 
     let rendered = works;
-    list.replaceChildren(...rendered.map(workRow));
     let cursor = nextCursor;
+    const selectedIds = new Set();
+    const expandedIds = new Set();
+    const detailCache = new Map();
+    let bulkBusy = false;
+
+    function syncToolbar() {
+      const readCount = rendered.filter(isWorkRead).length;
+      const readBit = readCount > 0 ? ` · ${readCount}/${rendered.length} read` : "";
+      subtitle.textContent = `${workCountLabel(series.workCount)} · ordered by series order${readBit}`;
+      toolbar.sync({ totalCount: rendered.length, selectedCount: selectedIds.size, readCount, busy: bulkBusy });
+    }
+
+    async function applyBulkRead(read) {
+      if (bulkBusy) return;
+      const targets = selectedIds.size > 0
+        ? rendered.filter((w) => selectedIds.has(w.id))
+        : rendered.filter((w) => isWorkRead(w) !== read);
+      if (targets.length === 0) return;
+      bulkBusy = true;
+      syncToolbar();
+      let updated = 0;
+      try {
+        for (const work of targets) {
+          await setWorkReadState(work, read);
+          const cached = detailCache.get(work.id);
+          if (cached) cached.progress = work.progress;
+          updated += 1;
+        }
+        selectedIds.clear();
+        renderList();
+        ctx.shell?.notify?.(
+          `Marked ${updated} ${updated === 1 ? "work" : "works"} as ${read ? "read" : "unread"}`,
+        );
+      } catch (error) {
+        renderList();
+        ctx.shell?.reportError?.(error, `Could not mark works as ${read ? "read" : "unread"}`);
+      } finally {
+        bulkBusy = false;
+        syncToolbar();
+      }
+    }
+
+    function workRow(work, pos) {
+      const order = formatOrder(work.seriesOrder);
+      const read = isWorkRead(work);
+      const expanded = expandedIds.has(work.id);
+      const item = h("li", {
+        class: `series-work-item${read ? " series-work-item--read" : ""}${expanded ? " is-expanded" : ""}`,
+      });
+      const row = h("div", { class: "series-work-row" });
+
+      const checkbox = h("input", {
+        class: "series-work__check",
+        type: "checkbox",
+        attrs: { "aria-label": `Select ${work.title}` },
+      });
+      checkbox.checked = selectedIds.has(work.id);
+      checkbox.addEventListener("change", () => {
+        if (checkbox.checked) selectedIds.add(work.id);
+        else selectedIds.delete(work.id);
+        syncToolbar();
+      });
+      const selectLabel = h("label", { class: "series-work__select" }, checkbox);
+
+      const link = h("a", {
+        class: "series-work",
+        attrs: {
+          href: `/works/${encodeURIComponent(work.id)}`,
+          "aria-label": `${order ? `Number ${order} in the series: ` : ""}${work.title}${work.author ? ` by ${work.author}` : ""} — ${workMeta(work)}`,
+        },
+      });
+      link.append(
+        h("span", {
+          class: "series-work__order",
+          attrs: { "aria-hidden": "true" },
+          text: order ? `#${order}` : "—",
+        }),
+      );
+      const metaNode = h("span", { class: "series-work__meta", text: workMeta(work) });
+      const text = h("span", { class: "series-work__text" },
+        h("span", { class: "series-work__title", text: work.title }),
+        metaNode,
+      );
+      link.append(text);
+
+      const readBtn = h("button", {
+        class: `icon-button series-work__read-toggle${read ? " is-read" : ""}`,
+        type: "button",
+        attrs: {
+          "aria-pressed": String(read),
+          "aria-label": read ? `Mark ${work.title} as unread` : `Mark ${work.title} as read`,
+          "data-tooltip": read ? "Mark as unread" : "Mark as read",
+        },
+      }, svg("check"));
+      const toggleThisWork = async () => {
+        readBtn.disabled = true;
+        const nextRead = !isWorkRead(work);
+        try {
+          await setWorkReadState(work, nextRead);
+          const cached = detailCache.get(work.id);
+          if (cached) cached.progress = work.progress;
+          renderList();
+          ctx.shell?.notify?.(`Marked “${work.title}” as ${nextRead ? "read" : "unread"}`);
+        } catch (error) {
+          ctx.shell?.reportError?.(error, "Could not update reading status");
+        } finally {
+          readBtn.disabled = false;
+        }
+      };
+      readBtn.addEventListener("click", () => void toggleThisWork());
+
+      const overflow = buildRowOverflowMenu({
+        label: work.title,
+        selected: selectedIds.has(work.id),
+        read,
+        canMarkPrevious: pos > 0,
+        onSelect: () => {
+          if (selectedIds.has(work.id)) selectedIds.delete(work.id);
+          else selectedIds.add(work.id);
+          renderList();
+        },
+        onToggleRead: () => void toggleThisWork(),
+        onMarkPreviousRead: async () => {
+          if (bulkBusy || pos <= 0) return;
+          const prevWorks = rendered.slice(0, pos).filter((w) => !isWorkRead(w));
+          if (prevWorks.length === 0) return;
+          bulkBusy = true;
+          syncToolbar();
+          try {
+            for (const target of prevWorks) {
+              await setWorkReadState(target, true);
+              const cached = detailCache.get(target.id);
+              if (cached) cached.progress = target.progress;
+            }
+            renderList();
+            ctx.shell?.notify?.(`Marked ${prevWorks.length} previous ${prevWorks.length === 1 ? "work" : "works"} as read`);
+          } catch (error) {
+            renderList();
+            ctx.shell?.reportError?.(error, "Could not mark previous works as read");
+          } finally {
+            bulkBusy = false;
+            syncToolbar();
+          }
+        },
+      });
+
+      const drawer = h("div", { class: "series-work__chapters" });
+      drawer.hidden = !expanded;
+
+      const hasChapters = (Number(work.chapterCount) || 0) > 0 || work.renderPipeline !== "pages";
+      const expandBtn = h("button", {
+        class: "icon-button series-work__expand",
+        type: "button",
+        attrs: {
+          "aria-expanded": String(expanded),
+          "aria-label": expanded ? `Hide chapters for ${work.title}` : `Show chapters for ${work.title}`,
+          "data-tooltip": "Chapters",
+        },
+      }, svg("chevron", "series-work__cue"));
+      if (!hasChapters) expandBtn.hidden = true;
+
+      async function populateDrawer() {
+        const refreshRow = () => {
+          metaNode.textContent = workMeta(work);
+          const nowRead = isWorkRead(work);
+          item.classList.toggle("series-work-item--read", nowRead);
+          readBtn.classList.toggle("is-read", nowRead);
+          readBtn.setAttribute("aria-pressed", String(nowRead));
+          syncToolbar();
+        };
+        if (detailCache.has(work.id)) {
+          renderChapterDrawer(drawer, work, detailCache.get(work.id), { onProgressChange: refreshRow, ctx });
+          return;
+        }
+        drawer.replaceChildren(h("p", { class: "muted series-work__chapters-empty", text: "Loading chapters…" }));
+        try {
+          const detail = await api.works.get(work.id, { signal: ctx.signal });
+          if (!detail) throw new Error("empty work detail");
+          detailCache.set(work.id, detail);
+          if (expandedIds.has(work.id)) {
+            renderChapterDrawer(drawer, work, detail, { onProgressChange: refreshRow, ctx });
+          }
+        } catch (error) {
+          if (error?.name === "AbortError") return;
+          drawer.replaceChildren(
+            h("p", { class: "muted series-work__chapters-empty", text: "Could not load chapters." }),
+          );
+        }
+      }
+
+      expandBtn.addEventListener("click", () => {
+        const nextExpanded = !expandedIds.has(work.id);
+        if (nextExpanded) expandedIds.add(work.id);
+        else expandedIds.delete(work.id);
+        item.classList.toggle("is-expanded", nextExpanded);
+        drawer.hidden = !nextExpanded;
+        expandBtn.setAttribute("aria-expanded", String(nextExpanded));
+        expandBtn.setAttribute(
+          "aria-label",
+          nextExpanded ? `Hide chapters for ${work.title}` : `Show chapters for ${work.title}`,
+        );
+        if (nextExpanded) void populateDrawer();
+      });
+
+      if (expanded) void populateDrawer();
+
+      row.append(selectLabel, link, readBtn, expandBtn, overflow);
+      item.append(row, drawer);
+      return item;
+    }
+
+    function renderList() {
+      list.replaceChildren(...rendered.map((work, pos) => workRow(work, pos)));
+      syncToolbar();
+    }
+
+    renderList();
 
     function renderMore() {
       more.replaceChildren();
@@ -219,7 +499,7 @@ export async function renderSeriesDetail(ctx) {
           { signal: ctx.signal },
         );
         rendered = [...rendered, ...next.works];
-        list.replaceChildren(...rendered.map(workRow));
+        renderList();
         cursor = next.nextCursor;
         ctx.debug?.patch("seriesDetail", {
           id: series.id,

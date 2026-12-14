@@ -452,6 +452,14 @@ export const progress = {
     });
   },
 
+  /** DELETE /api/v1/progress/{work_id} — clear progress / mark unread. */
+  async clear(workId, options = {}) {
+    return requestData(`/progress/${encodeURIComponent(String(workId))}`, {
+      ...options,
+      method: "DELETE",
+    });
+  },
+
   /** Progress arrives with GET /api/v1/works/{id} (no standalone GET in §3.2). */
   async get(workId, options = {}) {
     const work = await works.get(workId, options);

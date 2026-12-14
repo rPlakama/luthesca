@@ -39,7 +39,7 @@ use std::collections::HashMap;
 
 use axum::body::Bytes;
 use axum::extract::{Path, State};
-use axum::http::{HeaderMap, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Json, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -80,6 +80,24 @@ struct ProgressUpdate {
 #[derive(Debug, Serialize)]
 struct ProgressResponse {
     progress: ProgressView,
+}
+
+/// `DELETE /api/v1/progress/{work_id}`: clears reading progress (marks unread).
+pub(super) async fn delete_progress(
+    State(state): State<AppState>,
+    Authenticated(session): Authenticated,
+    Path(work_id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    let account = &session.account;
+    let _work = load_work(&state, account, &work_id).await?;
+    sqlx::query("DELETE FROM reading_progress WHERE account_id = ?1 AND work_id = ?2")
+        .bind(&account.id)
+        .bind(&work_id)
+        .execute(&state.databases.library_write)
+        .await
+        .map_err(|error| ApiError::database("delete reading progress", error))?;
+    state.databases.bump_write_epoch();
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// `PUT`/`POST /api/v1/progress/{work_id}`.

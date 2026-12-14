@@ -52,7 +52,9 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route(
             "/api/v1/progress/{work_id}",
-            put(progress::update_progress).post(progress::update_progress),
+            put(progress::update_progress)
+                .post(progress::update_progress)
+                .delete(progress::delete_progress),
         )
         .route("/api/v1/prefs", patch(update_prefs))
         .route(
