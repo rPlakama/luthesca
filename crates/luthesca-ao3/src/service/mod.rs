@@ -97,6 +97,7 @@ pub struct Ao3Service {
     anon_client: AsyncMutex<Ao3Client>,
     solver_lock: AsyncMutex<()>,
     solver_gate: AsyncMutex<SolverGate>,
+    solver_user_agent: RwLock<Option<String>>,
     translation: TranslationRunner,
     error_sink: ErrorSink,
 }
@@ -142,6 +143,7 @@ impl Ao3Service {
             anon_client: AsyncMutex::new(anon_client),
             solver_lock: AsyncMutex::new(()),
             solver_gate: AsyncMutex::new(SolverGate::default()),
+            solver_user_agent: RwLock::new(None),
             translation: TranslationRunner::new(),
             error_sink,
         })
@@ -241,7 +243,7 @@ impl Ao3Service {
             return Ok(Arc::clone(existing));
         }
         let cfg = self.config();
-        let loaded = AccountSession::load_from_db(
+        let mut loaded = AccountSession::load_from_db(
             account_id,
             self.db.pool(),
             self.cipher.as_ref(),
@@ -249,6 +251,12 @@ impl Ao3Service {
             Some(Arc::clone(&self.error_sink)),
         )
         .await?;
+        if let Some(ua) = self.solver_user_agent.read().as_deref() {
+            loaded.client_mut().set_solver_user_agent(ua);
+        }
+        if let Some((ua, cookie_hdr, expires_at)) = self.anon_client.lock().await.clearance_snapshot() {
+            loaded.client_mut().set_clearance(&ua, &cookie_hdr, expires_at);
+        }
         let arc = Arc::new(AsyncMutex::new(loaded));
         map.insert(account_id, Arc::clone(&arc));
         Ok(arc)
@@ -410,9 +418,14 @@ impl Ao3Service {
 
         // Sanitize HTML & optionally cache images.
         let referer = format!("{}/works/{work_id}", cfg.normalized_base_url());
+        let image_ua = self
+            .solver_user_agent
+            .read()
+            .clone()
+            .unwrap_or_else(|| crate::consts::USER_AGENT.to_string());
         let fetcher = cfg
             .image_cache_enabled
-            .then(|| ImageFetcher::new(&cfg.user_agent));
+            .then(|| ImageFetcher::new(&image_ua));
 
         if let Some(summary) = work.summary.take() {
             work.summary = Some(sanitize_userstuff_html(&summary));

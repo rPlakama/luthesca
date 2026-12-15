@@ -92,6 +92,7 @@ pub struct Ao3Client {
     cooldown_until: Option<Instant>,
     sink: Option<ErrorSink>,
     user_agent: String,
+    solver_user_agent: Option<String>,
     clearance: Option<Clearance>,
 }
 
@@ -112,16 +113,41 @@ impl Ao3Client {
             cooldown_until: None,
             sink: None,
             user_agent: user_agent.to_string(),
+            solver_user_agent: None,
             clearance: None,
         })
     }
 
     pub fn set_clearance(&mut self, user_agent: &str, cookie_header: &str, expires_at: i64) {
+        let trimmed = user_agent.trim();
+        if !trimmed.is_empty() {
+            self.solver_user_agent = Some(trimmed.to_string());
+        }
         self.clearance = Some(Clearance {
-            user_agent: user_agent.to_string(),
+            user_agent: trimmed.to_string(),
             cookie_header: SecretString::new(cookie_header.to_string()),
             expires_at,
         });
+    }
+
+    pub fn set_solver_user_agent(&mut self, user_agent: &str) {
+        let trimmed = user_agent.trim();
+        if !trimmed.is_empty() {
+            self.solver_user_agent = Some(trimmed.to_string());
+        }
+    }
+
+    pub fn clearance_snapshot(&self) -> Option<(String, String, i64)> {
+        self.clearance
+            .as_ref()
+            .filter(|c| c.expires_at > now_secs())
+            .map(|c| {
+                (
+                    c.user_agent.clone(),
+                    c.cookie_header.expose().to_string(),
+                    c.expires_at,
+                )
+            })
     }
 
     pub fn has_active_clearance(&self) -> bool {
@@ -130,10 +156,13 @@ impl Ao3Client {
             .is_some_and(|c| c.expires_at > now_secs())
     }
 
-    fn effective_user_agent(&self) -> &str {
+    pub fn effective_user_agent(&self) -> &str {
         match &self.clearance {
-            Some(c) if c.expires_at > now_secs() => &c.user_agent,
-            _ => &self.user_agent,
+            Some(c) if c.expires_at > now_secs() && !c.user_agent.is_empty() => &c.user_agent,
+            _ => self
+                .solver_user_agent
+                .as_deref()
+                .unwrap_or(&self.user_agent),
         }
     }
 

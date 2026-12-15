@@ -30,7 +30,13 @@ impl Ao3Service {
         }
         let needs_clearance = match self.get_or_load_session(account_id).await {
             Ok(sess_arc) => {
-                let sess = sess_arc.lock().await;
+                let mut sess = sess_arc.lock().await;
+                if !sess.client().has_active_clearance()
+                    && let Some((ua, cookie_hdr, expires_at)) =
+                        self.anon_client.lock().await.clearance_snapshot()
+                {
+                    sess.client_mut().set_clearance(&ua, &cookie_hdr, expires_at);
+                }
                 !sess.client().has_active_clearance()
             }
             Err(_) => false,
@@ -201,7 +207,7 @@ impl Ao3Service {
                 let cf_pairs: Vec<String> = outcome
                     .cookies
                     .iter()
-                    .filter(|c| matches!(c.name.as_str(), "cf_clearance" | "__cf_bm"))
+                    .filter(|c| matches!(c.name.as_str(), "cf_clearance" | "__cf_bm" | "_cfuvid"))
                     .map(|c| format!("{}={}", c.name, c.value.expose()))
                     .collect();
                 let clearance_header = cf_pairs.join("; ");
@@ -209,11 +215,28 @@ impl Ao3Service {
                 let clearance_ua = (!trimmed_ua.is_empty()).then_some(trimmed_ua);
                 let expires_at = now_secs().saturating_add(CLEARANCE_TTL_SECS);
 
-                if let Some(ua) = clearance_ua
-                    && (!clearance_header.is_empty() || outcome.status < 400)
-                {
-                    let mut anon = self.anon_client.lock().await;
-                    anon.set_clearance(ua, &clearance_header, expires_at);
+                if let Some(ua) = clearance_ua {
+                    *self.solver_user_agent.write() = Some(ua.to_string());
+                    if !clearance_header.is_empty() || outcome.status < 400 {
+                        let mut anon = self.anon_client.lock().await;
+                        anon.set_clearance(ua, &clearance_header, expires_at);
+                    } else {
+                        let mut anon = self.anon_client.lock().await;
+                        anon.set_solver_user_agent(ua);
+                    }
+                    let sessions: Vec<_> = {
+                        let map = self.sessions.lock().await;
+                        map.values().cloned().collect()
+                    };
+                    for sess_arc in sessions {
+                        let mut sess = sess_arc.lock().await;
+                        if !clearance_header.is_empty() || outcome.status < 400 {
+                            sess.client_mut()
+                                .set_clearance(ua, &clearance_header, expires_at);
+                        } else {
+                            sess.client_mut().set_solver_user_agent(ua);
+                        }
+                    }
                 }
 
                 let set_cookies: Vec<String> = outcome
