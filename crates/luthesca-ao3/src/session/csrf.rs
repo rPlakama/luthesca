@@ -15,6 +15,27 @@ struct TokenDispenser {
     token: String,
 }
 
+/// Parses AO3's `GET /token_dispenser.json` response body into a non-empty CSRF token.
+pub(super) fn parse_token_dispenser_body(body: &str) -> Option<String> {
+    let parsed: TokenDispenser = serde_json::from_str(body).ok()?;
+    let trimmed = parsed.token.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+/// Detects AO3's `ApplicationController#display_auth_error` JSON/JS CSRF error:
+/// HTTP 422 with `{"errors": {"auth_error": "..."}}`.
+pub(crate) fn is_json_auth_error(response: &Response) -> bool {
+    if response.status != 422 {
+        return false;
+    }
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&response.body) else {
+        return false;
+    };
+    val.get("errors")
+        .and_then(|errors| errors.get("auth_error"))
+        .is_some()
+}
+
 #[derive(Clone, Copy)]
 enum WriteMethod {
     Post,
@@ -65,12 +86,14 @@ impl AccountSession {
     ) -> Result<Response> {
         let token = self.ensure_csrf_token().await?;
         let response = self.send_write_once(method, path, fields, &token).await?;
-        if response.is_redirect() && response.location_contains("/auth_error") {
+        let is_csrf_rejected = (response.is_redirect() && response.location_contains("/auth_error"))
+            || is_json_auth_error(&response);
+        if is_csrf_rejected {
             self.csrf = None;
             let refreshed = match self.fetch_csrf().await {
                 Ok(()) => true,
                 Err(Ao3Error::LoggedOut | Ao3Error::SessionIncomplete)
-                    if self.has_stored_credentials() =>
+                    if self.can_auto_refresh() =>
                 {
                     self.refresh_token().await.is_ok()
                 }
@@ -82,7 +105,7 @@ impl AccountSession {
         } else if response.is_redirect()
             && (response.location_contains("/users/login")
                 || response.location_contains("/lost_cookie"))
-            && self.has_stored_credentials()
+            && self.can_auto_refresh()
             && self.refresh_token().await.is_ok()
             && let Ok(fresh) = self.csrf_token().map(str::to_string)
         {
@@ -144,12 +167,12 @@ impl AccountSession {
         }
         match response.status {
             200 => {
-                let parsed: TokenDispenser = serde_json::from_str(&response.body)
-                    .map_err(|_| Ao3Error::UpstreamChanged("token dispenser is not JSON".into()))?;
-                if parsed.token.is_empty() {
-                    return Err(Ao3Error::CsrfMissing);
-                }
-                self.csrf = Some(SecretString::new(parsed.token));
+                let Some(token) = parse_token_dispenser_body(&response.body) else {
+                    return Err(Ao3Error::UpstreamChanged(
+                        "token dispenser did not return a valid token JSON".into(),
+                    ));
+                };
+                self.csrf = Some(SecretString::new(token));
                 Ok(())
             }
             302 | 303 => {

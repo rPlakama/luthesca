@@ -45,7 +45,7 @@ impl Ao3Service {
             let needs_pre_refresh = match self.get_or_load_session(aid).await {
                 Ok(sess_arc) => {
                     let sess = sess_arc.lock().await;
-                    sess.has_stored_credentials() && !sess.client().jar().is_complete()
+                    sess.can_auto_refresh() && !sess.client().jar().is_complete()
                 }
                 Err(_) => false,
             };
@@ -73,11 +73,11 @@ impl Ao3Service {
         let Ok(sess_arc) = self.get_or_load_session(account_id).await else {
             return false;
         };
-        let has_creds = {
+        let can_refresh = {
             let sess = sess_arc.lock().await;
-            sess.has_stored_credentials()
+            sess.can_auto_refresh()
         };
-        if !has_creds {
+        if !can_refresh {
             return false;
         }
         self.ensure_solver_clearance(account_id).await;
@@ -321,21 +321,19 @@ mod tests {
 
     #[tokio::test]
     async fn expired_cookie_auto_refreshes_token_and_retries_request() {
-        let login_html =
-            r#"<html><head><meta name="csrf-token" content="tok-a"></head><body></body></html>"#;
-        let login_html2 =
-            r#"<html><head><meta name="csrf-token" content="tok-b"></head><body></body></html>"#;
+        let token_a = r#"{"token":"tok-a"}"#;
+        let token_b = r#"{"token":"tok-b"}"#;
         let token_json = r#"{"token":"csrf-auto-2"}"#;
         let search_html = r#"<html><body><h2 class="heading">Search Results</h2></body></html>"#;
 
         let base_url = spawn_mock_http(vec![
-            // 1-2. Initial login_password
-            format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", login_html.len(), login_html),
+            // 1-2. Initial login_password (GET /token_dispenser.json, POST /users/login)
+            format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", token_a.len(), token_a),
             "HTTP/1.1 302 Found\r\nLocation: /users/alice\r\nSet-Cookie: _otwarchive_session=expired-sess; Path=/\r\nSet-Cookie: user_credentials=1; Path=/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
             // 3. User searches -> AO3 rejects expired cookie with 302 /users/login
             "HTTP/1.1 302 Found\r\nLocation: /users/login\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
-            // 4-6. Luthesca auto-refreshes token (GET /users/login, POST /users/login, GET /token_dispenser.json)
-            format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", login_html2.len(), login_html2),
+            // 4-6. Luthesca auto-refreshes token (GET /token_dispenser.json, POST /users/login, GET /token_dispenser.json)
+            format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", token_b.len(), token_b),
             "HTTP/1.1 302 Found\r\nLocation: /users/alice\r\nSet-Cookie: _otwarchive_session=fresh-sess; Path=/\r\nSet-Cookie: user_credentials=1; Path=/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
             format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", token_json.len(), token_json),
             // 7. Luthesca auto-retries the search -> 200 OK

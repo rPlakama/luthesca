@@ -48,10 +48,17 @@ pub fn account_user_agent(user: &str) -> String {
 pub const SESSION_COOKIE: &str = "_otwarchive_session";
 /// Companion cookie required by AO3; missing it triggers `/lost_cookie`.
 pub const CREDENTIALS_COOKIE: &str = "user_credentials";
+/// Devise `rememberable` cookie (3-month lifetime on AO3).
+pub const REMEMBER_COOKIE: &str = "remember_user_token";
 
 pub const LOGIN_PATH: &str = "/users/login";
 pub const LOGOUT_PATH: &str = "/users/logout";
 pub const TOKEN_PATH: &str = "/token_dispenser.json";
+
+/// Maximum official-mirror / scheme-upgrade redirect hops followed by `Ao3Client`.
+pub const MAX_MIRROR_REDIRECTS: usize = 3;
+/// Upper cap (seconds) for honoring `Retry-After` cooldowns on HTTP 429.
+pub const MAX_RETRY_AFTER_COOLDOWN_SECS: u64 = 60;
 
 /// TCP connect timeout for AO3 requests.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);

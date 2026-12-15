@@ -7,7 +7,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::consts::{CREDENTIALS_COOKIE, SESSION_COOKIE};
+use crate::consts::{CREDENTIALS_COOKIE, REMEMBER_COOKIE, SESSION_COOKIE};
 use crate::crypto::{SecretCipher, session_aad, wipe_string};
 use crate::error::{Ao3Error, Result};
 use crate::time::now_secs;
@@ -162,6 +162,11 @@ impl Jar {
     /// Both `_otwarchive_session` and `user_credentials` are required by AO3.
     pub fn is_complete(&self) -> bool {
         self.contains(SESSION_COOKIE) && self.contains(CREDENTIALS_COOKIE)
+    }
+
+    /// True when AO3's 3-month Devise `remember_user_token` cookie is active.
+    pub fn has_remember_token(&self) -> bool {
+        self.contains(REMEMBER_COOKIE)
     }
 
     pub fn is_empty(&self) -> bool {

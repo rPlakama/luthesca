@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use reqwest::header::{ACCEPT, CONTENT_TYPE, COOKIE, LOCATION, RETRY_AFTER, SET_COOKIE};
-use reqwest::{Method, RequestBuilder};
+use reqwest::{Method, RequestBuilder, Url};
 
 use crate::consts;
 use crate::crypto::SecretString;
@@ -89,6 +89,7 @@ pub struct Ao3Client {
     jar: Jar,
     spacing: Duration,
     last_request: Option<Instant>,
+    cooldown_until: Option<Instant>,
     sink: Option<ErrorSink>,
     user_agent: String,
     clearance: Option<Clearance>,
@@ -108,6 +109,7 @@ impl Ao3Client {
             jar: Jar::new(),
             spacing,
             last_request: None,
+            cooldown_until: None,
             sink: None,
             user_agent: user_agent.to_string(),
             clearance: None,
@@ -174,13 +176,36 @@ impl Ao3Client {
     }
 
     pub async fn get(&mut self, path: &str) -> Result<Response> {
-        let request = self.request(Method::GET, path);
-        self.send(request, Method::GET, path).await
+        self.get_inner(path, None).await
     }
 
     pub async fn get_with_timeout(&mut self, path: &str, timeout: Duration) -> Result<Response> {
-        let request = self.request(Method::GET, path).timeout(timeout);
-        self.send(request, Method::GET, path).await
+        self.get_inner(path, Some(timeout)).await
+    }
+
+    async fn get_inner(&mut self, path: &str, timeout: Option<Duration>) -> Result<Response> {
+        let mut current = path.to_string();
+        for hop in 0..=consts::MAX_MIRROR_REDIRECTS {
+            let mut request = self.request(Method::GET, &current);
+            if let Some(t) = timeout {
+                request = request.timeout(t);
+            }
+            let resp = self.send(request, Method::GET, &current).await?;
+            if hop < consts::MAX_MIRROR_REDIRECTS
+                && matches!(resp.status, 301 | 302 | 303 | 307 | 308)
+                && let Some(location) = resp.location.as_deref()
+                && let Some((Some(upgraded_base), next_path)) =
+                    redirect_target(location, &self.base_url)
+            {
+                self.set_base_url(&upgraded_base);
+                current = next_path;
+                continue;
+            }
+            return Ok(resp);
+        }
+        Err(Ao3Error::UpstreamChanged(
+            "upstream exceeded mirror redirect limit".into(),
+        ))
     }
 
     pub async fn post_form(&mut self, path: &str, fields: &[(&str, &str)]) -> Result<Response> {
@@ -196,22 +221,39 @@ impl Ao3Client {
     }
 
     pub async fn delete_with_csrf(&mut self, path: &str, token: &str) -> Result<Response> {
-        let body = form_urlencode(&[("authenticity_token", token)]);
-        let origin = self.base_url.clone();
-        let referer = format!("{origin}/");
-        let mut request = self
-            .request(Method::DELETE, path)
-            .header("origin", &origin)
-            .header("referer", &referer)
-            .header("x-csrf-token", token)
-            .header(CONTENT_TYPE, FORM_CONTENT_TYPE);
-        if is_xhr_path(path) {
-            request = request
-                .header(ACCEPT, ACCEPT_XHR_VALUE)
-                .header("x-requested-with", "XMLHttpRequest");
+        let mut current = path.to_string();
+        for hop in 0..=2 {
+            let body = form_urlencode(&[("authenticity_token", token)]);
+            let origin = self.base_url.clone();
+            let referer = format!("{origin}/");
+            let mut request = self
+                .request(Method::DELETE, &current)
+                .header("origin", &origin)
+                .header("referer", &referer)
+                .header("x-csrf-token", token)
+                .header(CONTENT_TYPE, FORM_CONTENT_TYPE);
+            if is_xhr_path(&current) {
+                request = request
+                    .header(ACCEPT, ACCEPT_XHR_VALUE)
+                    .header("x-requested-with", "XMLHttpRequest");
+            }
+            let request = request.body(body);
+            let resp = self.send(request, Method::DELETE, &current).await?;
+            if hop < 2
+                && matches!(resp.status, 307 | 308)
+                && let Some(location) = resp.location.as_deref()
+                && let Some((Some(upgraded_base), next_path)) =
+                    redirect_target(location, &self.base_url)
+            {
+                self.set_base_url(&upgraded_base);
+                current = next_path;
+                continue;
+            }
+            return Ok(resp);
         }
-        let request = request.body(body);
-        self.send(request, Method::DELETE, path).await
+        Err(Ao3Error::UpstreamChanged(
+            "DELETE exceeded mirror redirect limit".into(),
+        ))
     }
 
     async fn send_form(
@@ -220,31 +262,47 @@ impl Ao3Client {
         path: &str,
         fields: &[(&str, &str)],
     ) -> Result<Response> {
-        let body = form_urlencode(fields);
-        let origin = self.base_url.clone();
-        let referer = if let Some((_, work_id)) = fields
-            .iter()
-            .find(|(k, _)| *k == "kudo[commentable_id]" || *k == "subscription[subscribable_id]")
-        {
-            format!("{origin}/works/{work_id}")
-        } else {
-            format!("{origin}/")
-        };
-        let mut request = self
-            .request(method.clone(), path)
-            .header(CONTENT_TYPE, FORM_CONTENT_TYPE)
-            .header("origin", &origin)
-            .header("referer", &referer);
-        if is_xhr_path(path) {
-            request = request
-                .header(ACCEPT, ACCEPT_XHR_VALUE)
-                .header("x-requested-with", "XMLHttpRequest");
+        let mut current = path.to_string();
+        for hop in 0..=2 {
+            let body = form_urlencode(fields);
+            let origin = self.base_url.clone();
+            let referer = if let Some((_, work_id)) = fields.iter().find(|(k, _)| {
+                *k == "kudo[commentable_id]" || *k == "subscription[subscribable_id]"
+            }) {
+                format!("{origin}/works/{work_id}")
+            } else {
+                format!("{origin}/")
+            };
+            let mut request = self
+                .request(method.clone(), &current)
+                .header(CONTENT_TYPE, FORM_CONTENT_TYPE)
+                .header("origin", &origin)
+                .header("referer", &referer);
+            if is_xhr_path(&current) {
+                request = request
+                    .header(ACCEPT, ACCEPT_XHR_VALUE)
+                    .header("x-requested-with", "XMLHttpRequest");
+            }
+            if let Some((_, token)) = fields.iter().find(|(k, _)| *k == "authenticity_token") {
+                request = request.header("x-csrf-token", *token);
+            }
+            let request = request.body(body);
+            let resp = self.send(request, method.clone(), &current).await?;
+            if hop < 2
+                && matches!(resp.status, 307 | 308)
+                && let Some(location) = resp.location.as_deref()
+                && let Some((Some(upgraded_base), next_path)) =
+                    redirect_target(location, &self.base_url)
+            {
+                self.set_base_url(&upgraded_base);
+                current = next_path;
+                continue;
+            }
+            return Ok(resp);
         }
-        if let Some((_, token)) = fields.iter().find(|(k, _)| *k == "authenticity_token") {
-            request = request.header("x-csrf-token", *token);
-        }
-        let request = request.body(body);
-        self.send(request, method, path).await
+        Err(Ao3Error::UpstreamChanged(
+            "form request exceeded mirror redirect limit".into(),
+        ))
     }
 
     fn request(&self, method: Method, path: &str) -> RequestBuilder {
@@ -277,6 +335,16 @@ impl Ao3Client {
         method: Method,
         path: &str,
     ) -> Result<Response> {
+        if let Some(until) = self.cooldown_until {
+            let now = Instant::now();
+            if now < until {
+                let remaining = until.duration_since(now).as_secs().max(1);
+                return Err(Ao3Error::RateLimited {
+                    retry_after: Some(remaining),
+                });
+            }
+            self.cooldown_until = None;
+        }
         let started = Instant::now();
         self.throttle().await;
         self.last_request = Some(Instant::now());
@@ -400,6 +468,13 @@ impl Ao3Client {
         let body = String::from_utf8_lossy(&bytes).into_owned();
         let latency_ms = elapsed_ms(started);
 
+        if status == 429 {
+            let cooldown_secs = retry_after
+                .unwrap_or(5)
+                .clamp(1, consts::MAX_RETRY_AFTER_COOLDOWN_SECS);
+            self.cooldown_until = Some(Instant::now() + Duration::from_secs(cooldown_secs));
+        }
+
         if status >= 400 {
             let mut event = HttpErrorEvent::new(
                 HttpDirection::Upstream,
@@ -494,6 +569,7 @@ fn transport_detail(error: &reqwest::Error) -> &'static str {
 pub(crate) fn classify_status(status: u16) -> &'static str {
     match status {
         429 => "rate_limited",
+        445 => "search_unavailable",
         403 | 503 => "blocked_by_edge",
         404 => "not_found",
         422 => "validation",
@@ -510,9 +586,79 @@ fn redirect_kind(location: Option<&str>) -> Option<&'static str> {
         Some("redirect_lost_cookie")
     } else if location.contains("/auth_error") {
         Some("redirect_auth_error")
+    } else if location.contains("/timeout_error") {
+        Some("redirect_timeout")
     } else {
         None
     }
+}
+
+/// Resolves a same-origin, same-host `http://` -> `https://` upgrade, or
+/// official AO3 alias/mirror redirect `Location` into
+/// `(optional_upgraded_base_url, path_and_query)`.
+pub(crate) fn redirect_target(location: &str, base: &str) -> Option<(Option<String>, String)> {
+    let location = location.trim();
+    if location.is_empty() || location.chars().any(char::is_control) {
+        return None;
+    }
+    let has_http_scheme = location
+        .as_bytes()
+        .get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"http://"))
+        || location
+            .as_bytes()
+            .get(..8)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"https://"));
+    if location.starts_with("/\\") || (!location.starts_with('/') && !has_http_scheme) {
+        return None;
+    }
+
+    let base_url = Url::parse(base.trim()).ok()?;
+    if !matches!(base_url.scheme(), "http" | "https")
+        || !base_url.username().is_empty()
+        || base_url.password().is_some()
+    {
+        return None;
+    }
+    let base_host = base_url.host_str()?;
+
+    let target = if location.starts_with('/') {
+        base_url.join(location).ok()?
+    } else {
+        Url::parse(location).ok()?
+    };
+    if !matches!(target.scheme(), "http" | "https")
+        || !target.username().is_empty()
+        || target.password().is_some()
+    {
+        return None;
+    }
+    let target_host = target.host_str()?;
+
+    let base_origin = base_url.origin();
+    let target_origin = target.origin();
+    let same_host_https_upgrade = base_url.scheme() == "http"
+        && target.scheme() == "https"
+        && base_host == target_host
+        && base_url.port() == target.port();
+    let official_ao3_mirror_redirect = consts::is_official_ao3_host(base_host)
+        && consts::is_official_ao3_host(target_host)
+        && !(base_url.scheme() == "https" && target.scheme() == "http")
+        && base_url.port().is_none()
+        && target.port().is_none();
+    let upgraded_base = if target_origin == base_origin {
+        None
+    } else if same_host_https_upgrade || official_ao3_mirror_redirect {
+        Some(target_origin.ascii_serialization())
+    } else {
+        return None;
+    };
+
+    let path_and_query = match target.query() {
+        Some(query) => format!("{}?{query}", target.path()),
+        None => target.path().to_string(),
+    };
+    Some((upgraded_base, path_and_query))
 }
 
 /// `application/x-www-form-urlencoded` body from ordered pairs.

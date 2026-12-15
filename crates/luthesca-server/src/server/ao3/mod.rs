@@ -48,11 +48,22 @@ pub(crate) fn map_ao3_error(context: &'static str, err: Ao3Error) -> ApiError {
         Ao3Error::SpamRejected => ApiError::BadRequest("AO3 spam filter rejected the submission"),
         Ao3Error::SsrfBlocked(_) => ApiError::BadRequest("target URL is blocked by egress policy"),
         Ao3Error::Validation(_) => ApiError::BadRequest("invalid AO3 request parameters"),
+        Ao3Error::HistoryDisabled => {
+            ApiError::BadRequest("Reading history is disabled in your AO3 account preferences")
+        }
         Ao3Error::Config(_) => ApiError::BadRequest("invalid AO3 or translation configuration"),
         Ao3Error::TranslationCancelled => ApiError::Conflict,
         Ao3Error::BlockedByEdge { .. } => {
             tracing::warn!(context, error = %err, "AO3 upstream edge blocked request");
             ApiError::BadGateway("AO3 temporarily blocked the request")
+        }
+        Ao3Error::SearchUnavailable => {
+            tracing::warn!(context, error = %err, "AO3 Elasticsearch search backend unavailable");
+            ApiError::BadGateway("AO3 search is temporarily unavailable; please try again shortly")
+        }
+        Ao3Error::UpstreamTimeout => {
+            tracing::warn!(context, error = %err, "AO3 upstream request timed out");
+            ApiError::BadGateway("AO3 timed out while handling the request")
         }
         Ao3Error::Http(_)
         | Ao3Error::Parse(_)

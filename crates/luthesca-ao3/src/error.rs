@@ -47,6 +47,12 @@ pub enum Ao3Error {
     RateLimited { retry_after: Option<u64> },
     #[error("upstream blocked the request (HTTP {status})")]
     BlockedByEdge { status: u16 },
+    #[error("AO3 search backend is temporarily unavailable (HTTP 445)")]
+    SearchUnavailable,
+    #[error("AO3 timed out while handling the request")]
+    UpstreamTimeout,
+    #[error("reading history is disabled in your AO3 account preferences")]
+    HistoryDisabled,
     #[error("upstream page changed: {0}")]
     UpstreamChanged(String),
     #[error("SSRF guard blocked request: {0}")]

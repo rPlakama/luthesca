@@ -15,7 +15,7 @@ use crate::consts;
 use crate::error::{Ao3Error, Result};
 use crate::parser::lists::{BookmarkEditFields, validate_bookmark_fields};
 use crate::parser::parse::{SpaceMode, percent_encode};
-use crate::session::AccountSession;
+use crate::session::{AccountSession, is_json_auth_error};
 use crate::time::now_secs;
 
 pub const SUB_WORK: &str = "Work";
@@ -178,6 +178,7 @@ pub async fn kudos(session: &mut AccountSession, work_id: &str) -> Result<KudosO
                 message: None,
             })
         }
+        422 if is_json_auth_error(&response) => Err(Ao3Error::CsrfExpired),
         422 => {
             let parsed: ErrorMessageEnvelope =
                 serde_json::from_str(&response.body).unwrap_or_default();
@@ -250,6 +251,7 @@ pub async fn subscribe(
                 message: None,
             })
         }
+        422 if is_json_auth_error(&response) => Err(Ao3Error::CsrfExpired),
         422 => {
             let parsed: ErrorsEnvelope = serde_json::from_str(&response.body).unwrap_or_default();
             let msg = if parsed.errors.is_empty() {
@@ -282,6 +284,7 @@ pub async fn unsubscribe(
         404 => Err(Ao3Error::Validation(
             "AO3 no longer has that subscription (already removed)".into(),
         )),
+        422 if is_json_auth_error(&response) => Err(Ao3Error::CsrfExpired),
         422 => {
             let parsed: ErrorsEnvelope = serde_json::from_str(&response.body).unwrap_or_default();
             Err(Ao3Error::Validation(if parsed.errors.is_empty() {

@@ -478,6 +478,12 @@ impl Ao3Service {
         };
         let resp = sess.client_mut().get(&path).await?;
         sess.sync_csrf_from_response(&resp);
+        if matches!(kind, LiveListKind::History | LiveListKind::MarkedForLater)
+            && matches!(resp.status, 302 | 303)
+            && resp.location_contains("/preferences")
+        {
+            return Err(Ao3Error::HistoryDisabled);
+        }
         if resp.status != 200 {
             return Err(status_to_error(&resp, "live list"));
         }

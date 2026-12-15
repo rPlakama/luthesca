@@ -313,11 +313,12 @@ impl Ao3Service {
         Ok(sess.status())
     }
 
-    /// Wipes local AO3 session and stored credentials for `account_id`.
+    /// Wipes local AO3 session and stored credentials for `account_id`
+    /// (sending a best-effort `DELETE /users/logout` to AO3 for password-logged-in sessions).
     pub async fn logout(&self, account_id: i64) -> Result<SessionStatus> {
         let sess_arc = self.get_or_load_session(account_id).await?;
         let mut sess = sess_arc.lock().await;
-        sess.logout_local();
+        sess.logout_remote_best_effort().await;
         sess.save_to_db(self.db.pool(), self.cipher.as_ref())
             .await?;
         Ok(sess.status())
@@ -756,9 +757,14 @@ pub(crate) fn status_to_error(resp: &Response, context: &str) -> Ao3Error {
         302 | 303 if resp.location_contains("/users/login") => Ao3Error::LoggedOut,
         302 | 303 if resp.location_contains("/lost_cookie") => Ao3Error::SessionIncomplete,
         302 | 303 if resp.location_contains("/auth_error") => Ao3Error::CsrfExpired,
+        302 | 303 if resp.location_contains("/timeout_error") => Ao3Error::UpstreamTimeout,
+        302 | 303 if resp.location_contains("/404") => {
+            Ao3Error::NotFound(format!("{context}: not found"))
+        }
         429 => Ao3Error::RateLimited {
             retry_after: resp.retry_after,
         },
+        445 => Ao3Error::SearchUnavailable,
         403 | 503 => Ao3Error::BlockedByEdge {
             status: resp.status,
         },
