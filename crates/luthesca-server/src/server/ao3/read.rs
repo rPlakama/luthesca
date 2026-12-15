@@ -83,7 +83,28 @@ async fn import_cookies(
     let status = svc
         .import_cookies(aid, body.username_hint.as_deref(), &body.cookies)
         .await
-        .map_err(|e| map_ao3_error("ao3 import cookies", e))?;
+        .map_err(|e| match &e {
+            luthesca_ao3::Ao3Error::Validation(msg) if msg.contains("could not detect AO3") => {
+                ApiError::BadRequest(
+                    "Could not auto-detect your AO3 username (AO3 blocked or rate-limited the check) — enter your AO3 username above and try again",
+                )
+            }
+            luthesca_ao3::Ao3Error::Validation(msg)
+                if msg.contains("missing _otwarchive_session") =>
+            {
+                ApiError::BadRequest(
+                    "Cookie import is missing _otwarchive_session or user_credentials for archiveofourown.org",
+                )
+            }
+            luthesca_ao3::Ao3Error::Validation(msg)
+                if msg.contains("no archiveofourown.org cookies") =>
+            {
+                ApiError::BadRequest(
+                    "No AO3 cookies found — export cookies while on archiveofourown.org (not Luthesca)",
+                )
+            }
+            _ => map_ao3_error("ao3 import cookies", e),
+        })?;
     Ok(Json(json!({ "session": status })))
 }
 

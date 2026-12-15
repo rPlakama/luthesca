@@ -270,18 +270,41 @@ impl Ao3Service {
     }
 
     /// Imports cookies (Netscape `cookies.txt`, Cookie-Editor JSON, or raw `Cookie:` header),
-    /// verifies against AO3, and persists encrypted for `account_id`.
+    /// resolves the AO3 username (using FlareSolverr when enabled if not supplied),
+    /// and persists encrypted for `account_id`.
     pub async fn import_cookies(
         &self,
         account_id: i64,
         username_hint: Option<&str>,
         cookie_text: &str,
     ) -> Result<SessionStatus> {
-        let _cfg = self.ensure_enabled()?;
+        let cfg = self.ensure_enabled()?;
         let imported = parse_cookie_file(cookie_text)?;
+        let mut resolved_hint = username_hint
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
+        if resolved_hint.is_none()
+            && SolverMode::parse_str(&cfg.flaresolverr_mode).is_enabled()
+            && let Some(resp) = self
+                .try_solve_get_with_cookies(
+                    Some(account_id),
+                    "/",
+                    &imported.jar.active_pairs(),
+                    &cfg,
+                )
+                .await
+            && resp.status == 200
+        {
+            resolved_hint = crate::parser::parse::logged_in_account_from_html(&resp.body);
+        }
+
         let sess_arc = self.get_or_load_session(account_id).await?;
         let mut sess = sess_arc.lock().await;
-        let _state = sess.import_jar(username_hint, imported.jar).await?;
+        let _state = sess
+            .import_jar(resolved_hint.as_deref(), imported.jar)
+            .await?;
         sess.save_to_db(self.db.pool(), self.cipher.as_ref())
             .await?;
         Ok(sess.status())

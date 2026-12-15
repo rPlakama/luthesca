@@ -169,15 +169,6 @@ impl Ao3Service {
         path: &str,
         cfg: &Ao3Config,
     ) -> Option<Response> {
-        let solver = match Solver::from_config(cfg) {
-            Ok(s) => s,
-            Err(err) => {
-                let mut gate = self.solver_gate.lock().await;
-                gate.record_failure(&err.to_string());
-                return None;
-            }
-        };
-
         let cookies: Vec<(String, String)> = if let Some(aid) = account_id
             && let Ok(sess_arc) = self.get_or_load_session(aid).await
         {
@@ -190,11 +181,30 @@ impl Ao3Service {
         } else {
             Vec::new()
         };
+        self.try_solve_get_with_cookies(account_id, path, &cookies, cfg)
+            .await
+    }
+
+    pub(super) async fn try_solve_get_with_cookies(
+        &self,
+        account_id: Option<i64>,
+        path: &str,
+        cookies: &[(String, String)],
+        cfg: &Ao3Config,
+    ) -> Option<Response> {
+        let solver = match Solver::from_config(cfg) {
+            Ok(s) => s,
+            Err(err) => {
+                let mut gate = self.solver_gate.lock().await;
+                gate.record_failure(&err.to_string());
+                return None;
+            }
+        };
 
         let url = format!("{}{}", cfg.normalized_base_url(), path);
         let outcome = {
             let _single_flight = self.solver_lock.lock().await;
-            solver.solve_get(&url, &cookies).await
+            solver.solve_get(&url, cookies).await
         };
 
         match outcome {

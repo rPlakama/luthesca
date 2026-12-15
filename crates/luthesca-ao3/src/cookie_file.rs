@@ -154,7 +154,7 @@ fn parse_header_cookies(text: &str) -> Vec<(String, String)> {
 
 fn is_ao3_domain(domain: &str) -> bool {
     let clean = domain.trim().trim_start_matches('.').to_ascii_lowercase();
-    clean == "archiveofourown.org"
+    crate::consts::is_official_ao3_host(&clean)
         || clean.ends_with(".archiveofourown.org")
         || clean == "localhost"
         || clean == "127.0.0.1"
