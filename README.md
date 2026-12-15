@@ -62,6 +62,14 @@ Runs `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo te
 - [`docs/operator.md`](docs/operator.md) — config, systemd/NixOS, backups, troubleshooting
 - [`env.yaml.example`](env.yaml.example) — annotated config schema
 
+## Special Thanks
+
+- [Kavita](https://github.com/Kareadita/Kavita) Major system inspired by it.
+- [Suwayomi](https://github.com/Suwayomi/Suwayomi-Server) The way to handle mangas and design inspired by it.
+- [AO3](https://github.com/otwcode/otwarchive) I love you // External connection to handle fanfics/og works (Luthesca do not intend to harm it in anyway, Luthesca is a passive non-crawler frontend.)
+
+
 ## License
 
 [GPLv3](LICENSE)
+
