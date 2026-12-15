@@ -68,6 +68,24 @@ fn main() {
     );
     println!("cargo:rerun-if-env-changed=LUTHESCA_WEB_DIR");
     println!("cargo:rerun-if-env-changed=LUTHESCA_WASM_PKG_DIR");
+    println!("cargo:rerun-if-env-changed=LUTHESCA_GIT_REV");
+    let git_rev = std::env::var("LUTHESCA_GIT_REV")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            std::process::Command::new("git")
+                .args(["rev-parse", "--short", "HEAD"])
+                .current_dir(workspace)
+                .output()
+                .ok()
+                .filter(|out| out.status.success())
+                .and_then(|out| String::from_utf8(out.stdout).ok())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_else(|| "dev".to_string());
+    println!("cargo:rustc-env=LUTHESCA_GIT_REV={git_rev}");
     println!("cargo:rerun-if-changed={}", web.display());
     println!("cargo:rerun-if-changed={}", wasm_pkg.display());
     println!(

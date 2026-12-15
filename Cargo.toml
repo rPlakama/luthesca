@@ -15,6 +15,7 @@ members = [
 ]
 
 [workspace.package]
+version = "0.1.0"
 edition = "2024"
 # Edition 2024 is stable since Rust 1.85. The floor is 1.97 because the
 # Material 3 engine (`material-colors` 0.5) declares rust-version = "1.97",

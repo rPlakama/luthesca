@@ -98,6 +98,7 @@ async fn run() -> Result<()> {
     let config = Arc::new(Config::load().context("failed to load env.yaml")?);
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
+        rev = env!("LUTHESCA_GIT_REV"),
         bind = %config.server.bind,
         port = config.server.port,
         base_url = %config.server.base_url,

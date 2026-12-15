@@ -101,7 +101,7 @@
       # deterministic manifest.json the embedded client serves).
       wasmAssets = pkgs.rustPlatform.buildRustPackage {
         pname = "luthesca-wasm-assets";
-        version = (lib.importTOML ./crates/luthesca-wasm/Cargo.toml).package.version;
+        version = (lib.importTOML ./Cargo.toml).workspace.package.version;
 
         inherit src;
         cargoLock.lockFile = ./Cargo.lock;
@@ -148,7 +148,7 @@
       # Absolute store paths keep the build independent of the unpacked tree.
       luthesca-server = pkgs.rustPlatform.buildRustPackage {
         pname = "luthesca-server";
-        version = (lib.importTOML ./crates/luthesca-server/Cargo.toml).package.version;
+        version = (lib.importTOML ./Cargo.toml).workspace.package.version;
 
         inherit src;
 
@@ -165,6 +165,7 @@
         # T4.1 embedded-asset contract (crates/luthesca-server/build.rs).
         LUTHESCA_WEB_DIR = "${src}/web";
         LUTHESCA_WASM_PKG_DIR = "${wasmAssets}";
+        LUTHESCA_GIT_REV = self.shortRev or self.dirtyShortRev or "dev";
 
         # Tests run in the dev shell / CI / the NixOS VM check, not in the
         # package build (same split as the reference flakes).
