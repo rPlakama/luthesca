@@ -768,3 +768,48 @@
   text-align: start;
   font: var(--md-sys-typescale-label-large);
 }
+
+/* --------------------------------------------------------------------------
+   AO3 Session — step-by-step cookie guide
+   -------------------------------------------------------------------------- */
+.ao3-cookie-guide {
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--md-sys-shape-md);
+  background: var(--md-sys-color-surface-container-low);
+  padding: 12px 14px;
+}
+
+.ao3-cookie-guide__summary {
+  cursor: pointer;
+  font: var(--md-sys-typescale-label-large);
+  color: var(--md-sys-color-on-surface);
+}
+
+.ao3-cookie-guide__body {
+  margin-block-start: 12px;
+  gap: 10px;
+}
+
+.ao3-steps {
+  margin: 0;
+  padding-inline-start: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font: var(--md-sys-typescale-body-medium);
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.ao3-steps strong {
+  color: var(--md-sys-color-on-surface);
+}
+
+.ao3-steps code,
+.ao3-steps kbd {
+  padding: 1px 5px;
+  border-radius: var(--md-sys-shape-xs, 4px);
+  background: var(--md-sys-color-surface-container-high);
+  color: var(--md-sys-color-on-surface);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.9em;
+}
