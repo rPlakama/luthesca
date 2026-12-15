@@ -276,16 +276,40 @@ impl Solver {
         status
     }
 
-    /// Solves one read-only `GET` via FlareSolverr. Never used for writes.
+    /// Solves one `GET` via FlareSolverr.
     pub async fn solve_get(&self, url: &str, cookies: &[(String, String)]) -> Result<SolveOutcome> {
+        self.solve_request("request.get", url, None, cookies).await
+    }
+
+    /// Solves one form `POST` (`application/x-www-form-urlencoded`) via FlareSolverr.
+    pub async fn solve_post(
+        &self,
+        url: &str,
+        post_data: &str,
+        cookies: &[(String, String)],
+    ) -> Result<SolveOutcome> {
+        self.solve_request("request.post", url, Some(post_data), cookies)
+            .await
+    }
+
+    async fn solve_request(
+        &self,
+        cmd: &str,
+        url: &str,
+        post_data: Option<&str>,
+        cookies: &[(String, String)],
+    ) -> Result<SolveOutcome> {
         if !self.mode.is_enabled() {
             return Err(Ao3Error::Config("FlareSolverr is disabled".into()));
         }
         let mut payload = json!({
-            "cmd": "request.get",
+            "cmd": cmd,
             "url": url,
             "maxTimeout": self.max_timeout_ms,
         });
+        if let Some(data) = post_data {
+            payload["postData"] = serde_json::Value::String(data.to_string());
+        }
         if !cookies.is_empty() {
             let domain = reqwest::Url::parse(url)
                 .ok()

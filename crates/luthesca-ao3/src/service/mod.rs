@@ -312,6 +312,9 @@ impl Ao3Service {
 
     /// Logs in with AO3 username + password and stores the encrypted AO3
     /// session + credentials for this Luthesca `account_id`.
+    ///
+    /// When FlareSolverr is enabled, runs login through FlareSolverr first so
+    /// Cloudflare challenges are solved transparently.
     pub async fn login_password(
         &self,
         account_id: i64,
@@ -319,29 +322,94 @@ impl Ao3Service {
         password: SecretString,
     ) -> Result<SessionStatus> {
         let cfg = self.ensure_enabled()?;
-        self.ensure_solver_clearance(account_id).await;
-        let sess_arc = self.get_or_load_session(account_id).await?;
-        let attempt = {
-            let mut sess = sess_arc.lock().await;
-            sess.login_password(username, password.clone()).await
-        };
-        match attempt {
-            Ok(_) => {}
-            Err(Ao3Error::BlockedByEdge { .. })
-                if SolverMode::parse_str(&cfg.flaresolverr_mode).is_enabled() =>
-            {
-                let _ = self
-                    .try_solve_get(Some(account_id), crate::consts::LOGIN_PATH, &cfg)
-                    .await;
-                let mut sess = sess_arc.lock().await;
-                let _state = sess.login_password(username, password).await?;
-            }
-            Err(err) => return Err(err),
+        let trimmed = username.trim();
+        if trimmed.is_empty() {
+            return Err(Ao3Error::Validation("AO3 username is empty".into()));
         }
-        let sess = sess_arc.lock().await;
+        if password.is_empty() {
+            return Err(Ao3Error::Validation("AO3 password is empty".into()));
+        }
+
+        let sess_arc = self.get_or_load_session(account_id).await?;
+        if SolverMode::parse_str(&cfg.flaresolverr_mode).is_enabled()
+            && let Some(status) = self
+                .try_login_via_solver(account_id, trimmed, password.clone(), &cfg)
+                .await?
+        {
+            return Ok(status);
+        }
+
+        self.ensure_solver_clearance(account_id).await;
+        let mut sess = sess_arc.lock().await;
+        let _state = sess.login_password(trimmed, password).await?;
         sess.save_to_db(self.db.pool(), self.cipher.as_ref())
             .await?;
         Ok(sess.status())
+    }
+
+    async fn try_login_via_solver(
+        &self,
+        account_id: i64,
+        login: &str,
+        password: SecretString,
+        cfg: &Ao3Config,
+    ) -> Result<Option<SessionStatus>> {
+        let Some(page) = self
+            .try_solve_get_with_cookies(Some(account_id), crate::consts::LOGIN_PATH, &[], cfg)
+            .await
+        else {
+            return Ok(None);
+        };
+        if page.status == 429 {
+            return Err(Ao3Error::RateLimited {
+                retry_after: page.retry_after,
+            });
+        }
+        if page.status != 200 {
+            return Ok(None);
+        }
+        let Some(csrf) = crate::parser::parse::csrf_token_from_html(&page.body) else {
+            return Ok(None);
+        };
+        let pre_cookies: Vec<(String, String)> = page
+            .set_cookies
+            .iter()
+            .filter_map(|line| {
+                let first = line.split(';').next()?.trim();
+                let (k, v) = first.split_once('=')?;
+                Some((k.trim().to_string(), v.trim().to_string()))
+            })
+            .collect();
+        let form_body = crate::client::form_urlencode(&[
+            ("user[login]", login),
+            ("user[password]", password.expose()),
+            ("user[remember_me]", "1"),
+            ("authenticity_token", &csrf),
+        ]);
+        let Some((post_resp, solution_url)) = self
+            .try_solve_post_with_cookies(
+                Some(account_id),
+                crate::consts::LOGIN_PATH,
+                &form_body,
+                &pre_cookies,
+                cfg,
+            )
+            .await
+        else {
+            return Ok(None);
+        };
+        if post_resp.status == 429 {
+            return Err(Ao3Error::RateLimited {
+                retry_after: post_resp.retry_after,
+            });
+        }
+
+        let sess_arc = self.get_or_load_session(account_id).await?;
+        let mut sess = sess_arc.lock().await;
+        let _state = sess.apply_solver_login(login, password, &post_resp, &solution_url)?;
+        sess.save_to_db(self.db.pool(), self.cipher.as_ref())
+            .await?;
+        Ok(Some(sess.status()))
     }
 
     /// Wipes local AO3 session and stored credentials for `account_id`
@@ -356,9 +424,42 @@ impl Ao3Service {
     }
 
     /// Actively pings AO3 to check whether the stored account session is connected.
+    /// Routes through FlareSolverr first whenever FlareSolverr is enabled.
     pub async fn ping_session(&self, account_id: i64) -> Result<(SessionPingResult, SessionStatus)> {
-        let _cfg = self.ensure_enabled()?;
+        let cfg = self.ensure_enabled()?;
         let sess_arc = self.get_or_load_session(account_id).await?;
+
+        if SolverMode::parse_str(&cfg.flaresolverr_mode).is_enabled() {
+            let username_opt = {
+                let sess = sess_arc.lock().await;
+                if sess.ao3_username().is_empty()
+                    || (!sess.client().jar().is_complete() && !sess.client().jar().has_remember_token())
+                {
+                    None
+                } else {
+                    Some(sess.ao3_username().to_string())
+                }
+            };
+            if let Some(username) = username_opt {
+                let path = format!(
+                    "/users/{}/subscriptions",
+                    crate::parser::parse::percent_encode(
+                        &username,
+                        crate::parser::parse::SpaceMode::Percent20,
+                    )
+                );
+                if let Some(resp) = self.try_solve_get(Some(account_id), &path, &cfg).await {
+                    let mut sess = sess_arc.lock().await;
+                    let ping = sess.classify_ping_response(&resp, resp.latency_ms);
+                    if ping.ok {
+                        let _ = sess.save_to_db(self.db.pool(), self.cipher.as_ref()).await;
+                    }
+                    let status = sess.status();
+                    return Ok((ping, status));
+                }
+            }
+        }
+
         let mut sess = sess_arc.lock().await;
         let ping = sess.ping().await;
         if ping.ok {
@@ -368,33 +469,91 @@ impl Ao3Service {
         Ok((ping, status))
     }
 
-    /// Refreshes the AO3 session token (re-authenticating with stored encrypted
-    /// credentials when available, or fetching a fresh CSRF token otherwise).
+    /// Refreshes the AO3 session token (using FlareSolverr first when enabled,
+    /// re-minting via `remember_user_token` or stored credentials, or fetching a
+    /// fresh CSRF token for cookie-imported sessions).
     pub async fn refresh_token(
         &self,
         account_id: i64,
     ) -> Result<(SessionTokenRefreshResult, SessionStatus)> {
         let cfg = self.ensure_enabled()?;
-        self.ensure_solver_clearance(account_id).await;
         let sess_arc = self.get_or_load_session(account_id).await?;
-        let attempt = {
-            let mut sess = sess_arc.lock().await;
-            sess.refresh_token().await
-        };
-        let result = match attempt {
-            Ok(res) => res,
-            Err(Ao3Error::BlockedByEdge { .. })
-                if SolverMode::parse_str(&cfg.flaresolverr_mode).is_enabled() =>
-            {
-                let _ = self
-                    .try_solve_get(Some(account_id), crate::consts::LOGIN_PATH, &cfg)
-                    .await;
-                let mut sess = sess_arc.lock().await;
-                sess.refresh_token().await?
+
+        if SolverMode::parse_str(&cfg.flaresolverr_mode).is_enabled() {
+            let (username, has_remember, stored_creds) = {
+                let sess = sess_arc.lock().await;
+                (
+                    sess.ao3_username().to_string(),
+                    sess.client().jar().has_remember_token(),
+                    sess.stored_login_credentials(),
+                )
+            };
+
+            if !username.is_empty() {
+                let path = if has_remember {
+                    format!(
+                        "/users/{}/subscriptions",
+                        crate::parser::parse::percent_encode(
+                            &username,
+                            crate::parser::parse::SpaceMode::Percent20,
+                        )
+                    )
+                } else {
+                    crate::consts::TOKEN_PATH.to_string()
+                };
+                if let Some(resp) = self.try_solve_get(Some(account_id), &path, &cfg).await {
+                    if resp.status == 200 {
+                        let token = if path == crate::consts::TOKEN_PATH {
+                            let raw_json = crate::solver::extract_json_body(&resp.body);
+                            serde_json::from_str::<serde_json::Value>(&raw_json)
+                                .ok()
+                                .and_then(|v| v.get("token")?.as_str().map(str::to_string))
+                        } else {
+                            crate::parser::parse::csrf_token_from_html(&resp.body)
+                        };
+                        let mut sess = sess_arc.lock().await;
+                        sess.mark_token_refreshed(token);
+                        sess.save_to_db(self.db.pool(), self.cipher.as_ref())
+                            .await?;
+                        let status = sess.status();
+                        let res = SessionTokenRefreshResult {
+                            ok: true,
+                            refreshed_session: has_remember,
+                            ao3_username: Some(username.clone()),
+                            state: status.state,
+                            message: if has_remember {
+                                format!("Refreshed AO3 session via remember token for {username}")
+                            } else {
+                                format!("Refreshed AO3 CSRF token for {username}")
+                            },
+                            verified_at: status.verified_at,
+                        };
+                        return Ok((res, status));
+                    } else if let Some((login, pw)) = stored_creds
+                        && let Some(status) = self
+                            .try_login_via_solver(account_id, &login, pw, &cfg)
+                            .await?
+                    {
+                        let res = SessionTokenRefreshResult {
+                            ok: true,
+                            refreshed_session: true,
+                            ao3_username: status.ao3_username.clone(),
+                            state: status.state,
+                            message: format!(
+                                "Obtained a new AO3 session token for {}",
+                                status.ao3_username.as_deref().unwrap_or(&login)
+                            ),
+                            verified_at: status.verified_at,
+                        };
+                        return Ok((res, status));
+                    }
+                }
             }
-            Err(err) => return Err(err),
-        };
-        let sess = sess_arc.lock().await;
+        }
+
+        self.ensure_solver_clearance(account_id).await;
+        let mut sess = sess_arc.lock().await;
+        let result = sess.refresh_token().await?;
         sess.save_to_db(self.db.pool(), self.cipher.as_ref())
             .await?;
         let status = sess.status();

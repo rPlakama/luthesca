@@ -770,7 +770,20 @@ impl AccountSession {
         if response.jar_changed {
             self.csrf = None;
         }
+        let result = self.classify_ping_response(&response, latency_ms);
+        if result.ok {
+            let _ = self.ensure_pseuds().await;
+        }
+        result
+    }
 
+    /// Classifies a `GET /users/{username}/subscriptions` response (from either
+    /// FlareSolverr or direct HTTP) into a [`SessionPingResult`].
+    pub fn classify_ping_response(
+        &mut self,
+        response: &Response,
+        latency_ms: u64,
+    ) -> SessionPingResult {
         match response.status {
             200 => {
                 if let Some(token) = csrf_token_from_html(&response.body) {
@@ -778,7 +791,6 @@ impl AccountSession {
                 }
                 self.state = SessionState::Active;
                 self.verified_at = Some(now_secs());
-                let _ = self.ensure_pseuds().await;
                 SessionPingResult {
                     ok: true,
                     ao3_username: Some(self.ao3_username.clone()),
@@ -838,6 +850,85 @@ impl AccountSession {
                 verified_at: self.verified_at,
             },
         }
+    }
+
+    /// Applies a FlareSolverr `POST /users/login` response (where the browser
+    /// already followed redirects) to this account session.
+    pub fn apply_solver_login(
+        &mut self,
+        login: &str,
+        password: SecretString,
+        response: &Response,
+        solution_url: &str,
+    ) -> Result<SessionState> {
+        let mut jar = Jar::new();
+        for cookie in &response.set_cookies {
+            let name = cookie.split('=').next().unwrap_or_default().trim();
+            if matches!(
+                name,
+                consts::SESSION_COOKIE | consts::CREDENTIALS_COOKIE | consts::REMEMBER_COOKIE
+            ) {
+                jar.apply(cookie);
+            }
+        }
+        if solution_url.contains("/auth_error") {
+            return Err(Ao3Error::CsrfExpired);
+        }
+        if solution_url.contains("/change_password") {
+            return Err(Ao3Error::PasswordChangeRequired);
+        }
+        if solution_url.contains("/lost_cookie") {
+            return Err(Ao3Error::SessionIncomplete);
+        }
+        if solution_url.contains("/users/login") || !jar.is_complete() {
+            let message = flash_message(&response.body)
+                .unwrap_or_else(|| "login rejected by upstream".to_string());
+            return Err(Ao3Error::LoginRejected(message));
+        }
+
+        let detected_user = logged_in_account_from_html(&response.body)
+            .or_else(|| {
+                let path = solution_url
+                    .split_once("://")
+                    .and_then(|(_, rest)| rest.split_once('/'))
+                    .map(|(_, p)| format!("/{p}"))
+                    .unwrap_or_else(|| solution_url.to_string());
+                let bare = path.split(['?', '#']).next().unwrap_or(&path);
+                let segs: Vec<&str> = bare.split('/').filter(|s| !s.is_empty()).collect();
+                match segs.as_slice() {
+                    ["users", u] if *u != "login" => percent_decode(u),
+                    _ => None,
+                }
+            })
+            .unwrap_or_else(|| login.trim().to_string());
+
+        self.ao3_username = detected_user;
+        self.ao3_login = Some(login.trim().to_string());
+        self.stored_password = Some(password);
+        self.client.set_jar(jar);
+        self.csrf = csrf_token_from_html(&response.body).map(SecretString::new);
+        self.sync_user_agent();
+        self.state = SessionState::Active;
+        self.verified_at = Some(now_secs());
+        Ok(SessionState::Active)
+    }
+
+    pub(crate) fn stored_login_credentials(&self) -> Option<(String, SecretString)> {
+        let password = self.stored_password.clone()?;
+        let login = self
+            .ao3_login
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| self.ao3_username.clone());
+        (!login.is_empty()).then_some((login, password))
+    }
+
+    pub(crate) fn mark_token_refreshed(&mut self, token: Option<String>) {
+        if let Some(tok) = token {
+            self.csrf = Some(SecretString::new(tok));
+        }
+        self.state = SessionState::Active;
+        self.verified_at = Some(now_secs());
     }
 
     pub fn logout_local(&mut self) {

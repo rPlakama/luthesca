@@ -460,12 +460,15 @@ impl Ao3Service {
 
         let _cfg = self.ensure_enabled()?;
         let sess_arc = self.get_or_load_session(account_id).await?;
-        let mut sess = sess_arc.lock().await;
-        let state = sess.ensure_active().await?;
-        if !state.is_usable() {
-            return Err(Ao3Error::LoggedOut);
-        }
-        let login = percent_encode(sess.ao3_username(), SpaceMode::Percent20);
+        let login = {
+            let sess = sess_arc.lock().await;
+            if sess.ao3_username().is_empty()
+                || (!sess.client().jar().is_complete() && !sess.can_auto_refresh())
+            {
+                return Err(Ao3Error::LoggedOut);
+            }
+            percent_encode(sess.ao3_username(), SpaceMode::Percent20)
+        };
         let path = match kind {
             LiveListKind::Bookmarks => format!("/users/{login}/bookmarks?page={page}"),
             LiveListKind::Subscriptions => format!("/users/{login}/subscriptions?page={page}"),
@@ -476,8 +479,7 @@ impl Ao3Service {
             LiveListKind::MyWorks => format!("/users/{login}/works?page={page}"),
             LiveListKind::MyDrafts => format!("/users/{login}/works/drafts?page={page}"),
         };
-        let resp = sess.client_mut().get(&path).await?;
-        sess.sync_csrf_from_response(&resp);
+        let resp = self.fetch_get(Some(account_id), &path).await?;
         if matches!(kind, LiveListKind::History | LiveListKind::MarkedForLater)
             && matches!(resp.status, 302 | 303)
             && resp.location_contains("/preferences")

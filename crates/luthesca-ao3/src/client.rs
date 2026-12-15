@@ -190,6 +190,10 @@ impl Ao3Client {
         &self.jar
     }
 
+    pub fn jar_mut(&mut self) -> &mut Jar {
+        &mut self.jar
+    }
+
     pub fn set_jar(&mut self, jar: Jar) {
         self.jar = jar;
     }

@@ -86,13 +86,8 @@ impl Ao3Service {
         if !can_refresh {
             return false;
         }
-        self.ensure_solver_clearance(account_id).await;
-        let mut sess = sess_arc.lock().await;
-        match sess.refresh_token().await {
-            Ok(_) => {
-                let _ = sess.save_to_db(self.db.pool(), self.cipher.as_ref()).await;
-                true
-            }
+        match self.refresh_token(account_id).await {
+            Ok(_) => true,
             Err(err) => {
                 tracing::warn!(
                     account_id,
@@ -111,39 +106,12 @@ impl Ao3Service {
             return self.fetch_get_direct(account_id, path).await;
         }
 
-        // Reuse active Cloudflare clearance via direct HTTP in `auto` mode so we
-        // don't launch a fresh headless browser on every single AO3 page load.
-        if mode == SolverMode::Auto
-            && self.has_active_clearance(account_id).await
-            && let Ok(resp) = self.fetch_get_direct(account_id, path).await
-        {
-            if !is_challenge_response(&resp) {
-                return Ok(resp);
-            }
-            tracing::info!(
-                status = resp.status,
-                path = %sanitize_path(path),
-                "AO3 direct read hit challenge; re-solving via FlareSolverr"
-            );
-        }
-
+        // FlareSolverr is the primary transport whenever enabled; only fall back
+        // to direct HTTP if FlareSolverr is unreachable or errors out.
         if let Some(solved) = self.try_solve_get(account_id, path, &cfg).await {
             return Ok(solved);
         }
         self.fetch_get_direct(account_id, path).await
-    }
-
-    async fn has_active_clearance(&self, account_id: Option<i64>) -> bool {
-        if let Some(aid) = account_id
-            && let Ok(sess_arc) = self.get_or_load_session(aid).await
-        {
-            let sess = sess_arc.lock().await;
-            if sess.client().has_active_clearance() {
-                return true;
-            }
-        }
-        let anon = self.anon_client.lock().await;
-        anon.has_active_clearance()
     }
 
     async fn fetch_get_direct(&self, account_id: Option<i64>, path: &str) -> Result<Response> {
@@ -173,7 +141,9 @@ impl Ao3Service {
             && let Ok(sess_arc) = self.get_or_load_session(aid).await
         {
             let sess = sess_arc.lock().await;
-            if sess.state() != SessionState::LoggedOut && sess.client().jar().is_complete() {
+            if sess.state() != SessionState::LoggedOut
+                && (sess.client().jar().is_complete() || sess.client().jar().has_remember_token())
+            {
                 sess.client().jar().active_pairs()
             } else {
                 Vec::new()
@@ -192,6 +162,32 @@ impl Ao3Service {
         cookies: &[(String, String)],
         cfg: &Ao3Config,
     ) -> Option<Response> {
+        self.try_solve_request(account_id, "GET", path, None, cookies, cfg)
+            .await
+            .map(|(resp, _)| resp)
+    }
+
+    pub(super) async fn try_solve_post_with_cookies(
+        &self,
+        account_id: Option<i64>,
+        path: &str,
+        post_data: &str,
+        cookies: &[(String, String)],
+        cfg: &Ao3Config,
+    ) -> Option<(Response, String)> {
+        self.try_solve_request(account_id, "POST", path, Some(post_data), cookies, cfg)
+            .await
+    }
+
+    async fn try_solve_request(
+        &self,
+        account_id: Option<i64>,
+        method: &str,
+        path: &str,
+        post_data: Option<&str>,
+        cookies: &[(String, String)],
+        cfg: &Ao3Config,
+    ) -> Option<(Response, String)> {
         let solver = match Solver::from_config(cfg) {
             Ok(s) => s,
             Err(err) => {
@@ -204,7 +200,10 @@ impl Ao3Service {
         let url = format!("{}{}", cfg.normalized_base_url(), path);
         let outcome = {
             let _single_flight = self.solver_lock.lock().await;
-            solver.solve_get(&url, cookies).await
+            match post_data {
+                Some(data) => solver.solve_post(&url, data, cookies).await,
+                None => solver.solve_get(&url, cookies).await,
+            }
         };
 
         match outcome {
@@ -255,21 +254,22 @@ impl Ao3Service {
                     .map(|c| format!("{}={}; Path=/", c.name, c.value.expose()))
                     .collect();
 
+                let solution_url = outcome.solution_url;
                 let redirected_to_auth = !path.starts_with(crate::consts::LOGIN_PATH)
-                    && (outcome.solution_url.contains("/users/login")
-                        || outcome.solution_url.contains("/lost_cookie"));
+                    && (solution_url.contains("/users/login")
+                        || solution_url.contains("/lost_cookie"));
                 let resp = Response {
                     status: if redirected_to_auth {
                         302
                     } else {
                         outcome.status
                     },
-                    location: redirected_to_auth.then_some(outcome.solution_url),
+                    location: redirected_to_auth.then(|| solution_url.clone()),
                     retry_after: None,
                     body: outcome.html,
                     set_cookies,
                     jar_changed: false,
-                    method: "GET".to_string(),
+                    method: method.to_string(),
                     path: sanitize_path(path),
                     latency_ms: outcome.latency_ms,
                     server_header: None,
@@ -287,16 +287,38 @@ impl Ao3Service {
                         sess.client_mut()
                             .set_clearance(ua, &clearance_header, expires_at);
                     }
+                    // Sync renewed AO3 session cookies returned by FlareSolverr back into the jar.
+                    if method == "GET" && sess.state() != SessionState::LoggedOut {
+                        let mut jar_updated = false;
+                        for c in &outcome.cookies {
+                            if matches!(
+                                c.name.as_str(),
+                                crate::consts::SESSION_COOKIE
+                                    | crate::consts::CREDENTIALS_COOKIE
+                                    | crate::consts::REMEMBER_COOKIE
+                            ) && sess
+                                .client_mut()
+                                .jar_mut()
+                                .apply(&format!("{}={}; Path=/", c.name, c.value.expose()))
+                            {
+                                jar_updated = true;
+                            }
+                        }
+                        if jar_updated {
+                            let _ = sess.save_to_db(self.db.pool(), self.cipher.as_ref()).await;
+                        }
+                    }
                     sess.sync_csrf_from_response(&resp);
                 }
 
-                Some(resp)
+                Some((resp, solution_url))
             }
             Err(err) => {
                 tracing::warn!(
                     error = %err,
+                    method,
                     path = %sanitize_path(path),
-                    "AO3 FlareSolverr solve_get failed; falling back to direct HTTP"
+                    "AO3 FlareSolverr request failed; falling back to direct HTTP"
                 );
                 let mut gate = self.solver_gate.lock().await;
                 gate.record_failure(&err.to_string());
@@ -312,16 +334,6 @@ fn is_expired_session_redirect(resp: &Response, requested_path: &str) -> bool {
     }
     resp.is_redirect()
         && (resp.location_contains("/users/login") || resp.location_contains("/lost_cookie"))
-}
-
-fn is_challenge_response(resp: &Response) -> bool {
-    if matches!(resp.status, 403 | 503 | 429) {
-        return true;
-    }
-    let body = resp.body.as_str();
-    body.contains("cf-browser-verification")
-        || body.contains("Just a moment...")
-        || body.contains("challenge-platform")
 }
 
 #[cfg(test)]
