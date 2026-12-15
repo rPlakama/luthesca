@@ -51,6 +51,54 @@ function workCountLabel(count) {
   return `${count.toLocaleString()} ${count === 1 ? "work" : "works"}`;
 }
 
+/** Reader URL for starting or resuming a work inside a series. */
+function readerHrefForWork(work) {
+  const id = encodeURIComponent(work.id);
+  const inProgress = Boolean(work.progress && !isWorkRead(work));
+  if (work.renderPipeline === "pages") {
+    return inProgress ? `/reader/${id}` : `/reader/${id}?page=0`;
+  }
+  const chapter = inProgress ? Math.max(1, Number(work.progress?.chapterIdx) || 1) : 1;
+  return `/reader/${id}?chapter=${chapter}`;
+}
+
+/**
+ * Resolves the next work to open from the series hero Continue button.
+ *
+ * Returns `{ work, mode: "continue" | "start" }` or `null` when every chapter
+ * in the series is already completed (no more chapters available).
+ */
+function resolveContinueTarget(works, serverContinueWork, { mutated = false } = {}) {
+  if (!mutated && serverContinueWork) {
+    return { work: serverContinueWork, mode: "continue" };
+  }
+  // 1. Most recently updated in-progress work.
+  let bestInProgress = null;
+  for (const work of works) {
+    if (work.progress && !isWorkRead(work)) {
+      const ts = Number(work.progress.updatedAt) || 0;
+      const bestTs = Number(bestInProgress?.progress?.updatedAt) || 0;
+      if (!bestInProgress || ts > bestTs) bestInProgress = work;
+    }
+  }
+  if (bestInProgress) return { work: bestInProgress, mode: "continue" };
+
+  // 2. Last read work in series order → pick the next unread work after it.
+  let lastReadPos = -1;
+  for (let i = 0; i < works.length; i += 1) {
+    if (isWorkRead(works[i])) lastReadPos = i;
+  }
+  if (lastReadPos >= 0) {
+    const nextUnread = works.slice(lastReadPos + 1).find((work) => !isWorkRead(work));
+    if (nextUnread) return { work: nextUnread, mode: "continue" };
+    return null;
+  }
+
+  // 3. Nothing read yet → offer Start reading on the first work.
+  if (works.length > 0) return { work: works[0], mode: "start" };
+  return null;
+}
+
 /** Small caption for a work row: format + page or chapter count + progress. */
 function workMeta(work) {
   const bits = [formatLabel(work.format)];
@@ -129,7 +177,7 @@ function renderChapterDrawer(drawer, work, detail, { onProgressChange, ctx }) {
   drawer.replaceChildren(list);
 }
 
-function buildHero(series) {
+function buildHero(series, actionsHost) {
   const hero = h("div", { class: "series-hero" });
   const cover = h("div", { class: "series-hero__cover" });
   const frame = h("div", { class: "hero-cover" });
@@ -162,6 +210,7 @@ function buildHero(series) {
   for (const format of series.formats) tags.append(badge(formatLabel(format)));
   heading.append(tags);
   hero.append(heading);
+  if (actionsHost) hero.append(actionsHost);
 
   if (series.summary) {
     const about = h("section", { class: "series-hero__summary" });
@@ -204,7 +253,7 @@ export async function renderSeriesDetail(ctx) {
   ctx.setTitle("Series");
 
   try {
-    const { series, works, nextCursor } = await api.series.get(
+    const { series, works, nextCursor, continueWork } = await api.series.get(
       seriesId,
       { limit: PAGE_SIZE },
       { signal: ctx.signal },
@@ -218,7 +267,8 @@ export async function renderSeriesDetail(ctx) {
       class: "series-layout__aside",
       attrs: { "aria-label": `About ${series.title}` },
     });
-    aside.append(buildHero(series));
+    const heroActions = h("div", { class: "series-hero__actions" });
+    aside.append(buildHero(series, heroActions));
     const main = h("section", {
       class: "series-layout__main",
       attrs: { "aria-label": `Works in ${series.title}` },
@@ -256,16 +306,45 @@ export async function renderSeriesDetail(ctx) {
 
     let rendered = works;
     let cursor = nextCursor;
+    let progressMutated = false;
     const selectedIds = new Set();
     const expandedIds = new Set();
     const detailCache = new Map();
     let bulkBusy = false;
+
+    function syncContinueAction() {
+      const target = resolveContinueTarget(rendered, continueWork, { mutated: progressMutated });
+      if (!target) {
+        heroActions.hidden = true;
+        heroActions.replaceChildren();
+        return;
+      }
+      heroActions.hidden = false;
+      const { work, mode } = target;
+      const label = mode === "continue" ? "Continue" : "Start reading";
+      const progressPct = Math.round(pct(work.progress));
+      const detailHint = mode === "continue"
+        ? (progressPct > 0 ? `${work.title} · ${progressPct}%` : work.title)
+        : work.title;
+      const btn = h("button", {
+        class: "button button--filled series-hero__continue",
+        type: "button",
+        attrs: {
+          "aria-label": `${label}: ${detailHint}`,
+          title: detailHint,
+        },
+      }, svg("play"), h("span", { text: label }));
+      btn.addEventListener("click", () => ctx.navigate?.(readerHrefForWork(work)));
+      const hint = h("span", { class: "muted series-hero__continue-hint", text: detailHint });
+      heroActions.replaceChildren(btn, hint);
+    }
 
     function syncToolbar() {
       const readCount = rendered.filter(isWorkRead).length;
       const readBit = readCount > 0 ? ` · ${readCount}/${rendered.length} read` : "";
       subtitle.textContent = `${workCountLabel(series.workCount)} · ordered by series order${readBit}`;
       toolbar.sync({ totalCount: rendered.length, selectedCount: selectedIds.size, readCount, busy: bulkBusy });
+      syncContinueAction();
     }
 
     async function applyBulkRead(read) {
@@ -280,6 +359,7 @@ export async function renderSeriesDetail(ctx) {
       try {
         for (const work of targets) {
           await setWorkReadState(work, read);
+          progressMutated = true;
           const cached = detailCache.get(work.id);
           if (cached) cached.progress = work.progress;
           updated += 1;
@@ -355,6 +435,7 @@ export async function renderSeriesDetail(ctx) {
         const nextRead = !isWorkRead(work);
         try {
           await setWorkReadState(work, nextRead);
+          progressMutated = true;
           const cached = detailCache.get(work.id);
           if (cached) cached.progress = work.progress;
           renderList();
@@ -387,6 +468,7 @@ export async function renderSeriesDetail(ctx) {
           try {
             for (const target of prevWorks) {
               await setWorkReadState(target, true);
+              progressMutated = true;
               const cached = detailCache.get(target.id);
               if (cached) cached.progress = target.progress;
             }
@@ -419,6 +501,7 @@ export async function renderSeriesDetail(ctx) {
 
       async function populateDrawer() {
         const refreshRow = () => {
+          progressMutated = true;
           metaNode.textContent = workMeta(work);
           const nowRead = isWorkRead(work);
           item.classList.toggle("series-work-item--read", nowRead);

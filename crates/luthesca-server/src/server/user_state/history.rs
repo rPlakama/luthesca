@@ -19,7 +19,8 @@ use sqlx::sqlite::{SqliteConnection, SqliteRow};
 
 use crate::server::auth::Authenticated;
 use crate::server::catalog::{
-    ProgressView, cover_url, decode_progress, push_placeholders, readable_library_ids,
+    ProgressView, WorkSummary, build_summaries, cover_url, decode_progress, push_placeholders,
+    readable_library_ids, series::next_unread_work_after,
 };
 use crate::server::services::{Services, decode, decode_opt};
 use crate::server::{ApiError, AppState};
@@ -36,7 +37,13 @@ const SESSION_WINDOW_MS: i64 = 30 * 60 * 1000;
 pub(super) fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/history", get(list_history).delete(clear_history))
+        .route("/api/v1/history/continue", get(list_continue_reading))
         .route("/api/v1/history/{work_id}", delete(delete_history_work))
+}
+
+#[derive(Debug, Serialize)]
+struct ContinueReadingResponse {
+    works: Vec<WorkSummary>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -274,6 +281,111 @@ async fn list_history(
     history.sort_by_key(|entry| std::cmp::Reverse(entry.opened_at));
     history.truncate(usize::try_from(limit).unwrap_or(50));
     Ok(Json(HistoryResponse { history }))
+}
+
+/// `GET /api/v1/history/continue`: local continue-reading shelf for Home.
+///
+/// Scoped exclusively to the account's readable local libraries (never crowded
+/// out by AO3 entries), deduplicated per series/standalone work, newest
+/// session first. When the most recently read work in a series is completed,
+/// resolves the next unread work in canonical series order so the series stays
+/// in Resume until its final chapter/volume is finished.
+async fn list_continue_reading(
+    State(state): State<AppState>,
+    Authenticated(session): Authenticated,
+    Query(query): Query<HistoryQuery>,
+) -> Result<Json<ContinueReadingResponse>, ApiError> {
+    let limit = history_limit(query.limit);
+    let allowed = readable_library_ids(&state, &session.account).await?;
+    if allowed.is_empty() {
+        return Ok(Json(ContinueReadingResponse { works: Vec::new() }));
+    }
+
+    // Over-fetch grouped history rows so completed standalone works or finished
+    // series do not under-fill the requested page.
+    let fetch_limit = limit.saturating_mul(4).clamp(limit, MAX_HISTORY_LIMIT);
+    let mut sql = String::from(
+        "WITH latest AS ( \
+             SELECT rh.id, rh.work_id, rh.opened_at, \
+                    ROW_NUMBER() OVER ( \
+                        PARTITION BY COALESCE(w.series_id, w.id) \
+                        ORDER BY rh.opened_at DESC, rh.id DESC \
+                    ) AS rn \
+             FROM read_history rh \
+             JOIN works w ON w.id = rh.work_id \
+             WHERE rh.account_id = ? AND w.library_id IN (",
+    );
+    push_placeholders(&mut sql, allowed.len());
+    sql.push_str(
+        ") \
+         ) \
+         SELECT w.id, w.library_id, w.series_id, w.series_order, \
+                w.media_type, w.format, w.render_pipeline, w.title, w.sort_title, w.author, \
+                w.summary, w.language, w.page_count, w.chapter_count, w.cover_id, w.added_at, \
+                w.updated_at, s.title AS series_title, \
+                p.chapter_idx AS p_chapter_idx, p.page_idx AS p_page_idx, \
+                p.block_idx AS p_block_idx, p.char_offset AS p_char_offset, \
+                p.pct AS p_pct, p.total_pct AS p_total_pct, p.completed AS p_completed, \
+                p.finished_at AS p_finished_at, p.updated_at AS p_updated_at \
+         FROM latest l \
+         JOIN works w ON w.id = l.work_id \
+         LEFT JOIN series s ON s.id = w.series_id \
+         LEFT JOIN reading_progress p ON p.work_id = w.id AND p.account_id = ? \
+         WHERE l.rn = 1 \
+         ORDER BY l.opened_at DESC, l.id DESC \
+         LIMIT ?",
+    );
+
+    let mut statement = sqlx::query(AssertSqlSafe(sql)).bind(&session.account.id);
+    for library_id in &allowed {
+        statement = statement.bind(library_id);
+    }
+    let rows = statement
+        .bind(&session.account.id)
+        .bind(fetch_limit)
+        .fetch_all(&state.databases.library_read)
+        .await
+        .map_err(|error| ApiError::database("list continue reading", error))?;
+
+    // Extract ordering keys before handing rows to `build_summaries`.
+    let mut keys: Vec<(String, String, Option<String>, f64, bool)> = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let id: String = decode(row, "id")?;
+        let sort_title: String = decode(row, "sort_title")?;
+        let series_id: Option<String> = decode_opt(row, "series_id")?;
+        let series_order: f64 = decode_opt::<f64>(row, "series_order")?.unwrap_or(1e18);
+        let completed = decode_opt::<i64>(row, "p_completed")?.is_some_and(|v| v != 0);
+        keys.push((id, sort_title, series_id, series_order, completed));
+    }
+    let summaries = build_summaries(&state, rows).await?;
+
+    let cap = usize::try_from(limit).unwrap_or(12);
+    let mut works = Vec::with_capacity(cap.min(summaries.len()));
+    for (summary, (work_id, sort_title, series_id, series_order, completed)) in
+        summaries.into_iter().zip(keys)
+    {
+        if works.len() >= cap {
+            break;
+        }
+        if !completed {
+            works.push(summary);
+        } else if let Some(series_id) = series_id
+            && let Some(next_work) = next_unread_work_after(
+                &state,
+                &session.account.id,
+                &allowed,
+                &series_id,
+                series_order,
+                &sort_title,
+                &work_id,
+            )
+            .await?
+        {
+            works.push(next_work);
+        }
+    }
+
+    Ok(Json(ContinueReadingResponse { works }))
 }
 
 /// `DELETE /api/v1/history`: clears all reading history for the calling account.

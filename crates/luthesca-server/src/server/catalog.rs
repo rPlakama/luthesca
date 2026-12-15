@@ -38,7 +38,7 @@ use super::{ApiError, AppState};
 mod detail;
 mod keyset;
 mod search;
-mod series;
+pub(crate) mod series;
 
 use keyset::{
     Bind, Sort, apply_binds, decode_cursor, encode_cursor, key_arity, keyset_clause, page_limit,
@@ -331,7 +331,7 @@ struct WorksResponse {
 }
 
 #[derive(Debug, Serialize)]
-struct WorkSummary {
+pub(crate) struct WorkSummary {
     id: String,
     library_id: String,
     series_id: Option<String>,
@@ -526,7 +526,7 @@ fn list_cursor(sort: Sort, row: &SqliteRow) -> Result<String, ApiError> {
 }
 
 /// Maps list rows to summaries and batch-loads their tag names.
-async fn build_summaries(
+pub(crate) async fn build_summaries(
     state: &AppState,
     rows: Vec<SqliteRow>,
 ) -> Result<Vec<WorkSummary>, ApiError> {

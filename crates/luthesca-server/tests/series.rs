@@ -506,3 +506,96 @@ async fn series_detail_orders_works_nulls_last_and_hides_invisible_series() {
         StatusCode::UNAUTHORIZED
     );
 }
+
+#[tokio::test]
+async fn series_detail_resolves_continue_work_across_pages() {
+    let app = TestApp::new().await;
+    let admin = bootstrap_admin(&app).await;
+    insert_library(&app, "lib-a", "A", &[]).await;
+    insert_series(&app, "s-cont", "lib-a", "Centuria", "centuria").await;
+    for (idx, (id, title)) in [
+        ("c-1", "Chapter 001"),
+        ("c-2", "Chapter 002"),
+        ("c-3", "Chapter 003"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        insert_series_work(
+            &app,
+            &SeriesWork {
+                id,
+                library_id: "lib-a",
+                title,
+                format: "cbz",
+                series_id: "s-cont",
+                order: Some((idx + 1) as f64),
+                cover_id: None,
+            },
+        )
+        .await;
+    }
+
+    // No progress yet → continue_work is null (UI offers Start reading on works[0]).
+    let fresh = call(&app, get("/api/v1/series/s-cont?limit=1", Some(&admin.cookie)))
+        .await
+        .json();
+    assert!(fresh["continue_work"].is_null());
+
+    // Mark Chapter 001 complete → continue_work resolves Chapter 002 even though limit=1 only returned Chapter 001!
+    let put = call(
+        &app,
+        authed_json(
+            axum::http::Method::PUT,
+            "/api/v1/progress/c-1",
+            &admin.cookie,
+            &admin.csrf,
+            &serde_json::json!({"page_idx": 1, "pct": 1.0, "completed": true}),
+        ),
+    )
+    .await;
+    assert_eq!(put.status, StatusCode::OK);
+
+    let after_one = call(&app, get("/api/v1/series/s-cont?limit=1", Some(&admin.cookie)))
+        .await
+        .json();
+    assert_eq!(after_one["continue_work"]["id"], "c-2");
+
+    // Start Chapter 002 mid-way → continue_work stays on Chapter 002 (in-progress).
+    let put2 = call(
+        &app,
+        authed_json(
+            axum::http::Method::PUT,
+            "/api/v1/progress/c-2",
+            &admin.cookie,
+            &admin.csrf,
+            &serde_json::json!({"page_idx": 0, "pct": 0.4, "completed": false}),
+        ),
+    )
+    .await;
+    assert_eq!(put2.status, StatusCode::OK);
+    let mid_two = call(&app, get("/api/v1/series/s-cont?limit=1", Some(&admin.cookie)))
+        .await
+        .json();
+    assert_eq!(mid_two["continue_work"]["id"], "c-2");
+
+    // Complete Chapter 002 and Chapter 003 → no more chapters available, continue_work is null.
+    for id in ["c-2", "c-3"] {
+        let done = call(
+            &app,
+            authed_json(
+                axum::http::Method::PUT,
+                &format!("/api/v1/progress/{id}"),
+                &admin.cookie,
+                &admin.csrf,
+                &serde_json::json!({"page_idx": 1, "pct": 1.0, "completed": true}),
+            ),
+        )
+        .await;
+        assert_eq!(done.status, StatusCode::OK);
+    }
+    let finished = call(&app, get("/api/v1/series/s-cont?limit=1", Some(&admin.cookie)))
+        .await
+        .json();
+    assert!(finished["continue_work"].is_null());
+}

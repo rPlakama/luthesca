@@ -145,9 +145,25 @@ export async function renderHome(ctx) {
   ctx.onDispose?.(dispose);
 
   const ao3Enabled = Boolean(ctx.features?.ao3Enabled);
+  async function loadLocalContinue() {
+    try {
+      const res = await api.history.continueReading({ limit: CONTINUE_LIMIT }, { signal: ctx.signal });
+      return res.works.slice(0, CONTINUE_LIMIT);
+    } catch (error) {
+      if (error?.name === "AbortError") throw error;
+      if (error?.status !== 404 && error?.status !== 410) throw error;
+      // Fallback for older servers or mock fixtures without `/history/continue`.
+      const raw = await api.history.list({ limit: CONTINUE_FETCH_LIMIT }, { signal: ctx.signal });
+      return normalizeHistory(raw)
+        .filter((entry) => !entry.isAo3)
+        .map((entry) => entry.work)
+        .filter((work) => work && !work.progress?.completed)
+        .slice(0, CONTINUE_LIMIT);
+    }
+  }
   try {
     const [continueResult, ao3ContinueResult, recentResult] = await Promise.allSettled([
-      api.history.list({ limit: CONTINUE_FETCH_LIMIT }, { signal: ctx.signal }),
+      loadLocalContinue(),
       ao3Enabled
         ? api.ao3.continueReading({ limit: CONTINUE_LIMIT }, { signal: ctx.signal })
         : Promise.resolve(null),
@@ -156,11 +172,7 @@ export async function renderHome(ctx) {
     if (disposed || ctx.signal?.aborted) return dispose;
 
     const inProgress = continueResult.status === "fulfilled"
-      ? normalizeHistory(continueResult.value)
-        .filter((entry) => !entry.isAo3)
-        .map((entry) => entry.work)
-        .filter((work) => work && !work.progress?.completed)
-        .slice(0, CONTINUE_LIMIT)
+      ? continueResult.value
       : [];
 
     if (inProgress.length > 0) {

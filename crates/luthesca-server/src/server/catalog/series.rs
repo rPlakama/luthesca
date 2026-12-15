@@ -71,6 +71,7 @@ struct SeriesDetailResponse {
     series: SeriesDetail,
     works: Vec<WorkSummary>,
     next_cursor: Option<String>,
+    continue_work: Option<WorkSummary>,
 }
 
 #[derive(Debug, Serialize)]
@@ -258,11 +259,140 @@ async fn series_detail(
         None
     };
     let works = build_summaries(&state, page).await?;
+    let continue_work = if cursor.is_none() {
+        resolve_series_continue_work(&state, &account.id, &allowed, &series_id).await?
+    } else {
+        None
+    };
     Ok(Json(SeriesDetailResponse {
         series: series.detail_view(),
         works,
         next_cursor,
+        continue_work,
     }))
+}
+
+/// Resolves the next work to read in a series for `account_id`:
+/// 1. Most recently updated in-progress work (`completed = 0`).
+/// 2. Otherwise, the next unread work after the highest-ordered completed work.
+/// 3. `None` when nothing has been started yet or all works after the latest
+///    completed work are already read.
+async fn resolve_series_continue_work(
+    state: &AppState,
+    account_id: &str,
+    allowed: &[String],
+    series_id: &str,
+) -> Result<Option<WorkSummary>, ApiError> {
+    if allowed.is_empty() {
+        return Ok(None);
+    }
+
+    // 1. In-progress work in this series (most recently updated first).
+    let mut in_progress_sql = String::from(LIST_SELECT);
+    in_progress_sql.push_str(
+        " WHERE w.series_id = ? AND w.library_id IN (",
+    );
+    push_placeholders(&mut in_progress_sql, allowed.len());
+    in_progress_sql.push_str(
+        ") AND p.account_id IS NOT NULL AND p.completed = 0 \
+         ORDER BY p.updated_at DESC, COALESCE(w.series_order, 1e18) ASC, \
+         w.sort_title ASC, w.id ASC LIMIT 1",
+    );
+    let statement = sqlx::query(AssertSqlSafe(in_progress_sql))
+        .bind(account_id)
+        .bind(series_id);
+    let statement = bind_library_sets(statement, allowed, 1);
+    let rows = statement
+        .fetch_all(&state.databases.library_read)
+        .await
+        .map_err(|error| ApiError::database("load series in-progress work", error))?;
+    if !rows.is_empty() {
+        return Ok(build_summaries(state, rows).await?.into_iter().next());
+    }
+
+    // 2. Latest completed work in series order → find the next unread work after it.
+    let mut latest_done_sql = String::from(
+        "SELECT w.id, w.sort_title, COALESCE(w.series_order, 1e18) AS ord \
+         FROM works w \
+         JOIN reading_progress p ON p.work_id = w.id AND p.account_id = ? \
+         WHERE w.series_id = ? AND w.library_id IN (",
+    );
+    push_placeholders(&mut latest_done_sql, allowed.len());
+    latest_done_sql.push_str(
+        ") AND p.completed = 1 \
+         ORDER BY ord DESC, w.sort_title DESC, w.id DESC LIMIT 1",
+    );
+    let statement = sqlx::query(AssertSqlSafe(latest_done_sql))
+        .bind(account_id)
+        .bind(series_id);
+    let statement = bind_library_sets(statement, allowed, 1);
+    let latest_done = statement
+        .fetch_optional(&state.databases.library_read)
+        .await
+        .map_err(|error| ApiError::database("load series latest completed work", error))?;
+    let Some(row) = latest_done else {
+        return Ok(None);
+    };
+    let done_id: String = decode(&row, "id")?;
+    let done_sort_title: String = decode(&row, "sort_title")?;
+    let done_order: f64 = decode(&row, "ord")?;
+    next_unread_work_after(
+        state,
+        account_id,
+        allowed,
+        series_id,
+        done_order,
+        &done_sort_title,
+        &done_id,
+    )
+    .await
+}
+
+/// Finds the first unread (or in-progress) visible work in `series_id` that
+/// strictly follows `(after_order, after_sort_title, after_id)` in canonical
+/// series order. Shared by `GET /api/v1/series/{id}` and
+/// `GET /api/v1/history/continue`.
+pub(crate) async fn next_unread_work_after(
+    state: &AppState,
+    account_id: &str,
+    allowed: &[String],
+    series_id: &str,
+    after_order: f64,
+    after_sort_title: &str,
+    after_id: &str,
+) -> Result<Option<WorkSummary>, ApiError> {
+    if allowed.is_empty() {
+        return Ok(None);
+    }
+    let mut sql = String::from(LIST_SELECT);
+    sql.push_str(" WHERE w.series_id = ? AND w.library_id IN (");
+    push_placeholders(&mut sql, allowed.len());
+    sql.push_str(
+        ") AND (p.completed IS NULL OR p.completed = 0) \
+         AND (COALESCE(w.series_order, 1e18) > ? \
+              OR (COALESCE(w.series_order, 1e18) = ? AND w.sort_title > ?) \
+              OR (COALESCE(w.series_order, 1e18) = ? AND w.sort_title = ? AND w.id > ?)) \
+         ORDER BY COALESCE(w.series_order, 1e18) ASC, w.sort_title ASC, w.id ASC \
+         LIMIT 1",
+    );
+    let statement = sqlx::query(AssertSqlSafe(sql))
+        .bind(account_id)
+        .bind(series_id);
+    let statement = bind_library_sets(statement, allowed, 1);
+    let rows = statement
+        .bind(after_order)
+        .bind(after_order)
+        .bind(after_sort_title)
+        .bind(after_order)
+        .bind(after_sort_title)
+        .bind(after_id)
+        .fetch_all(&state.databases.library_read)
+        .await
+        .map_err(|error| ApiError::database("load next unread series work", error))?;
+    if rows.is_empty() {
+        return Ok(None);
+    }
+    Ok(build_summaries(state, rows).await?.into_iter().next())
 }
 
 /// One SELECT projection for a series row, with `allowed` readable libraries.

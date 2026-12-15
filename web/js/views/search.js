@@ -47,7 +47,7 @@ export function installSearch(options) {
     lastTotal: 0,
     engine: null,
     ao3Enabled: initialAo3,
-    scopes: new Set(initialAo3 ? ["series", "works", "ao3"] : ["series", "works"]),
+    scopes: new Set(["series"]),
   };
 
   function visibleScopes() {
@@ -94,11 +94,9 @@ export function installSearch(options) {
     const nextAo3 = Boolean(features?.ao3Enabled ?? features?.ao3_enabled);
     if (nextAo3 === state.ao3Enabled) return;
     state.ao3Enabled = nextAo3;
-    if (nextAo3) state.scopes.add("ao3");
-    else state.scopes.delete("ao3");
+    if (!nextAo3) state.scopes.delete("ao3");
     if (activeScopes().length === 0) {
       state.scopes.add("series");
-      state.scopes.add("works");
     }
     renderScopes();
   }

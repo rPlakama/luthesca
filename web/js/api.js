@@ -386,6 +386,7 @@ export const series = {
       series: normalizeSeries(data?.series ?? data),
       works: pickList(data, ["works", "items"]).map(normalizeWork).filter(Boolean),
       nextCursor: data?.next_cursor ?? data?.nextCursor ?? null,
+      continueWork: normalizeWork(data?.continue_work ?? data?.continueWork ?? null),
     };
   },
 };
@@ -493,6 +494,12 @@ export const collections = {
 
 export const history = {
   list: (params = {}, opts = {}) => requestData("/history", { ...opts, query: { limit: params.limit } }),
+  async continueReading(params = {}, opts = {}) {
+    const data = await requestData("/history/continue", { ...opts, query: { limit: params.limit } });
+    return {
+      works: pickList(data, ["works", "items"]).map(normalizeWork).filter(Boolean),
+    };
+  },
   clear: (opts = {}) => del("/history", opts),
   remove: (workId, opts = {}) => del(`/history/${enc(workId)}`, opts),
 };
