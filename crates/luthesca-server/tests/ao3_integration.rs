@@ -782,3 +782,71 @@ async fn ao3_admin_flaresolverr_loopback_guard_and_diagnostics() {
     );
     assert_eq!(body["diagnostics"]["solver"]["mode"], json!("auto"));
 }
+
+#[tokio::test]
+async fn ao3_admin_base_url_normalizes_to_origin_and_rejects_invalid() {
+    let app = TestApp::new().await;
+    let admin = bootstrap_admin(&app).await;
+
+    let stripped = call(
+        &app,
+        authed_json(
+            Method::PATCH,
+            "/api/v1/admin/external/ao3",
+            &admin.cookie,
+            &admin.csrf,
+            &json!({
+                "enabled": true,
+                "base_url": "https://archiveofourown.org/users/login?foo=1"
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(stripped.status, StatusCode::OK);
+    assert_eq!(
+        stripped.json()["config"]["base_url"],
+        json!("https://archiveofourown.org")
+    );
+
+    let mirror = call(
+        &app,
+        authed_json(
+            Method::PATCH,
+            "/api/v1/admin/external/ao3",
+            &admin.cookie,
+            &admin.csrf,
+            &json!({
+                "base_url": "HTTPS://ArchiveOfOurOwn.GAY:443/works/123"
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(mirror.status, StatusCode::OK);
+    assert_eq!(
+        mirror.json()["config"]["base_url"],
+        json!("https://archiveofourown.gay")
+    );
+
+    for bad in [
+        "archiveofourown.org",
+        "ftp://archiveofourown.org",
+        "https://user:pass@archiveofourown.org",
+    ] {
+        let rejected = call(
+            &app,
+            authed_json(
+                Method::PATCH,
+                "/api/v1/admin/external/ao3",
+                &admin.cookie,
+                &admin.csrf,
+                &json!({ "base_url": bad }),
+            ),
+        )
+        .await;
+        assert_eq!(
+            rejected.status,
+            StatusCode::BAD_REQUEST,
+            "expected bad_request for base_url={bad}"
+        );
+    }
+}

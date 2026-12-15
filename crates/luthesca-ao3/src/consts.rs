@@ -5,6 +5,27 @@ use std::time::Duration;
 /// Default AO3 upstream origin.
 pub const BASE_URL: &str = "https://archiveofourown.org";
 
+/// Official AO3 primary and alias/mirror hostnames permitted for cross-origin
+/// login redirects.
+pub const OFFICIAL_AO3_HOSTS: [&str; 7] = [
+    "archiveofourown.org",
+    "www.archiveofourown.org",
+    "archiveofourown.gay",
+    "ao3.org",
+    "archiveofourown.com",
+    "archiveofourown.net",
+    "archive.transformativeworks.org",
+];
+
+/// Returns `true` when `host` is an exact (case-insensitive) match for an
+/// official AO3 primary or mirror hostname.
+pub fn is_official_ao3_host(host: &str) -> bool {
+    let trimmed = host.trim();
+    OFFICIAL_AO3_HOSTS
+        .iter()
+        .any(|official| trimmed.eq_ignore_ascii_case(official))
+}
+
 /// Honest default User-Agent for anonymous / unauthenticated requests.
 pub const USER_AGENT: &str = concat!("Luthesca-ao3/", env!("CARGO_PKG_VERSION"));
 

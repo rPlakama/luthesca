@@ -301,6 +301,74 @@ pub fn sanitize_location(raw: Option<&str>) -> Option<String> {
     }
 }
 
+/// Sanitizes a redirect `Location` for error diagnostics, preserving the target
+/// host (without credentials) and path while stripping query strings, fragments,
+/// and control characters.
+pub fn sanitize_redirect_target(raw: &str) -> String {
+    let cleaned_raw: String = raw.trim().chars().filter(|ch| !ch.is_control()).collect();
+    let trimmed = cleaned_raw.trim();
+    if trimmed.is_empty() {
+        return "/".to_string();
+    }
+    if let Some(after_slashes) = trimmed
+        .strip_prefix("//")
+        .or_else(|| trimmed.strip_prefix("/\\"))
+        .or_else(|| trimmed.strip_prefix("\\\\"))
+        .or_else(|| trimmed.strip_prefix("\\/"))
+    {
+        let (authority, tail) = split_authority_tail(after_slashes);
+        let host = strip_userinfo(authority);
+        let path = clean_redirect_path(tail);
+        return truncate_chars(&format!("//{host}{path}"), MAX_PATH_CHARS);
+    }
+    if let Some(idx) = trimmed.find("://") {
+        let scheme = &trimmed[..idx];
+        let looks_like_scheme = !scheme.is_empty()
+            && scheme
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '+' | '-' | '.'));
+        if looks_like_scheme {
+            let after_scheme = &trimmed[idx + 3..];
+            let (authority, tail) = split_authority_tail(after_scheme);
+            let host = strip_userinfo(authority);
+            let path = clean_redirect_path(tail);
+            return truncate_chars(
+                &format!("{}://{host}{path}", scheme.to_ascii_lowercase()),
+                MAX_PATH_CHARS,
+            );
+        }
+    }
+    let path = trimmed.split(['?', '#']).next().unwrap_or_default();
+    let cleaned = clean_path(path, MAX_PATH_CHARS);
+    if cleaned.is_empty() {
+        "/".to_string()
+    } else {
+        cleaned
+    }
+}
+
+fn split_authority_tail(rest: &str) -> (&str, &str) {
+    match rest.find(['/', '\\', '?', '#']) {
+        Some(pos) => (&rest[..pos], &rest[pos..]),
+        None => (rest, ""),
+    }
+}
+
+fn strip_userinfo(authority: &str) -> &str {
+    authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host)
+}
+
+fn clean_redirect_path(tail: &str) -> String {
+    let path = tail.split(['?', '#']).next().unwrap_or("");
+    if path.is_empty() {
+        "/".to_string()
+    } else {
+        path.replace('\\', "/")
+    }
+}
+
 pub fn redact_message(message: &str) -> String {
     let mut text = String::with_capacity(message.len());
     for ch in message.chars() {
@@ -416,5 +484,37 @@ mod tests {
         assert!(!cleaned.contains("secret123"));
         assert!(!cleaned.contains("hunter2"));
         assert!(cleaned.contains("[redacted]"));
+        assert_eq!(
+            sanitize_redirect_target("https://user:pass@evil.example/users/login?secret=1#top"),
+            "https://evil.example/users/login"
+        );
+        assert_eq!(
+            sanitize_redirect_target("//user:pass@evil.example/users/login?secret=1"),
+            "//evil.example/users/login"
+        );
+        assert_eq!(
+            sanitize_redirect_target("https://archiveofourown.org@evil.example/login"),
+            "https://evil.example/login"
+        );
+        assert_eq!(
+            sanitize_redirect_target("https://evil.example"),
+            "https://evil.example/"
+        );
+        assert_eq!(
+            sanitize_redirect_target("/users/login?secret=1"),
+            "/users/login"
+        );
+        assert_eq!(
+            sanitize_redirect_target("/\\user:secret@evil.example/steal?token=1"),
+            "//evil.example/steal"
+        );
+        assert_eq!(
+            sanitize_redirect_target("https://user:secret@evil.example\\steal?token=1"),
+            "https://evil.example/steal"
+        );
+        assert_eq!(
+            sanitize_redirect_target("https://evil.example\\path@secret?foo=1"),
+            "https://evil.example/path@secret"
+        );
     }
 }

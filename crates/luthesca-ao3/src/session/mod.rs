@@ -9,6 +9,7 @@ mod csrf;
 use std::fmt;
 use std::time::Instant;
 
+use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 
@@ -16,7 +17,7 @@ use crate::client::{Ao3Client, ErrorSink, Response};
 use crate::config::Ao3Config;
 use crate::consts;
 use crate::crypto::{SecretCipher, SecretString, credentials_aad};
-use crate::diag::sanitize_path;
+use crate::diag::sanitize_redirect_target;
 use crate::error::{Ao3Error, Result};
 use crate::jar::Jar;
 use crate::parser::parse::{
@@ -509,8 +510,9 @@ impl AccountSession {
         }
     }
 
-    /// Fetches `/users/login`, following bounded same-origin (or http->https)
-    /// redirects such as HTTP 307/308 while keeping any cookies set along the way.
+    /// Fetches `/users/login`, following bounded same-origin, `http->https`, or
+    /// official AO3 mirror redirects (such as HTTP 301/307/308) while keeping any
+    /// cookies set along the way.
     async fn fetch_login_page(&mut self) -> Result<Response> {
         let mut path = consts::LOGIN_PATH.to_string();
         for hop in 0..=MAX_LOGIN_REDIRECTS {
@@ -524,25 +526,11 @@ impl AccountSession {
                             page.status
                         )));
                     }
-                    let Some(location) = page.location.as_deref() else {
-                        return Err(Ao3Error::UpstreamChanged(format!(
-                            "login page returned HTTP {} without Location header",
-                            page.status
-                        )));
-                    };
-                    let Some((upgraded_base, next_path)) =
-                        redirect_target(location, self.client.base_url())
-                    else {
-                        return Err(Ao3Error::UpstreamChanged(format!(
-                            "login page redirected off-origin (HTTP {} -> {})",
-                            page.status,
-                            sanitize_path(location)
-                        )));
-                    };
-                    if let Some(new_base) = upgraded_base {
-                        self.client.set_base_url(&new_base);
-                    }
-                    path = next_path;
+                    path = self.apply_login_redirect(
+                        page.status,
+                        page.location.as_deref(),
+                        "login page",
+                    )?;
                 }
                 429 => {
                     return Err(Ao3Error::RateLimited {
@@ -567,7 +555,7 @@ impl AccountSession {
     }
 
     /// Submits the login form, following bounded method-preserving 307/308
-    /// same-origin redirects if upstream issues one.
+    /// same-origin or official AO3 mirror redirects if upstream issues one.
     async fn post_login_form(
         &mut self,
         login: &str,
@@ -588,16 +576,18 @@ impl AccountSession {
                     ],
                 )
                 .await?;
-            if matches!(response.status, 307 | 308)
-                && hop < 2
-                && let Some(location) = response.location.as_deref()
-                && let Some((upgraded_base, next_path)) =
-                    redirect_target(location, self.client.base_url())
-            {
-                if let Some(new_base) = upgraded_base {
-                    self.client.set_base_url(&new_base);
+            if matches!(response.status, 307 | 308) {
+                if hop == 2 {
+                    return Err(Ao3Error::UpstreamChanged(format!(
+                        "login POST exceeded redirect limit (HTTP {})",
+                        response.status
+                    )));
                 }
-                path = next_path;
+                path = self.apply_login_redirect(
+                    response.status,
+                    response.location.as_deref(),
+                    "login POST",
+                )?;
                 continue;
             }
             return Ok(response);
@@ -605,6 +595,30 @@ impl AccountSession {
         Err(Ao3Error::UpstreamChanged(
             "login POST exceeded redirect limit".into(),
         ))
+    }
+
+    fn apply_login_redirect(
+        &mut self,
+        status: u16,
+        location: Option<&str>,
+        context: &str,
+    ) -> Result<String> {
+        let Some(location) = location else {
+            return Err(Ao3Error::UpstreamChanged(format!(
+                "{context} returned HTTP {status} without Location header"
+            )));
+        };
+        let Some((upgraded_base, next_path)) = redirect_target(location, self.client.base_url())
+        else {
+            return Err(Ao3Error::UpstreamChanged(format!(
+                "{context} redirected off-origin (HTTP {status} -> {})",
+                sanitize_redirect_target(location)
+            )));
+        };
+        if let Some(new_base) = upgraded_base {
+            self.client.set_base_url(&new_base);
+        }
+        Ok(next_path)
     }
 
     pub async fn ensure_active(&mut self) -> Result<SessionState> {
@@ -920,17 +934,31 @@ impl AccountSession {
                 "login redirect carried no Location".into(),
             ));
         };
-        let Some(path) = redirect_path(location, self.client.base_url()) else {
+        let Some((upgraded_base, path_and_query)) =
+            redirect_target(location, self.client.base_url())
+        else {
             self.wipe();
             return Err(Ao3Error::UpstreamChanged(format!(
-                "login redirected off-origin to {location:?}"
+                "login redirected off-origin to {}",
+                sanitize_redirect_target(location)
             )));
         };
+        if let Some(new_base) = upgraded_base {
+            self.client.set_base_url(&new_base);
+        }
+        let path = path_and_query
+            .split(['?', '#'])
+            .next()
+            .unwrap_or(&path_and_query);
         let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
         match segments.as_slice() {
             ["auth_error"] => {
                 self.wipe();
                 Err(Ao3Error::CsrfExpired)
+            }
+            ["lost_cookie"] => {
+                self.wipe();
+                Err(Ao3Error::SessionIncomplete)
             }
             ["users", "login"] => {
                 self.wipe();
@@ -955,7 +983,8 @@ impl AccountSession {
             _ => {
                 self.wipe();
                 Err(Ao3Error::UpstreamChanged(format!(
-                    "login redirected to {location:?}"
+                    "login redirected to {}",
+                    sanitize_redirect_target(location)
                 )))
             }
         }
@@ -979,48 +1008,72 @@ impl AccountSession {
     }
 }
 
-/// Resolves a same-origin (or same-host `http://` -> `https://` upgrade) redirect
-/// `Location` into `(optional_upgraded_base_url, path_and_query)`.
+/// Resolves a same-origin, same-host `http://` -> `https://` upgrade, or
+/// official AO3 alias/mirror redirect `Location` into
+/// `(optional_upgraded_base_url, path_and_query)`.
 fn redirect_target(location: &str, base: &str) -> Option<(Option<String>, String)> {
     let location = location.trim();
-    if location.is_empty() || location.starts_with("//") {
+    if location.is_empty() || location.chars().any(char::is_control) {
         return None;
     }
-    let base_trimmed = base.trim_end_matches('/');
-    let (upgraded_base, rest) = if let Some(rest) = location.strip_prefix(base_trimmed) {
-        if !rest.is_empty() && !rest.starts_with(['/', '?', '#']) {
-            return None;
-        }
-        (None, rest)
-    } else if location.starts_with('/') {
-        (None, location)
-    } else {
-        let base_host = base_trimmed.strip_prefix("http://")?;
-        let https_base = format!("https://{base_host}");
-        let rest = location.strip_prefix(&https_base)?;
-        if !rest.is_empty() && !rest.starts_with(['/', '?', '#']) {
-            return None;
-        }
-        (Some(https_base), rest)
-    };
-    let without_fragment = rest.split('#').next().unwrap_or(rest);
-    let normalized = if without_fragment.is_empty() {
-        "/".to_string()
-    } else if without_fragment.starts_with('?') {
-        format!("/{without_fragment}")
-    } else {
-        without_fragment.to_string()
-    };
-    Some((upgraded_base, normalized))
-}
+    let has_http_scheme = location
+        .as_bytes()
+        .get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"http://"))
+        || location
+            .as_bytes()
+            .get(..8)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"https://"));
+    if location.starts_with("/\\") || (!location.starts_with('/') && !has_http_scheme) {
+        return None;
+    }
 
-fn redirect_path(location: &str, base: &str) -> Option<String> {
-    let (_upgraded, path_and_query) = redirect_target(location, base)?;
-    let path = path_and_query
-        .split(['?', '#'])
-        .next()
-        .unwrap_or(&path_and_query);
-    (!path.is_empty()).then(|| path.to_string())
+    let base_url = Url::parse(base.trim()).ok()?;
+    if !matches!(base_url.scheme(), "http" | "https")
+        || !base_url.username().is_empty()
+        || base_url.password().is_some()
+    {
+        return None;
+    }
+    let base_host = base_url.host_str()?;
+
+    let target = if location.starts_with('/') {
+        base_url.join(location).ok()?
+    } else {
+        Url::parse(location).ok()?
+    };
+    if !matches!(target.scheme(), "http" | "https")
+        || !target.username().is_empty()
+        || target.password().is_some()
+    {
+        return None;
+    }
+    let target_host = target.host_str()?;
+
+    let base_origin = base_url.origin();
+    let target_origin = target.origin();
+    let same_host_https_upgrade = base_url.scheme() == "http"
+        && target.scheme() == "https"
+        && base_host == target_host
+        && base_url.port() == target.port();
+    let official_ao3_mirror_redirect = consts::is_official_ao3_host(base_host)
+        && consts::is_official_ao3_host(target_host)
+        && !(base_url.scheme() == "https" && target.scheme() == "http")
+        && base_url.port().is_none()
+        && target.port().is_none();
+    let upgraded_base = if target_origin == base_origin {
+        None
+    } else if same_host_https_upgrade || official_ao3_mirror_redirect {
+        Some(target_origin.ascii_serialization())
+    } else {
+        return None;
+    };
+
+    let path_and_query = match target.query() {
+        Some(query) => format!("{}?{query}", target.path()),
+        None => target.path().to_string(),
+    };
+    Some((upgraded_base, path_and_query))
 }
 
 #[cfg(test)]
@@ -1232,5 +1285,297 @@ mod tests {
             format!("Luthesca-ao3/{}", env!("CARGO_PKG_VERSION"))
         );
         assert!(!after_logout.has_stored_credentials());
+    }
+
+    #[test]
+    fn redirect_target_allows_official_ao3_mirrors_ports_case_and_protocol_relative() {
+        // Official AO3 mirror redirects update base_url to canonical target origin.
+        for mirror in [
+            "https://archiveofourown.gay",
+            "https://ao3.org",
+            "https://www.archiveofourown.org",
+            "https://archiveofourown.com",
+            "https://archiveofourown.net",
+            "https://archive.transformativeworks.org",
+        ] {
+            assert_eq!(
+                redirect_target("https://archiveofourown.org/users/login", mirror),
+                Some((
+                    Some("https://archiveofourown.org".into()),
+                    "/users/login".into()
+                )),
+                "expected mirror {mirror} to redirect to archiveofourown.org"
+            );
+        }
+
+        // Case-insensitive scheme/host and explicit default ports (:443 / :80).
+        assert_eq!(
+            redirect_target(
+                "HTTPS://ArchiveOfOurOwn.ORG:443/users/login",
+                "https://archiveofourown.org"
+            ),
+            Some((None, "/users/login".into()))
+        );
+        assert_eq!(
+            redirect_target(
+                "https://archiveofourown.org:443/users/login",
+                "http://archiveofourown.org:80"
+            ),
+            Some((
+                Some("https://archiveofourown.org".into()),
+                "/users/login".into()
+            ))
+        );
+        assert_eq!(
+            redirect_target(
+                "HTTPS://ARCHIVEOFOUROWN.ORG:443/users/login?foo=1#frag",
+                "https://ArchiveOfOurOwn.GAY:443"
+            ),
+            Some((
+                Some("https://archiveofourown.org".into()),
+                "/users/login?foo=1".into()
+            ))
+        );
+
+        // Protocol-relative same-origin and official-AO3 mirror redirects.
+        assert_eq!(
+            redirect_target(
+                "//archiveofourown.org/users/login",
+                "https://archiveofourown.org"
+            ),
+            Some((None, "/users/login".into()))
+        );
+        assert_eq!(
+            redirect_target(
+                "//archiveofourown.org/users/login",
+                "https://archiveofourown.gay"
+            ),
+            Some((
+                Some("https://archiveofourown.org".into()),
+                "/users/login".into()
+            ))
+        );
+
+        // Strict rejections: third-party hosts, spoofing, credentials, downgrade, non-official base.
+        assert_eq!(
+            redirect_target(
+                "https://evil.example/users/login",
+                "https://archiveofourown.gay"
+            ),
+            None
+        );
+        assert_eq!(
+            redirect_target(
+                "https://archiveofourown.org@evil.example/users/login",
+                "https://archiveofourown.org"
+            ),
+            None
+        );
+        assert_eq!(
+            redirect_target(
+                "https://user:pass@archiveofourown.org/users/login",
+                "https://archiveofourown.org"
+            ),
+            None
+        );
+        assert_eq!(
+            redirect_target("/\\evil.example/users/login", "https://archiveofourown.org"),
+            None
+        );
+        assert_eq!(
+            redirect_target(
+                "/\\archiveofourown.org/users/login",
+                "https://archiveofourown.org"
+            ),
+            None
+        );
+        assert_eq!(
+            redirect_target("éééé", "https://archiveofourown.org"),
+            None
+        );
+        assert_eq!(
+            redirect_target(
+                "http://archiveofourown.org/users/login",
+                "https://archiveofourown.gay"
+            ),
+            None
+        );
+        assert_eq!(
+            redirect_target(
+                "https://archiveofourown.org:8443/users/login",
+                "https://archiveofourown.gay"
+            ),
+            None
+        );
+        assert_eq!(
+            redirect_target(
+                "https://archiveofourown.org/users/login",
+                "http://127.0.0.1:8080"
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn apply_login_redirect_updates_base_url_for_official_mirrors_and_sanitizes_rejections() {
+        // https://archiveofourown.gay -> 307 -> https://archiveofourown.org/users/login
+        let gay_cfg = Ao3Config {
+            base_url: "https://archiveofourown.gay".into(),
+            ..Ao3Config::default()
+        };
+        let mut gay_sess = AccountSession::new(1, &gay_cfg, None).unwrap();
+        let next = gay_sess
+            .apply_login_redirect(
+                307,
+                Some("https://archiveofourown.org/users/login"),
+                "login page",
+            )
+            .unwrap();
+        assert_eq!(next, "/users/login");
+        assert_eq!(gay_sess.client().base_url(), "https://archiveofourown.org");
+
+        // https://ao3.org -> 301 -> https://archiveofourown.org/users/login
+        let ao3_cfg = Ao3Config {
+            base_url: "https://ao3.org".into(),
+            ..Ao3Config::default()
+        };
+        let mut ao3_sess = AccountSession::new(2, &ao3_cfg, None).unwrap();
+        let next = ao3_sess
+            .apply_login_redirect(
+                301,
+                Some("https://archiveofourown.org/users/login"),
+                "login page",
+            )
+            .unwrap();
+        assert_eq!(next, "/users/login");
+        assert_eq!(ao3_sess.client().base_url(), "https://archiveofourown.org");
+
+        // Off-origin rejection includes sanitized host + path without query or credentials.
+        let err = ao3_sess
+            .apply_login_redirect(
+                307,
+                Some("https://user:secret@evil.example/steal?token=abc#frag"),
+                "login page",
+            )
+            .unwrap_err();
+        let msg = err.to_string();
+        assert!(matches!(err, Ao3Error::UpstreamChanged(_)));
+        assert!(msg.contains("https://evil.example/steal"), "got: {msg}");
+        assert!(!msg.contains("secret"), "leaked credentials: {msg}");
+        assert!(!msg.contains("token=abc"), "leaked query: {msg}");
+    }
+
+    #[tokio::test]
+    async fn post_login_form_reports_explicit_307_errors_and_classify_handles_lost_cookie() {
+        let login_html =
+            r#"<html><head><meta name="csrf-token" content="tok-1"></head><body></body></html>"#;
+
+        // 1. POST 307 redirecting off-origin returns explicit off-origin UpstreamChanged.
+        let base_off_origin = spawn_mock_http(vec![
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                login_html.len(),
+                login_html
+            ),
+            "HTTP/1.1 307 Temporary Redirect\r\nLocation: https://user:pw@evil.example/phish?sid=99\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
+        ])
+        .await;
+        let cfg = Ao3Config {
+            base_url: base_off_origin,
+            min_spacing_ms: 0,
+            ..Ao3Config::default()
+        };
+        let mut sess = AccountSession::new(10, &cfg, None).unwrap();
+        let err = sess
+            .login_password("alice", SecretString::new("s3cr3t"))
+            .await
+            .unwrap_err();
+        let msg = err.to_string();
+        assert!(matches!(err, Ao3Error::UpstreamChanged(_)));
+        assert!(
+            msg.contains("login POST redirected off-origin")
+                && msg.contains("https://evil.example/phish"),
+            "unexpected error: {msg}"
+        );
+        assert!(!msg.contains("pw") && !msg.contains("sid=99"));
+
+        // 2. POST 307 exceeding redirect limit returns explicit redirect-limit UpstreamChanged.
+        let base_loop = spawn_mock_http(vec![
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                login_html.len(),
+                login_html
+            ),
+            "HTTP/1.1 307 Temporary Redirect\r\nLocation: /users/login\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
+            "HTTP/1.1 307 Temporary Redirect\r\nLocation: /users/login\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
+            "HTTP/1.1 307 Temporary Redirect\r\nLocation: /users/login\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
+        ])
+        .await;
+        let cfg = Ao3Config {
+            base_url: base_loop,
+            min_spacing_ms: 0,
+            ..Ao3Config::default()
+        };
+        let mut sess = AccountSession::new(11, &cfg, None).unwrap();
+        let err = sess
+            .login_password("alice", SecretString::new("s3cr3t"))
+            .await
+            .unwrap_err();
+        let msg = err.to_string();
+        assert!(matches!(err, Ao3Error::UpstreamChanged(_)));
+        assert!(
+            msg.contains("login POST exceeded redirect limit"),
+            "unexpected error: {msg}"
+        );
+
+        // 3. POST 307 without Location header returns explicit UpstreamChanged.
+        let base_no_loc = spawn_mock_http(vec![
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                login_html.len(),
+                login_html
+            ),
+            "HTTP/1.1 307 Temporary Redirect\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                .into(),
+        ])
+        .await;
+        let cfg = Ao3Config {
+            base_url: base_no_loc,
+            min_spacing_ms: 0,
+            ..Ao3Config::default()
+        };
+        let mut sess = AccountSession::new(12, &cfg, None).unwrap();
+        let err = sess
+            .login_password("alice", SecretString::new("s3cr3t"))
+            .await
+            .unwrap_err();
+        let msg = err.to_string();
+        assert!(matches!(err, Ao3Error::UpstreamChanged(_)));
+        assert!(
+            msg.contains("without Location header"),
+            "unexpected error: {msg}"
+        );
+
+        // 4. classify_login_redirect handles /lost_cookie as SessionIncomplete.
+        let base_lost_cookie = spawn_mock_http(vec![
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                login_html.len(),
+                login_html
+            ),
+            "HTTP/1.1 302 Found\r\nLocation: /lost_cookie\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
+        ])
+        .await;
+        let cfg = Ao3Config {
+            base_url: base_lost_cookie,
+            min_spacing_ms: 0,
+            ..Ao3Config::default()
+        };
+        let mut sess = AccountSession::new(13, &cfg, None).unwrap();
+        let err = sess
+            .login_password("alice", SecretString::new("s3cr3t"))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, Ao3Error::SessionIncomplete), "got: {err:?}");
     }
 }

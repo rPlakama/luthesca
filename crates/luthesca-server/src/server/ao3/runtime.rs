@@ -283,11 +283,8 @@ impl Ao3Runtime {
         let next = Ao3Config {
             enabled: enabled != 0,
             writes_enabled: persisted.allow_writes,
-            base_url: if base_url.trim().is_empty() {
-                luthesca_ao3::consts::BASE_URL.to_owned()
-            } else {
-                base_url
-            },
+            base_url: luthesca_ao3::normalize_base_url(&base_url)
+                .unwrap_or_else(|_| luthesca_ao3::consts::BASE_URL.to_owned()),
             min_spacing_ms: persisted.min_spacing_ms.clamp(500, 60_000),
             image_cache_enabled: persisted.cache_images,
             user_agent: luthesca_ao3::consts::USER_AGENT.to_owned(),
@@ -370,18 +367,9 @@ impl Ao3Runtime {
         let enabled = patch.enabled.unwrap_or(current.enabled);
         let writes_enabled = patch.allow_writes.unwrap_or(current.writes_enabled);
         let base_url = match patch.base_url {
-            Some(raw) => {
-                let trimmed = raw.trim().to_owned();
-                if trimmed.is_empty() {
-                    luthesca_ao3::consts::BASE_URL.to_owned()
-                } else if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
-                    trimmed
-                } else {
-                    return Err(ApiError::BadRequest(
-                        "base_url must start with http:// or https://",
-                    ));
-                }
-            }
+            Some(raw) => luthesca_ao3::normalize_base_url(&raw).map_err(|_| {
+                ApiError::BadRequest("base_url must be a valid http:// or https:// origin")
+            })?,
             None => current.base_url.clone(),
         };
         let min_spacing_ms = match patch.min_spacing_ms {

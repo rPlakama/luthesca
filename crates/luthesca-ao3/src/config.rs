@@ -3,6 +3,7 @@
 use std::net::IpAddr;
 use std::time::Duration;
 
+use reqwest::Url;
 use serde::{Deserialize, Serialize};
 
 use crate::consts;
@@ -72,8 +73,41 @@ impl Ao3Config {
     }
 
     pub fn normalized_base_url(&self) -> String {
-        self.base_url.trim().trim_end_matches('/').to_string()
+        normalize_base_url(&self.base_url)
+            .unwrap_or_else(|_| self.base_url.trim().trim_end_matches('/').to_string())
     }
+}
+
+/// Validates and normalizes an AO3 `base_url` to an origin-only `scheme://host[:port]`
+/// string (stripping any path, query, fragment, trailing slash, and default port).
+///
+/// Empty input defaults to [`consts::BASE_URL`].
+pub fn normalize_base_url(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(consts::BASE_URL.to_string());
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err(Ao3Error::Config(
+            "base_url must not contain control characters".into(),
+        ));
+    }
+    let url = Url::parse(trimmed)
+        .map_err(|_| Ao3Error::Config("base_url must be a valid http:// or https:// URL".into()))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(Ao3Error::Config(
+            "base_url must start with http:// or https://".into(),
+        ));
+    }
+    if url.host_str().is_none_or(str::is_empty) {
+        return Err(Ao3Error::Config("base_url must include a host".into()));
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(Ao3Error::Config(
+            "base_url must not include credentials".into(),
+        ));
+    }
+    Ok(url.origin().ascii_serialization())
 }
 
 /// True when `host` refers to the local loopback interface.
@@ -146,5 +180,36 @@ mod tests {
             ("api.example.com", None)
         );
         assert!(split_host_port("ep", "host:notaport").is_err());
+    }
+
+    #[test]
+    fn normalize_base_url_strips_paths_and_rejects_invalid_origins() {
+        assert_eq!(normalize_base_url("").unwrap(), consts::BASE_URL);
+        assert_eq!(normalize_base_url("   ").unwrap(), consts::BASE_URL);
+        assert_eq!(
+            normalize_base_url("https://archiveofourown.org/users/login?foo=1#bar").unwrap(),
+            "https://archiveofourown.org"
+        );
+        assert_eq!(
+            normalize_base_url("HTTPS://ArchiveOfOurOwn.GAY:443/works/123").unwrap(),
+            "https://archiveofourown.gay"
+        );
+        assert_eq!(
+            normalize_base_url("http://127.0.0.1:8080/users/login").unwrap(),
+            "http://127.0.0.1:8080"
+        );
+        assert_eq!(
+            normalize_base_url("http://[::1]:8080/").unwrap(),
+            "http://[::1]:8080"
+        );
+        assert_eq!(
+            normalize_base_url("http://example.org:80/path").unwrap(),
+            "http://example.org"
+        );
+        assert!(normalize_base_url("archiveofourown.org").is_err());
+        assert!(normalize_base_url("ftp://archiveofourown.org").is_err());
+        assert!(normalize_base_url("https://user:pass@archiveofourown.org").is_err());
+        assert!(normalize_base_url("https://archive\nofourown.org").is_err());
+        assert!(normalize_base_url("https://").is_err());
     }
 }

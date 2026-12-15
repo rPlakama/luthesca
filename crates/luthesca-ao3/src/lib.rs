@@ -21,7 +21,7 @@ pub mod translate;
 pub mod writes;
 pub mod writes_author;
 
-pub use config::{AdminTranslationDefault, Ao3Config};
+pub use config::{AdminTranslationDefault, Ao3Config, normalize_base_url};
 pub use crypto::{SecretCipher, SecretString, wipe_string};
 pub use db::{Ao3Db, CheckpointMode};
 pub use diag::{Ao3Diagnostics, HttpDirection, HttpErrorEvent};
