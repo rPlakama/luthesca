@@ -59,6 +59,7 @@ export function normalizeSession(raw) {
     pseuds,
     updatedAt: src.updated_at ?? src.updatedAt ?? null,
     verifiedAt: src.verified_at ?? src.verifiedAt ?? null,
+    hasStoredCredentials: Boolean(src.has_stored_credentials ?? src.hasStoredCredentials),
   };
 }
 
@@ -435,11 +436,14 @@ export async function renderAo3Session(ctx) {
 
     // 1. Current session status card
     const statusCard = h("section", { class: "settings-card", attrs: { "aria-label": "AO3 session status" } });
+    const storedNote = session.hasStoredCredentials
+      ? "Stored securely for this Luthesca account — you can refresh your token anytime."
+      : "Your AO3 cookies are encrypted per Luthesca account and stay saved until you log out.";
     const subtitleEl = h("p", {
       class: "settings-card__subtitle",
       text: session.verifiedAt
-        ? `Last verified ${formatTime(session.verifiedAt)}`
-        : "Your AO3 cookies are encrypted per Luthesca account and stay saved until you sign out.",
+        ? `Last verified ${formatTime(session.verifiedAt)}. ${storedNote}`
+        : storedNote,
     });
     const statusHead = h("div", { class: "ao3-row-between" },
       h("div", {},
@@ -461,10 +465,11 @@ export async function renderAo3Session(ctx) {
     const pingStatusWrap = h("div", { class: "ao3-chip-row", attrs: { role: "status", "aria-live": "polite" }, hidden: true });
     statusCard.append(pingStatusWrap);
 
-    if (session.state !== "logged-out") {
-      const pingBtn = button("Ping Account", {
+    const isSignedIn = session.state !== "logged-out";
+    if (isSignedIn) {
+      const pingBtn = button("Ping account", {
         variant: "tonal",
-        icon: "refresh",
+        icon: "check",
         onClick: async () => {
           pingBtn.disabled = true;
           clear(pingStatusWrap);
@@ -477,7 +482,7 @@ export async function renderAo3Session(ctx) {
               badge(r.ok ? "Connected" : "Check failed", r.ok ? "ok" : "error"),
               h("span", { text: r.text }),
             );
-            if (r.verifiedAt) subtitleEl.textContent = `Last verified ${formatTime(r.verifiedAt)}`;
+            if (r.verifiedAt) subtitleEl.textContent = `Last verified ${formatTime(r.verifiedAt)}. ${storedNote}`;
             ctx.shell.notify(r.text, { error: !r.ok });
           } catch (error) {
             const msg = ao3ErrorText(error);
@@ -489,14 +494,45 @@ export async function renderAo3Session(ctx) {
           }
         },
       });
-      const logoutBtn = button("Sign out of AO3", {
+      const tokenBtn = button("Get new token", {
+        variant: "filled",
+        icon: "refresh",
+        onClick: async () => {
+          tokenBtn.disabled = true;
+          clear(pingStatusWrap);
+          pingStatusWrap.hidden = false;
+          pingStatusWrap.append(h("span", { class: "muted", text: "Requesting a new AO3 token…" }));
+          try {
+            const res = await api.ao3.session.refreshToken();
+            const tok = res?.token ?? res ?? {};
+            const msg = String(tok.message || "Obtained a new AO3 token");
+            clear(pingStatusWrap);
+            pingStatusWrap.append(
+              badge("Token updated", "ok"),
+              h("span", { text: msg }),
+            );
+            if (tok.verified_at) {
+              subtitleEl.textContent = `Last verified ${formatTime(tok.verified_at)}. ${storedNote}`;
+            }
+            ctx.shell.notify(msg);
+          } catch (error) {
+            const msg = ao3ErrorText(error);
+            clear(pingStatusWrap);
+            pingStatusWrap.append(badge("Token refresh failed", "error"), h("span", { text: msg }));
+            ctx.shell.notify(msg, { error: true });
+          } finally {
+            tokenBtn.disabled = false;
+          }
+        },
+      });
+      const logoutBtn = button("Log out", {
         variant: "outlined",
         icon: "logout",
         onClick: async () => {
           logoutBtn.disabled = true;
           try {
             await api.ao3.session.logout();
-            ctx.shell.notify("Signed out of AO3 locally");
+            ctx.shell.notify("Logged out of AO3");
             await load();
           } catch (error) {
             ctx.shell.notify(ao3ErrorText(error), { error: true });
@@ -504,7 +540,7 @@ export async function renderAo3Session(ctx) {
           }
         },
       });
-      statusCard.append(h("div", { class: "ao3-actions-row" }, pingBtn, logoutBtn));
+      statusCard.append(h("div", { class: "ao3-actions-row" }, pingBtn, tokenBtn, logoutBtn));
     }
     content.append(statusCard);
 
@@ -597,7 +633,6 @@ export async function renderAo3Session(ctx) {
       }
     });
     cookieCard.append(cookieForm);
-    content.append(cookieCard);
 
     // 3. Password Login card
     const loginCard = h("section", { class: "settings-card", attrs: { "aria-label": "AO3 password login" } });
@@ -605,7 +640,7 @@ export async function renderAo3Session(ctx) {
       h("h2", { class: "settings-card__title", text: "Sign in with AO3 username & password" }),
       h("p", {
         class: "settings-card__subtitle",
-        text: "Your password is sent once to AO3 to obtain a session cookie and is never stored on this server.",
+        text: "Your AO3 account is stored encrypted under your Luthesca account so you can refresh your token anytime, and is wiped when you log out.",
       }),
     );
 
@@ -661,7 +696,16 @@ export async function renderAo3Session(ctx) {
       }
     });
     loginCard.append(loginForm);
-    content.append(loginCard);
+
+    if (isSignedIn) {
+      const switchWrap = h("details", { class: "settings-card" },
+        h("summary", { class: "settings-card__title", text: "Switch AO3 account or import cookies" }),
+        h("div", { class: "stack" }, loginCard, cookieCard),
+      );
+      content.append(switchWrap);
+    } else {
+      content.append(cookieCard, loginCard);
+    }
   }
 
   await load();

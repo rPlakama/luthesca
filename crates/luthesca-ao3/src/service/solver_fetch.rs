@@ -41,6 +41,64 @@ impl Ao3Service {
     }
 
     pub(crate) async fn fetch_get(&self, account_id: Option<i64>, path: &str) -> Result<Response> {
+        if let Some(aid) = account_id {
+            let needs_pre_refresh = match self.get_or_load_session(aid).await {
+                Ok(sess_arc) => {
+                    let sess = sess_arc.lock().await;
+                    sess.has_stored_credentials() && !sess.client().jar().is_complete()
+                }
+                Err(_) => false,
+            };
+            if needs_pre_refresh {
+                let _ = self.try_auto_refresh_session(aid).await;
+            }
+        }
+
+        let resp = self.fetch_get_once(account_id, path).await?;
+        if let Some(aid) = account_id
+            && is_expired_session_redirect(&resp, path)
+            && self.try_auto_refresh_session(aid).await
+        {
+            tracing::info!(
+                account_id = aid,
+                path = %sanitize_path(path),
+                "AO3 cookie expired; obtained a new token and retrying request"
+            );
+            return self.fetch_get_once(account_id, path).await;
+        }
+        Ok(resp)
+    }
+
+    async fn try_auto_refresh_session(&self, account_id: i64) -> bool {
+        let Ok(sess_arc) = self.get_or_load_session(account_id).await else {
+            return false;
+        };
+        let has_creds = {
+            let sess = sess_arc.lock().await;
+            sess.has_stored_credentials()
+        };
+        if !has_creds {
+            return false;
+        }
+        self.ensure_solver_clearance(account_id).await;
+        let mut sess = sess_arc.lock().await;
+        match sess.refresh_token().await {
+            Ok(_) => {
+                let _ = sess.save_to_db(self.db.pool(), self.cipher.as_ref()).await;
+                true
+            }
+            Err(err) => {
+                tracing::warn!(
+                    account_id,
+                    error = %err,
+                    "automatic AO3 token refresh failed"
+                );
+                false
+            }
+        }
+    }
+
+    async fn fetch_get_once(&self, account_id: Option<i64>, path: &str) -> Result<Response> {
         let cfg = self.config();
         let mode = SolverMode::parse_str(&cfg.flaresolverr_mode);
         if !mode.is_enabled() {
@@ -99,7 +157,7 @@ impl Ao3Service {
         anon.get(path).await
     }
 
-    async fn try_solve_get(
+    pub(super) async fn try_solve_get(
         &self,
         account_id: Option<i64>,
         path: &str,
@@ -164,9 +222,16 @@ impl Ao3Service {
                     .map(|c| format!("{}={}; Path=/", c.name, c.value.expose()))
                     .collect();
 
+                let redirected_to_auth = !path.starts_with(crate::consts::LOGIN_PATH)
+                    && (outcome.solution_url.contains("/users/login")
+                        || outcome.solution_url.contains("/lost_cookie"));
                 let resp = Response {
-                    status: outcome.status,
-                    location: None,
+                    status: if redirected_to_auth {
+                        302
+                    } else {
+                        outcome.status
+                    },
+                    location: redirected_to_auth.then_some(outcome.solution_url),
                     retry_after: None,
                     body: outcome.html,
                     set_cookies,
@@ -208,6 +273,14 @@ impl Ao3Service {
     }
 }
 
+fn is_expired_session_redirect(resp: &Response, requested_path: &str) -> bool {
+    if requested_path.starts_with(crate::consts::LOGIN_PATH) {
+        return false;
+    }
+    resp.is_redirect()
+        && (resp.location_contains("/users/login") || resp.location_contains("/lost_cookie"))
+}
+
 fn is_challenge_response(resp: &Response) -> bool {
     if matches!(resp.status, 403 | 503 | 429) {
         return true;
@@ -216,4 +289,90 @@ fn is_challenge_response(resp: &Response) -> bool {
     body.contains("cf-browser-verification")
         || body.contains("Just a moment...")
         || body.contains("challenge-platform")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use crate::config::Ao3Config;
+    use crate::crypto::{PlaintextTestCipher, SecretString};
+    use crate::db::Ao3Db;
+
+    use super::*;
+
+    async fn spawn_mock_http(responses: Vec<String>) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            for resp in responses {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf).await;
+                let _ = stream.write_all(resp.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn expired_cookie_auto_refreshes_token_and_retries_request() {
+        let login_html =
+            r#"<html><head><meta name="csrf-token" content="tok-a"></head><body></body></html>"#;
+        let login_html2 =
+            r#"<html><head><meta name="csrf-token" content="tok-b"></head><body></body></html>"#;
+        let token_json = r#"{"token":"csrf-auto-2"}"#;
+        let search_html = r#"<html><body><h2 class="heading">Search Results</h2></body></html>"#;
+
+        let base_url = spawn_mock_http(vec![
+            // 1-2. Initial login_password
+            format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", login_html.len(), login_html),
+            "HTTP/1.1 302 Found\r\nLocation: /users/alice\r\nSet-Cookie: _otwarchive_session=expired-sess; Path=/\r\nSet-Cookie: user_credentials=1; Path=/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
+            // 3. User searches -> AO3 rejects expired cookie with 302 /users/login
+            "HTTP/1.1 302 Found\r\nLocation: /users/login\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
+            // 4-6. Luthesca auto-refreshes token (GET /users/login, POST /users/login, GET /token_dispenser.json)
+            format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", login_html2.len(), login_html2),
+            "HTTP/1.1 302 Found\r\nLocation: /users/alice\r\nSet-Cookie: _otwarchive_session=fresh-sess; Path=/\r\nSet-Cookie: user_credentials=1; Path=/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
+            format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", token_json.len(), token_json),
+            // 7. Luthesca auto-retries the search -> 200 OK
+            format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", search_html.len(), search_html),
+        ])
+        .await;
+
+        let db = Ao3Db::open_in_memory().await.unwrap();
+        let cfg = Ao3Config {
+            enabled: true,
+            base_url,
+            min_spacing_ms: 0,
+            ..Ao3Config::default()
+        };
+        let svc = Ao3Service::from_db(db, cfg, Arc::new(PlaintextTestCipher)).unwrap();
+
+        let status = svc
+            .login_password(7, "alice", SecretString::new("pw123"))
+            .await
+            .unwrap();
+        assert_eq!(status.state, SessionState::Active);
+        assert!(status.has_stored_credentials);
+
+        // User searches -> expired cookie -> auto-refresh -> auto-retry succeeds!
+        let resp = svc
+            .fetch_get(Some(7), "/works/search?work_search[query]=test")
+            .await
+            .unwrap();
+        assert_eq!(resp.status, 200);
+        assert!(resp.body.contains("Search Results"));
+
+        // Verify the refreshed session cookie was persisted to SQLite.
+        let sess_arc = svc.get_or_load_session(7).await.unwrap();
+        let sess = sess_arc.lock().await;
+        assert_eq!(
+            sess.client().jar().get("_otwarchive_session"),
+            Some("fresh-sess")
+        );
+    }
 }

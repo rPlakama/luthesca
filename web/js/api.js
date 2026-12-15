@@ -568,6 +568,7 @@ export const ao3 = {
     login: (payload, opts = {}) => post("/ao3/session/login", payload, opts),
     logout: (opts = {}) => post("/ao3/session/logout", {}, opts),
     ping: (opts = {}) => post("/ao3/session/ping", {}, opts),
+    refreshToken: (opts = {}) => post("/ao3/session/token", {}, opts),
   },
   cached: (query = {}, opts = {}) => requestData("/ao3/cached", { ...opts, query }),
   continueReading: (query = {}, opts = {}) => requestData("/ao3/continue", { ...opts, query }),

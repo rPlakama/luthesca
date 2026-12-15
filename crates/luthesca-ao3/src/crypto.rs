@@ -96,6 +96,11 @@ pub fn session_aad(account_id: i64) -> Vec<u8> {
     format!("luthesca/ao3-session/{account_id}").into_bytes()
 }
 
+/// AAD for an account's encrypted AO3 login credentials.
+pub fn credentials_aad(account_id: i64) -> Vec<u8> {
+    format!("luthesca/ao3-credentials/{account_id}").into_bytes()
+}
+
 /// AAD for an account's encrypted translation API key.
 pub fn translation_key_aad(account_id: i64) -> Vec<u8> {
     format!("luthesca/ao3-translation-key/{account_id}").into_bytes()

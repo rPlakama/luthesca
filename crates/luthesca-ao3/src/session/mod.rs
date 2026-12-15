@@ -1,7 +1,8 @@
 //! Multi-account AO3 session state machine and persistence.
 //!
 //! Each Luthesca `account_id` has its own encrypted row in `ao3_sessions` with
-//! AAD `luthesca/ao3-session/{account_id}`. Passwords are never persisted.
+//! AAD `luthesca/ao3-session/{account_id}` for cookies and
+//! `luthesca/ao3-credentials/{account_id}` for optional stored login credentials.
 
 mod csrf;
 
@@ -14,7 +15,8 @@ use sqlx::SqlitePool;
 use crate::client::{Ao3Client, ErrorSink, Response};
 use crate::config::Ao3Config;
 use crate::consts;
-use crate::crypto::{SecretCipher, SecretString};
+use crate::crypto::{SecretCipher, SecretString, credentials_aad};
+use crate::diag::sanitize_path;
 use crate::error::{Ao3Error, Result};
 use crate::jar::Jar;
 use crate::parser::parse::{
@@ -23,6 +25,9 @@ use crate::parser::parse::{
 };
 use crate::parser::pseuds::{self, Pseud};
 use crate::time::now_secs;
+
+/// Maximum same-origin redirects followed while loading `/users/login`.
+const MAX_LOGIN_REDIRECTS: usize = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -75,6 +80,8 @@ pub struct SessionStatus {
     pub pseuds: Vec<Pseud>,
     pub updated_at: Option<i64>,
     pub verified_at: Option<i64>,
+    #[serde(default)]
+    pub has_stored_credentials: bool,
 }
 
 /// Live connectivity check result for `POST /api/v1/ao3/session/ping`.
@@ -89,10 +96,23 @@ pub struct SessionPingResult {
     pub verified_at: Option<i64>,
 }
 
+/// Token / session refresh result for `POST /api/v1/ao3/session/token`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionTokenRefreshResult {
+    pub ok: bool,
+    pub refreshed_session: bool,
+    pub ao3_username: Option<String>,
+    pub state: SessionState,
+    pub message: String,
+    pub verified_at: Option<i64>,
+}
+
 /// Live in-memory AO3 session for one Luthesca `account_id`.
 pub struct AccountSession {
     account_id: i64,
     pub(super) ao3_username: String,
+    ao3_login: Option<String>,
+    stored_password: Option<SecretString>,
     pub(super) state: SessionState,
     pub(super) csrf: Option<SecretString>,
     pseuds: Vec<Pseud>,
@@ -113,6 +133,8 @@ impl AccountSession {
         Ok(Self {
             account_id,
             ao3_username: String::new(),
+            ao3_login: None,
+            stored_password: None,
             state: SessionState::LoggedOut,
             csrf: None,
             pseuds: Vec::new(),
@@ -156,6 +178,10 @@ impl AccountSession {
             .ok_or(Ao3Error::CsrfMissing)
     }
 
+    pub fn has_stored_credentials(&self) -> bool {
+        self.stored_password.as_ref().is_some_and(|p| !p.is_empty())
+    }
+
     pub fn status(&self) -> SessionStatus {
         SessionStatus {
             account_id: self.account_id,
@@ -164,6 +190,7 @@ impl AccountSession {
             pseuds: self.pseuds.clone(),
             updated_at: Some(now_secs()),
             verified_at: self.verified_at,
+            has_stored_credentials: self.has_stored_credentials(),
         }
     }
 
@@ -176,8 +203,21 @@ impl AccountSession {
         sink: Option<ErrorSink>,
     ) -> Result<Self> {
         let mut session = Self::new(account_id, config, sink)?;
-        let row: Option<(String, String, String, String, Option<i64>)> = sqlx::query_as(
-            "SELECT ao3_username, cookie_jar_enc, pseuds_json, state, verified_at \
+        #[allow(
+            clippy::type_complexity,
+            reason = "SQLite tuple projection for ao3_sessions"
+        )]
+        let row: Option<(
+            String,
+            String,
+            String,
+            String,
+            Option<i64>,
+            Option<String>,
+            Option<String>,
+        )> = sqlx::query_as(
+            "SELECT ao3_username, cookie_jar_enc, pseuds_json, state, verified_at, \
+                    ao3_login, password_enc \
              FROM ao3_sessions WHERE account_id = ?",
         )
         .bind(account_id)
@@ -185,25 +225,45 @@ impl AccountSession {
         .await
         .map_err(|e| Ao3Error::Db(format!("load ao3_sessions: {e}")))?;
 
-        let Some((username, jar_enc, pseuds_json, _state, verified_at)) = row else {
+        let Some((username, jar_enc, pseuds_json, _state, verified_at, ao3_login, password_enc)) =
+            row
+        else {
             return Ok(session);
         };
+        session.ao3_login = ao3_login.filter(|s| !s.trim().is_empty());
+        if let Some(enc) = password_enc.as_deref().filter(|s| !s.is_empty()) {
+            match cipher.decrypt(&credentials_aad(account_id), enc) {
+                Ok(plain) if !plain.is_empty() => {
+                    session.stored_password = Some(SecretString::new(plain));
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    tracing::warn!(
+                        account_id,
+                        error = %err,
+                        "failed to decrypt stored AO3 credentials"
+                    );
+                }
+            }
+        }
         let jar = Jar::decrypt_for(cipher, account_id, &jar_enc)?;
+        session.ao3_username = username;
+        session.pseuds = serde_json::from_str(&pseuds_json).unwrap_or_default();
+        session.verified_at = verified_at;
         if !jar.is_complete() {
             session.state = SessionState::SessionIncomplete;
             return Ok(session);
         }
-        session.ao3_username = username;
         session.client.set_jar(jar);
-        session.pseuds = serde_json::from_str(&pseuds_json).unwrap_or_default();
-        session.verified_at = verified_at;
         session.state = SessionState::Imported;
         Ok(session)
     }
 
-    /// Persists the encrypted cookie jar and metadata for this `account_id`.
+    /// Persists the encrypted cookie jar, optional encrypted credentials, and metadata for this `account_id`.
     pub async fn save_to_db(&self, pool: &SqlitePool, cipher: &dyn SecretCipher) -> Result<()> {
-        if self.ao3_username.is_empty() || self.client.jar().is_empty() {
+        if self.ao3_username.is_empty()
+            || (self.client.jar().is_empty() && !self.has_stored_credentials())
+        {
             sqlx::query("DELETE FROM ao3_sessions WHERE account_id = ?")
                 .bind(self.account_id)
                 .execute(pool)
@@ -213,17 +273,28 @@ impl AccountSession {
         }
         let jar_enc = self.client.jar().encrypt_for(cipher, self.account_id)?;
         let pseuds_json = serde_json::to_string(&self.pseuds).unwrap_or_else(|_| "[]".into());
+        let password_enc = match self.stored_password.as_ref().filter(|p| !p.is_empty()) {
+            Some(pass) => Some(cipher.encrypt(&credentials_aad(self.account_id), pass.expose())?),
+            None => None,
+        };
+        let ao3_login = self
+            .ao3_login
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| self.has_stored_credentials().then_some(self.ao3_username.as_str()));
         sqlx::query(
             "INSERT INTO ao3_sessions \
-             (account_id, ao3_username, cookie_jar_enc, pseuds_json, state, updated_at, verified_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?) \
+             (account_id, ao3_username, cookie_jar_enc, pseuds_json, state, updated_at, verified_at, ao3_login, password_enc) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) \
              ON CONFLICT(account_id) DO UPDATE SET \
                ao3_username = excluded.ao3_username, \
                cookie_jar_enc = excluded.cookie_jar_enc, \
                pseuds_json = excluded.pseuds_json, \
                state = excluded.state, \
                updated_at = excluded.updated_at, \
-               verified_at = excluded.verified_at",
+               verified_at = excluded.verified_at, \
+               ao3_login = excluded.ao3_login, \
+               password_enc = excluded.password_enc",
         )
         .bind(self.account_id)
         .bind(&self.ao3_username)
@@ -232,6 +303,8 @@ impl AccountSession {
         .bind(self.state.as_str())
         .bind(now_secs())
         .bind(self.verified_at)
+        .bind(ao3_login)
+        .bind(&password_enc)
         .execute(pool)
         .await
         .map_err(|e| Ao3Error::Db(format!("upsert ao3_sessions: {e}")))?;
@@ -245,6 +318,8 @@ impl AccountSession {
     ) -> Result<SessionState> {
         self.csrf = None;
         self.pseuds.clear();
+        self.ao3_login = None;
+        self.stored_password = None;
         if !jar.is_complete() {
             self.client.set_jar(Jar::new());
             self.state = SessionState::SessionIncomplete;
@@ -276,87 +351,153 @@ impl AccountSession {
         if username.is_empty() {
             return Err(Ao3Error::Validation("AO3 username is empty".into()));
         }
-        self.wipe();
-        self.ao3_username = username.to_string();
+        if password.is_empty() {
+            return Err(Ao3Error::Validation("AO3 password is empty".into()));
+        }
+        self.authenticate_password(username, &password, true).await
+    }
 
-        let login_page = match self.client.get(consts::LOGIN_PATH).await {
+    /// Obtains a fresh AO3 session cookie + CSRF token (when credentials are stored)
+    /// or refreshes the CSRF token via `/token_dispenser.json` (when using imported cookies).
+    pub async fn refresh_token(&mut self) -> Result<SessionTokenRefreshResult> {
+        if let Some(password) = self.stored_password.clone() {
+            let login = self
+                .ao3_login
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| self.ao3_username.clone());
+            if login.is_empty() {
+                return Err(Ao3Error::LoggedOut);
+            }
+            self.authenticate_password(&login, &password, false).await?;
+            let _ = self.fetch_csrf().await;
+            return Ok(SessionTokenRefreshResult {
+                ok: true,
+                refreshed_session: true,
+                ao3_username: (!self.ao3_username.is_empty()).then(|| self.ao3_username.clone()),
+                state: self.state,
+                message: format!("Obtained a new AO3 session token for {}", self.ao3_username),
+                verified_at: self.verified_at,
+            });
+        }
+
+        if self.ao3_username.is_empty() || !self.client.jar().is_complete() {
+            return Err(Ao3Error::LoggedOut);
+        }
+
+        self.csrf = None;
+        self.fetch_csrf().await?;
+        self.state = SessionState::Active;
+        self.verified_at = Some(now_secs());
+        Ok(SessionTokenRefreshResult {
+            ok: true,
+            refreshed_session: false,
+            ao3_username: Some(self.ao3_username.clone()),
+            state: self.state,
+            message: format!("Refreshed AO3 CSRF token for {}", self.ao3_username),
+            verified_at: self.verified_at,
+        })
+    }
+
+    async fn authenticate_password(
+        &mut self,
+        login: &str,
+        password: &SecretString,
+        wipe_on_error: bool,
+    ) -> Result<SessionState> {
+        let snapshot = if wipe_on_error {
+            None
+        } else {
+            Some((
+                self.ao3_username.clone(),
+                self.ao3_login.clone(),
+                self.stored_password.clone(),
+                self.client.jar().clone(),
+                self.csrf.clone(),
+                self.pseuds.clone(),
+                self.verified_at,
+                self.state,
+            ))
+        };
+
+        let restore_or_wipe = |sess: &mut Self, set_blocked: bool| {
+            if let Some((u, l, p, j, c, ps, v, st)) = snapshot {
+                sess.ao3_username = u;
+                sess.ao3_login = l;
+                sess.stored_password = p;
+                sess.client.set_jar(j);
+                sess.csrf = c;
+                sess.pseuds = ps;
+                sess.verified_at = v;
+                sess.state = st;
+            } else {
+                sess.wipe();
+                if set_blocked {
+                    sess.state = SessionState::Blocked;
+                }
+            }
+        };
+
+        self.ao3_username = login.to_string();
+        self.csrf = None;
+        self.pseuds.clear();
+        self.client.set_jar(Jar::new());
+        self.state = SessionState::LoggedOut;
+
+        let login_page = match self.fetch_login_page().await {
             Ok(page) => page,
             Err(err) => {
-                self.wipe();
+                let blocked = matches!(err, Ao3Error::BlockedByEdge { .. });
+                restore_or_wipe(self, blocked);
                 return Err(err);
             }
         };
-        match login_page.status {
-            200 => {}
-            429 => {
-                self.wipe();
-                return Err(Ao3Error::RateLimited {
-                    retry_after: login_page.retry_after,
-                });
-            }
-            403 | 503 => {
-                self.wipe();
-                self.state = SessionState::Blocked;
-                return Err(Ao3Error::BlockedByEdge {
-                    status: login_page.status,
-                });
-            }
-            status => {
-                self.wipe();
-                return Err(Ao3Error::UpstreamChanged(format!(
-                    "login page returned HTTP {status}"
-                )));
-            }
-        }
+
         let Some(token) = csrf_token_from_html(&login_page.body) else {
-            self.wipe();
+            restore_or_wipe(self, false);
             return Err(Ao3Error::CsrfMissing);
         };
 
-        let response = match self
-            .client
-            .post_form(
-                consts::LOGIN_PATH,
-                &[
-                    ("user[login]", username),
-                    ("user[password]", password.expose()),
-                    ("user[remember_me]", "1"),
-                    ("authenticity_token", &token),
-                ],
-            )
-            .await
-        {
+        let response = match self.post_login_form(login, password.expose(), &token).await {
             Ok(resp) => resp,
             Err(err) => {
-                self.wipe();
+                restore_or_wipe(self, false);
                 return Err(err);
             }
         };
-        drop(password);
 
         match response.status {
             200 => {
                 let message = flash_message(&response.body)
                     .unwrap_or_else(|| "login rejected by upstream".to_string());
-                self.wipe();
+                restore_or_wipe(self, false);
                 Err(Ao3Error::LoginRejected(message))
             }
-            302 | 303 => self.classify_login_redirect(&response).await,
+            302 | 303 => match self.classify_login_redirect(&response).await {
+                Ok(state) => {
+                    self.ao3_login = Some(login.to_string());
+                    self.stored_password = Some(password.clone());
+                    Ok(state)
+                }
+                Err(err) => {
+                    restore_or_wipe(self, false);
+                    Err(err)
+                }
+            },
             429 => {
-                self.wipe();
+                restore_or_wipe(self, false);
                 Err(Ao3Error::RateLimited {
                     retry_after: response.retry_after,
                 })
             }
             403 | 503 => {
-                self.wipe();
-                self.state = SessionState::Blocked;
+                restore_or_wipe(self, true);
                 Err(Ao3Error::BlockedByEdge {
                     status: response.status,
                 })
             }
             status => {
-                self.wipe();
+                restore_or_wipe(self, false);
                 Err(Ao3Error::UpstreamChanged(format!(
                     "login returned HTTP {status}"
                 )))
@@ -364,12 +505,127 @@ impl AccountSession {
         }
     }
 
+    /// Fetches `/users/login`, following bounded same-origin (or http->https)
+    /// redirects such as HTTP 307/308 while keeping any cookies set along the way.
+    async fn fetch_login_page(&mut self) -> Result<Response> {
+        let mut path = consts::LOGIN_PATH.to_string();
+        for hop in 0..=MAX_LOGIN_REDIRECTS {
+            let page = self.client.get(&path).await?;
+            match page.status {
+                200 => return Ok(page),
+                301 | 302 | 303 | 307 | 308 => {
+                    if hop == MAX_LOGIN_REDIRECTS {
+                        return Err(Ao3Error::UpstreamChanged(format!(
+                            "login page exceeded redirect limit (HTTP {})",
+                            page.status
+                        )));
+                    }
+                    let Some(location) = page.location.as_deref() else {
+                        return Err(Ao3Error::UpstreamChanged(format!(
+                            "login page returned HTTP {} without Location header",
+                            page.status
+                        )));
+                    };
+                    let Some((upgraded_base, next_path)) =
+                        redirect_target(location, self.client.base_url())
+                    else {
+                        return Err(Ao3Error::UpstreamChanged(format!(
+                            "login page redirected off-origin (HTTP {} -> {})",
+                            page.status,
+                            sanitize_path(location)
+                        )));
+                    };
+                    if let Some(new_base) = upgraded_base {
+                        self.client.set_base_url(&new_base);
+                    }
+                    path = next_path;
+                }
+                429 => {
+                    return Err(Ao3Error::RateLimited {
+                        retry_after: page.retry_after,
+                    });
+                }
+                403 | 503 => {
+                    return Err(Ao3Error::BlockedByEdge {
+                        status: page.status,
+                    });
+                }
+                status => {
+                    return Err(Ao3Error::UpstreamChanged(format!(
+                        "login page returned HTTP {status}"
+                    )));
+                }
+            }
+        }
+        Err(Ao3Error::UpstreamChanged(
+            "login page exceeded redirect limit".into(),
+        ))
+    }
+
+    /// Submits the login form, following bounded method-preserving 307/308
+    /// same-origin redirects if upstream issues one.
+    async fn post_login_form(
+        &mut self,
+        login: &str,
+        password: &str,
+        token: &str,
+    ) -> Result<Response> {
+        let mut path = consts::LOGIN_PATH.to_string();
+        for hop in 0..=2 {
+            let response = self
+                .client
+                .post_form(
+                    &path,
+                    &[
+                        ("user[login]", login),
+                        ("user[password]", password),
+                        ("user[remember_me]", "1"),
+                        ("authenticity_token", token),
+                    ],
+                )
+                .await?;
+            if matches!(response.status, 307 | 308)
+                && hop < 2
+                && let Some(location) = response.location.as_deref()
+                && let Some((upgraded_base, next_path)) =
+                    redirect_target(location, self.client.base_url())
+            {
+                if let Some(new_base) = upgraded_base {
+                    self.client.set_base_url(&new_base);
+                }
+                path = next_path;
+                continue;
+            }
+            return Ok(response);
+        }
+        Err(Ao3Error::UpstreamChanged(
+            "login POST exceeded redirect limit".into(),
+        ))
+    }
+
     pub async fn ensure_active(&mut self) -> Result<SessionState> {
-        if self.state == SessionState::Active && self.csrf.is_some() {
+        if self.state == SessionState::Active
+            && self.csrf.is_some()
+            && self.client.jar().is_complete()
+        {
             return Ok(SessionState::Active);
         }
         if !self.ao3_username.is_empty() && self.client.jar().is_complete() {
-            return self.finish_validation().await;
+            match self.finish_validation().await {
+                Ok(SessionState::Active) => return Ok(SessionState::Active),
+                Ok(SessionState::LoggedOut | SessionState::SessionIncomplete)
+                | Err(Ao3Error::LoggedOut | Ao3Error::SessionIncomplete)
+                    if self.has_stored_credentials() =>
+                {
+                    let _ = self.refresh_token().await?;
+                    return Ok(self.state);
+                }
+                other => return other,
+            }
+        }
+        if self.has_stored_credentials() {
+            let _ = self.refresh_token().await?;
+            return Ok(self.state);
         }
         Ok(self.state)
     }
@@ -702,6 +958,8 @@ impl AccountSession {
 
     fn wipe(&mut self) {
         self.ao3_username.clear();
+        self.ao3_login = None;
+        self.stored_password = None;
         self.client.set_jar(Jar::new());
         self.csrf = None;
         self.pseuds.clear();
@@ -710,18 +968,47 @@ impl AccountSession {
     }
 }
 
-fn redirect_path(location: &str, base: &str) -> Option<String> {
-    if location.starts_with("//") {
+/// Resolves a same-origin (or same-host `http://` -> `https://` upgrade) redirect
+/// `Location` into `(optional_upgraded_base_url, path_and_query)`.
+fn redirect_target(location: &str, base: &str) -> Option<(Option<String>, String)> {
+    let location = location.trim();
+    if location.is_empty() || location.starts_with("//") {
         return None;
     }
-    let rest = if let Some(rest) = location.strip_prefix(base) {
-        rest
+    let base_trimmed = base.trim_end_matches('/');
+    let (upgraded_base, rest) = if let Some(rest) = location.strip_prefix(base_trimmed) {
+        if !rest.is_empty() && !rest.starts_with(['/', '?', '#']) {
+            return None;
+        }
+        (None, rest)
     } else if location.starts_with('/') {
-        location
+        (None, location)
     } else {
-        return None;
+        let base_host = base_trimmed.strip_prefix("http://")?;
+        let https_base = format!("https://{base_host}");
+        let rest = location.strip_prefix(&https_base)?;
+        if !rest.is_empty() && !rest.starts_with(['/', '?', '#']) {
+            return None;
+        }
+        (Some(https_base), rest)
     };
-    let path = rest.split(['?', '#']).next().unwrap_or(rest);
+    let without_fragment = rest.split('#').next().unwrap_or(rest);
+    let normalized = if without_fragment.is_empty() {
+        "/".to_string()
+    } else if without_fragment.starts_with('?') {
+        format!("/{without_fragment}")
+    } else {
+        without_fragment.to_string()
+    };
+    Some((upgraded_base, normalized))
+}
+
+fn redirect_path(location: &str, base: &str) -> Option<String> {
+    let (_upgraded, path_and_query) = redirect_target(location, base)?;
+    let path = path_and_query
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(&path_and_query);
     (!path.is_empty()).then(|| path.to_string())
 }
 
@@ -778,5 +1065,149 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(loaded3.state(), SessionState::LoggedOut);
+    }
+
+    #[test]
+    fn redirect_target_handles_same_origin_and_https_upgrade() {
+        assert_eq!(
+            redirect_target("/users/login?foo=1#bar", "https://archiveofourown.org"),
+            Some((None, "/users/login?foo=1".into()))
+        );
+        assert_eq!(
+            redirect_target(
+                "https://archiveofourown.org/users/login",
+                "https://archiveofourown.org"
+            ),
+            Some((None, "/users/login".into()))
+        );
+        assert_eq!(
+            redirect_target(
+                "https://archiveofourown.org/users/login",
+                "http://archiveofourown.org"
+            ),
+            Some((
+                Some("https://archiveofourown.org".into()),
+                "/users/login".into()
+            ))
+        );
+        assert_eq!(
+            redirect_target("//evil.example/users/login", "https://archiveofourown.org"),
+            None
+        );
+        assert_eq!(
+            redirect_target(
+                "https://evil.example/users/login",
+                "https://archiveofourown.org"
+            ),
+            None
+        );
+        assert_eq!(
+            redirect_target(
+                "https://archiveofourown.org.evil.example/users/login",
+                "https://archiveofourown.org"
+            ),
+            None
+        );
+    }
+
+    async fn spawn_mock_http(responses: Vec<String>) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            for resp in responses {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf).await;
+                let _ = stream.write_all(resp.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn login_follows_http_307_and_persists_encrypted_credentials_for_token_refresh() {
+        let login_html =
+            r#"<html><head><meta name="csrf-token" content="tok-1"></head><body></body></html>"#;
+        let login_html2 =
+            r#"<html><head><meta name="csrf-token" content="tok-2"></head><body></body></html>"#;
+        let token_json = r#"{"token":"csrf-fresh-99"}"#;
+
+        let base_url = spawn_mock_http(vec![
+            // 1. Initial GET /users/login -> HTTP 307 redirect with cookie
+            "HTTP/1.1 307 Temporary Redirect\r\nLocation: /users/login?step=2\r\nSet-Cookie: __cf_bm=edge1; Path=/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
+            // 2. Followed GET /users/login?step=2 -> 200 login form
+            format!("HTTP/1.1 200 OK\r\nSet-Cookie: _otwarchive_session=pre1; Path=/\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", login_html.len(), login_html),
+            // 3. POST /users/login -> 307 redirect to /users/login
+            "HTTP/1.1 307 Temporary Redirect\r\nLocation: /users/login\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
+            // 4. Re-POST /users/login -> 302 /users/alice with session cookies
+            "HTTP/1.1 302 Found\r\nLocation: /users/alice\r\nSet-Cookie: _otwarchive_session=sess-v1; Path=/\r\nSet-Cookie: user_credentials=1; Path=/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
+            // 5. refresh_token() -> GET /users/login (200)
+            format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", login_html2.len(), login_html2),
+            // 6. refresh_token() -> POST /users/login (302 /users/alice with new session cookie)
+            "HTTP/1.1 302 Found\r\nLocation: /users/alice\r\nSet-Cookie: _otwarchive_session=sess-v2; Path=/\r\nSet-Cookie: user_credentials=1; Path=/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
+            // 7. refresh_token() -> GET /token_dispenser.json (200)
+            format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", token_json.len(), token_json),
+            // 8. Transient failure on subsequent refresh_token() -> 429 preserves existing session
+            "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 5\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
+        ])
+        .await;
+
+        let db = Ao3Db::open_in_memory().await.unwrap();
+        let cipher = PlaintextTestCipher;
+        let cfg = Ao3Config {
+            base_url,
+            min_spacing_ms: 0,
+            ..Ao3Config::default()
+        };
+
+        let mut sess = AccountSession::new(42, &cfg, None).unwrap();
+        let state = sess
+            .login_password("alice@example.com", SecretString::new("s3cr3t"))
+            .await
+            .unwrap();
+        assert_eq!(state, SessionState::Active);
+        assert_eq!(sess.ao3_username(), "alice");
+        assert!(sess.has_stored_credentials());
+        assert_eq!(sess.client().jar().get("_otwarchive_session"), Some("sess-v1"));
+        sess.save_to_db(db.pool(), &cipher).await.unwrap();
+
+        // Reload from SQLite and verify stored credentials survive restart.
+        let mut reloaded = AccountSession::load_from_db(42, db.pool(), &cipher, &cfg, None)
+            .await
+            .unwrap();
+        assert_eq!(reloaded.ao3_username(), "alice");
+        assert!(reloaded.has_stored_credentials());
+
+        // "Get new token" re-authenticates and rotates session cookie + CSRF token.
+        let refreshed = reloaded.refresh_token().await.unwrap();
+        assert!(refreshed.ok);
+        assert!(refreshed.refreshed_session);
+        assert_eq!(
+            reloaded.client().jar().get("_otwarchive_session"),
+            Some("sess-v2")
+        );
+        assert_eq!(reloaded.csrf_token().unwrap(), "csrf-fresh-99");
+
+        // Transient 429 on refresh must NOT wipe stored credentials or active cookies.
+        let err = reloaded.refresh_token().await.unwrap_err();
+        assert!(matches!(err, Ao3Error::RateLimited { .. }));
+        assert!(reloaded.has_stored_credentials());
+        assert_eq!(
+            reloaded.client().jar().get("_otwarchive_session"),
+            Some("sess-v2")
+        );
+
+        // Logout wipes both cookies and stored credentials from SQLite.
+        reloaded.logout_local();
+        reloaded.save_to_db(db.pool(), &cipher).await.unwrap();
+        let after_logout = AccountSession::load_from_db(42, db.pool(), &cipher, &cfg, None)
+            .await
+            .unwrap();
+        assert_eq!(after_logout.state(), SessionState::LoggedOut);
+        assert!(!after_logout.has_stored_credentials());
     }
 }

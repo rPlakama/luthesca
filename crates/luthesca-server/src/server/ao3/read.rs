@@ -27,6 +27,7 @@ pub(super) fn router() -> Router<AppState> {
         .route("/api/v1/ao3/session/login", post(login_password))
         .route("/api/v1/ao3/session/logout", post(logout_session))
         .route("/api/v1/ao3/session/ping", post(ping_session))
+        .route("/api/v1/ao3/session/token", post(refresh_token))
         .route("/api/v1/ao3/cached", get(list_cached))
         .route("/api/v1/ao3/continue", get(continue_reading))
         .route("/api/v1/ao3/search", get(live_search))
@@ -125,6 +126,19 @@ async fn ping_session(
         .await
         .map_err(|e| map_ao3_error("ao3 session ping", e))?;
     Ok(Json(json!({ "ping": ping, "session": status })))
+}
+
+async fn refresh_token(
+    Extension(services): Extension<Arc<Services>>,
+    Authenticated(session): Authenticated,
+) -> Result<Json<Value>, ApiError> {
+    let svc = services.ao3.service().await?;
+    let aid = services.ao3.ao3_account_id(&session.account.id);
+    let (token, status) = svc
+        .refresh_token(aid)
+        .await
+        .map_err(|e| map_ao3_error("ao3 refresh token", e))?;
+    Ok(Json(json!({ "token": token, "session": status })))
 }
 
 async fn list_cached(

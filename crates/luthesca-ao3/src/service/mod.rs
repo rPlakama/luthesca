@@ -27,7 +27,9 @@ use crate::images::{CachedImage, ImageFetcher, load_cached_image, rewrite_image_
 use crate::parser::comments::{ParsedComments, parse_comments_page};
 use crate::parser::html::sanitize_userstuff_html;
 use crate::parser::work::{Chapter, WorkPage, parse_work_page};
-use crate::session::{AccountSession, SessionPingResult, SessionStatus};
+use crate::session::{
+    AccountSession, SessionPingResult, SessionStatus, SessionTokenRefreshResult,
+};
 use crate::solver::{Solver, SolverDiagnostics, SolverGate, SolverMode, SolverStatus};
 use crate::time::now_secs;
 use crate::translate::jobs::TranslationRunner;
@@ -162,10 +164,25 @@ impl Ao3Service {
             let mut cfg = self.config.write();
             *cfg = next.clone();
         }
-        let mut anon = self.anon_client.lock().await;
-        anon.set_base_url(&next.normalized_base_url());
-        anon.set_user_agent(&next.user_agent);
-        anon.set_spacing(next.min_spacing());
+        let base_url = next.normalized_base_url();
+        let spacing = next.min_spacing();
+        {
+            let mut anon = self.anon_client.lock().await;
+            anon.set_base_url(&base_url);
+            anon.set_user_agent(&next.user_agent);
+            anon.set_spacing(spacing);
+        }
+        let sessions: Vec<Arc<AsyncMutex<AccountSession>>> = {
+            let map = self.sessions.lock().await;
+            map.values().cloned().collect()
+        };
+        for sess_arc in sessions {
+            let mut sess = sess_arc.lock().await;
+            let client = sess.client_mut();
+            client.set_base_url(&base_url);
+            client.set_user_agent(&next.user_agent);
+            client.set_spacing(spacing);
+        }
     }
 
     pub async fn diagnostics(&self, limit: i64) -> Result<Vec<HttpErrorEvent>> {
@@ -263,23 +280,41 @@ impl Ao3Service {
         Ok(sess.status())
     }
 
-    /// Logs in with AO3 username + password (password is never stored).
+    /// Logs in with AO3 username + password and stores the encrypted AO3
+    /// session + credentials for this Luthesca `account_id`.
     pub async fn login_password(
         &self,
         account_id: i64,
         username: &str,
         password: SecretString,
     ) -> Result<SessionStatus> {
-        let _cfg = self.ensure_enabled()?;
+        let cfg = self.ensure_enabled()?;
+        self.ensure_solver_clearance(account_id).await;
         let sess_arc = self.get_or_load_session(account_id).await?;
-        let mut sess = sess_arc.lock().await;
-        let _state = sess.login_password(username, password).await?;
+        let attempt = {
+            let mut sess = sess_arc.lock().await;
+            sess.login_password(username, password.clone()).await
+        };
+        match attempt {
+            Ok(_) => {}
+            Err(Ao3Error::BlockedByEdge { .. })
+                if SolverMode::parse_str(&cfg.flaresolverr_mode).is_enabled() =>
+            {
+                let _ = self
+                    .try_solve_get(Some(account_id), crate::consts::LOGIN_PATH, &cfg)
+                    .await;
+                let mut sess = sess_arc.lock().await;
+                let _state = sess.login_password(username, password).await?;
+            }
+            Err(err) => return Err(err),
+        }
+        let sess = sess_arc.lock().await;
         sess.save_to_db(self.db.pool(), self.cipher.as_ref())
             .await?;
         Ok(sess.status())
     }
 
-    /// Wipes local AO3 session for `account_id`.
+    /// Wipes local AO3 session and stored credentials for `account_id`.
     pub async fn logout(&self, account_id: i64) -> Result<SessionStatus> {
         let sess_arc = self.get_or_load_session(account_id).await?;
         let mut sess = sess_arc.lock().await;
@@ -300,6 +335,39 @@ impl Ao3Service {
         }
         let status = sess.status();
         Ok((ping, status))
+    }
+
+    /// Refreshes the AO3 session token (re-authenticating with stored encrypted
+    /// credentials when available, or fetching a fresh CSRF token otherwise).
+    pub async fn refresh_token(
+        &self,
+        account_id: i64,
+    ) -> Result<(SessionTokenRefreshResult, SessionStatus)> {
+        let cfg = self.ensure_enabled()?;
+        self.ensure_solver_clearance(account_id).await;
+        let sess_arc = self.get_or_load_session(account_id).await?;
+        let attempt = {
+            let mut sess = sess_arc.lock().await;
+            sess.refresh_token().await
+        };
+        let result = match attempt {
+            Ok(res) => res,
+            Err(Ao3Error::BlockedByEdge { .. })
+                if SolverMode::parse_str(&cfg.flaresolverr_mode).is_enabled() =>
+            {
+                let _ = self
+                    .try_solve_get(Some(account_id), crate::consts::LOGIN_PATH, &cfg)
+                    .await;
+                let mut sess = sess_arc.lock().await;
+                sess.refresh_token().await?
+            }
+            Err(err) => return Err(err),
+        };
+        let sess = sess_arc.lock().await;
+        sess.save_to_db(self.db.pool(), self.cipher.as_ref())
+            .await?;
+        let status = sess.status();
+        Ok((result, status))
     }
 
     /// Fetches a work (from SQLite cache unless `force_refresh` is true, or

@@ -67,11 +67,26 @@ impl AccountSession {
         let response = self.send_write_once(method, path, fields, &token).await?;
         if response.is_redirect() && response.location_contains("/auth_error") {
             self.csrf = None;
-            if self.fetch_csrf().await.is_ok()
-                && let Ok(fresh) = self.csrf_token().map(str::to_string)
-            {
+            let refreshed = match self.fetch_csrf().await {
+                Ok(()) => true,
+                Err(Ao3Error::LoggedOut | Ao3Error::SessionIncomplete)
+                    if self.has_stored_credentials() =>
+                {
+                    self.refresh_token().await.is_ok()
+                }
+                Err(_) => false,
+            };
+            if refreshed && let Ok(fresh) = self.csrf_token().map(str::to_string) {
                 return self.send_write_once(method, path, fields, &fresh).await;
             }
+        } else if response.is_redirect()
+            && (response.location_contains("/users/login")
+                || response.location_contains("/lost_cookie"))
+            && self.has_stored_credentials()
+            && self.refresh_token().await.is_ok()
+            && let Ok(fresh) = self.csrf_token().map(str::to_string)
+        {
+            return self.send_write_once(method, path, fields, &fresh).await;
         }
         Ok(response)
     }
