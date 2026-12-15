@@ -127,7 +127,7 @@ impl Ao3Service {
 
         let mut anon_client = Ao3Client::new(
             &config.normalized_base_url(),
-            &config.user_agent,
+            crate::consts::USER_AGENT,
             config.min_spacing(),
         )?;
         anon_client.set_error_sink(Arc::clone(&error_sink));
@@ -169,7 +169,7 @@ impl Ao3Service {
         {
             let mut anon = self.anon_client.lock().await;
             anon.set_base_url(&base_url);
-            anon.set_user_agent(&next.user_agent);
+            anon.set_user_agent(crate::consts::USER_AGENT);
             anon.set_spacing(spacing);
         }
         let sessions: Vec<Arc<AsyncMutex<AccountSession>>> = {
@@ -180,7 +180,6 @@ impl Ao3Service {
             let mut sess = sess_arc.lock().await;
             let client = sess.client_mut();
             client.set_base_url(&base_url);
-            client.set_user_agent(&next.user_agent);
             client.set_spacing(spacing);
         }
     }

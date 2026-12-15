@@ -290,11 +290,7 @@ impl Ao3Runtime {
             },
             min_spacing_ms: persisted.min_spacing_ms.clamp(500, 60_000),
             image_cache_enabled: persisted.cache_images,
-            user_agent: if persisted.user_agent.trim().is_empty() {
-                luthesca_ao3::consts::USER_AGENT.to_owned()
-            } else {
-                persisted.user_agent
-            },
+            user_agent: luthesca_ao3::consts::USER_AGENT.to_owned(),
             translation_enabled: persisted.translation_enabled,
             translation_allow_remote: persisted.allow_remote_local_models,
             default_translation,
@@ -398,11 +394,8 @@ impl Ao3Runtime {
             None => current.min_spacing_ms,
         };
         let image_cache_enabled = patch.cache_images.unwrap_or(current.image_cache_enabled);
-        let user_agent = match patch.user_agent {
-            Some(raw) if !raw.trim().is_empty() => raw.trim().to_owned(),
-            Some(_) => luthesca_ao3::consts::USER_AGENT.to_owned(),
-            None => current.user_agent.clone(),
-        };
+        let _ = patch.user_agent;
+        let user_agent = luthesca_ao3::consts::USER_AGENT.to_owned();
         let translation_enabled = patch
             .translation_enabled
             .unwrap_or(current.translation_enabled);

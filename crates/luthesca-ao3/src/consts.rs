@@ -5,12 +5,23 @@ use std::time::Duration;
 /// Default AO3 upstream origin.
 pub const BASE_URL: &str = "https://archiveofourown.org";
 
-/// Honest default User-Agent (never spoofs a browser).
-pub const USER_AGENT: &str = concat!(
-    "Luthesca-AO3/",
-    env!("CARGO_PKG_VERSION"),
-    " (self-hosted AO3 reader)"
-);
+/// Honest default User-Agent for anonymous / unauthenticated requests.
+pub const USER_AGENT: &str = concat!("Luthesca-ao3/", env!("CARGO_PKG_VERSION"));
+
+/// Builds the account-specific User-Agent string: `Luthesca-ao3/{version}/{user}`
+/// (falling back to `Luthesca-ao3/{version}` when anonymous).
+pub fn account_user_agent(user: &str) -> String {
+    let cleaned: String = user
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_graphic() && !matches!(c, '/' | '\\'))
+        .collect();
+    if cleaned.is_empty() {
+        USER_AGENT.to_string()
+    } else {
+        format!("{USER_AGENT}/{cleaned}")
+    }
+}
 
 /// Rails session cookie name.
 pub const SESSION_COOKIE: &str = "_otwarchive_session";

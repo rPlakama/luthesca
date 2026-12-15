@@ -124,7 +124,7 @@ impl AccountSession {
     pub fn new(account_id: i64, config: &Ao3Config, sink: Option<ErrorSink>) -> Result<Self> {
         let mut client = Ao3Client::new(
             &config.normalized_base_url(),
-            &config.user_agent,
+            consts::USER_AGENT,
             config.min_spacing(),
         )?;
         if let Some(sink) = sink {
@@ -248,6 +248,7 @@ impl AccountSession {
         }
         let jar = Jar::decrypt_for(cipher, account_id, &jar_enc)?;
         session.ao3_username = username;
+        session.sync_user_agent();
         session.pseuds = serde_json::from_str(&pseuds_json).unwrap_or_default();
         session.verified_at = verified_at;
         if !jar.is_complete() {
@@ -331,6 +332,7 @@ impl AccountSession {
             None => self.discover_username_from_jar(&jar).await?,
         };
         self.ao3_username = username;
+        self.sync_user_agent();
         self.client.set_jar(jar);
         if let Some(token) = discovered_csrf {
             self.csrf = Some(SecretString::new(token));
@@ -430,6 +432,7 @@ impl AccountSession {
                 sess.pseuds = ps;
                 sess.verified_at = v;
                 sess.state = st;
+                sess.sync_user_agent();
             } else {
                 sess.wipe();
                 if set_blocked {
@@ -439,6 +442,7 @@ impl AccountSession {
         };
 
         self.ao3_username = login.to_string();
+        self.sync_user_agent();
         self.csrf = None;
         self.pseuds.clear();
         self.client.set_jar(Jar::new());
@@ -943,6 +947,7 @@ impl AccountSession {
                     return Err(Ao3Error::UpstreamChanged("empty login redirect".into()));
                 }
                 self.ao3_username = decoded;
+                self.sync_user_agent();
                 self.state = SessionState::Active;
                 self.verified_at = Some(now_secs());
                 Ok(SessionState::Active)
@@ -956,6 +961,11 @@ impl AccountSession {
         }
     }
 
+    fn sync_user_agent(&mut self) {
+        self.client
+            .set_user_agent(&consts::account_user_agent(&self.ao3_username));
+    }
+
     fn wipe(&mut self) {
         self.ao3_username.clear();
         self.ao3_login = None;
@@ -965,6 +975,7 @@ impl AccountSession {
         self.pseuds.clear();
         self.verified_at = None;
         self.state = SessionState::LoggedOut;
+        self.sync_user_agent();
     }
 }
 
@@ -1171,6 +1182,10 @@ mod tests {
             .unwrap();
         assert_eq!(state, SessionState::Active);
         assert_eq!(sess.ao3_username(), "alice");
+        assert_eq!(
+            sess.client().user_agent(),
+            format!("Luthesca-ao3/{}/alice", env!("CARGO_PKG_VERSION"))
+        );
         assert!(sess.has_stored_credentials());
         assert_eq!(sess.client().jar().get("_otwarchive_session"), Some("sess-v1"));
         sess.save_to_db(db.pool(), &cipher).await.unwrap();
@@ -1180,6 +1195,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(reloaded.ao3_username(), "alice");
+        assert_eq!(
+            reloaded.client().user_agent(),
+            format!("Luthesca-ao3/{}/alice", env!("CARGO_PKG_VERSION"))
+        );
         assert!(reloaded.has_stored_credentials());
 
         // "Get new token" re-authenticates and rotates session cookie + CSRF token.
@@ -1208,6 +1227,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(after_logout.state(), SessionState::LoggedOut);
+        assert_eq!(
+            after_logout.client().user_agent(),
+            format!("Luthesca-ao3/{}", env!("CARGO_PKG_VERSION"))
+        );
         assert!(!after_logout.has_stored_credentials());
     }
 }

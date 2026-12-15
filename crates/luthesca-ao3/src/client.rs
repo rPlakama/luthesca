@@ -143,6 +143,10 @@ impl Ao3Client {
         self.base_url = base_url.trim_end_matches('/').to_string();
     }
 
+    pub fn user_agent(&self) -> &str {
+        &self.user_agent
+    }
+
     pub fn set_user_agent(&mut self, user_agent: &str) {
         self.user_agent = user_agent.to_string();
     }

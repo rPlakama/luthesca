@@ -228,13 +228,6 @@ export async function renderAdminExternal({ panel, ctx }) {
     hint: "Minimum polite delay between upstream requests (default 2000 ms).",
     attrs: { min: "500", max: "60000", step: "100" },
   });
-  const uaField = textField({
-    id: "ao3-user-agent",
-    label: "User-Agent string",
-    value: cfg.userAgent,
-    placeholder: "Luthesca/0.1 (+https://example.org)",
-    hint: "Optional custom User-Agent sent to AO3.",
-  });
 
   const solverEnabledSwitch = switchRow({
     id: "ao3-flaresolverr-enabled",
@@ -287,7 +280,6 @@ export async function renderAdminExternal({ panel, ctx }) {
     enabledSwitch.row,
     writesSwitch.row,
     upstreamGrid,
-    uaField.wrapper,
     cacheImagesSwitch.row,
     solverEnabledSwitch.row,
     solverPortField.wrapper,
@@ -474,7 +466,6 @@ export async function renderAdminExternal({ panel, ctx }) {
       base_url: baseUrl,
       min_spacing_ms: Math.round(minSpacingMs),
       cache_images: cacheImagesSwitch.input.checked,
-      user_agent: String(uaField.input.value ?? "").trim(),
       translation_enabled: trEnabledSwitch.input.checked,
       allow_remote_local_models: remoteLocalSwitch.input.checked,
       default_translation_engine: engineSelect.value,
