@@ -10,18 +10,11 @@
 
 import { admin } from "../api.js";
 import { badge, button, clear, errorState, formatCount, formatTime, h } from "./ui.js";
+import { TRANSLATION_ENGINES, getEngineSpec } from "./ao3_translate.js";
 
 const ENGINE_OPTIONS = [
   { value: "none", label: "None (user-configured only)" },
-  { value: "openai_compat", label: "OpenAI-compatible" },
-  { value: "gemini", label: "Google Gemini" },
-  { value: "anthropic", label: "Anthropic Claude" },
-  { value: "nanogpt", label: "NanoGPT" },
-  { value: "openrouter", label: "OpenRouter" },
-  { value: "opencode", label: "OpenCode" },
-  { value: "ollama", label: "Ollama (local)" },
-  { value: "libretranslate", label: "LibreTranslate / Argos (local NMT)" },
-  { value: "nllb", label: "CTranslate2 / NLLB-200 (local NMT)" },
+  ...TRANSLATION_ENGINES,
 ];
 
 function parseLocalPort(url) {
@@ -291,26 +284,28 @@ export async function renderAdminExternal({ panel, ctx }) {
   const trCard = h("section", { class: "settings-card", attrs: { "aria-label": "Translation policy and default engine" } });
   trCard.append(
     h("h2", { class: "settings-card__title", text: "Translation policy & default engine" }),
-    h("p", { class: "settings-card__subtitle", text: "Control in-reader AO3 chapter translation and optionally provide a server-wide default engine." }),
+    h("p", { class: "settings-card__subtitle", text: "Control translation for local books and AO3 works, and optionally provide a server-wide default engine." }),
   );
 
   const trEnabledSwitch = switchRow({
     id: "ao3-translation-enabled",
-    label: "Enable in-reader translation",
-    hint: "Allows readers to translate AO3 chapters inside the reader view.",
+    label: "Enable translation",
+    hint: "Allows readers to translate work titles, summaries, and chapters (local books and AO3).",
     checked: cfg.translationEnabled,
   });
   const remoteLocalSwitch = switchRow({
     id: "ao3-remote-local-models",
     label: "Allow remote local-model URLs",
-    hint: "Permits non-loopback endpoints for Ollama or LibreTranslate (e.g. a LAN GPU host).",
+    hint: "Permits non-loopback endpoints for Ollama or LibreTranslate (e.g. a LAN host).",
     checked: cfg.allowRemoteLocalModels,
   });
 
   const engineSelect = h("select", { class: "select-field", id: "ao3-default-engine" },
     ...ENGINE_OPTIONS.map((opt) => h("option", { value: opt.value, text: opt.label })),
   );
-  engineSelect.value = ENGINE_OPTIONS.some((opt) => opt.value === cfg.defaultEngine) ? cfg.defaultEngine : "none";
+  const resolvedInitial = getEngineSpec(cfg.defaultEngine)?.value
+    ?? (ENGINE_OPTIONS.some((opt) => opt.value === cfg.defaultEngine) ? cfg.defaultEngine : "none");
+  engineSelect.value = resolvedInitial;
   const engineField = h("div", { class: "field" },
     h("label", { class: "field__label", attrs: { for: "ao3-default-engine" }, text: "Admin default engine" }),
     engineSelect,
@@ -321,13 +316,13 @@ export async function renderAdminExternal({ panel, ctx }) {
     label: "Endpoint URL",
     type: "url",
     value: cfg.defaultEndpoint,
-    placeholder: "https://api.openai.com/v1",
+    placeholder: "http://127.0.0.1:5000",
   });
   const modelField = textField({
     id: "ao3-default-model",
     label: "Model name",
     value: cfg.defaultModel,
-    placeholder: "gpt-4o-mini",
+    placeholder: "e.g. gpt-4o-mini",
   });
   const apiKeyField = textField({
     id: "ao3-default-api-key",
@@ -343,7 +338,31 @@ export async function renderAdminExternal({ panel, ctx }) {
     clearKeyCheckbox,
     h("span", { text: "Clear saved API key" }),
   );
-  clearKeyRow.hidden = !cfg.hasDefaultApiKey;
+  const engineHint = h("p", { class: "field__hint" });
+
+  const syncEngineFields = () => {
+    const val = engineSelect.value;
+    const spec = getEngineSpec(val);
+    const isNone = val === "none" || !spec;
+    endpointField.wrapper.hidden = isNone;
+    modelField.wrapper.hidden = isNone || !spec.needsModel;
+    apiKeyField.wrapper.hidden = isNone || spec.apiKeyMode === "none";
+    clearKeyRow.hidden = isNone || !cfg.hasDefaultApiKey || spec.apiKeyMode === "none";
+    if (!isNone) {
+      endpointField.input.placeholder = spec.endpointPlaceholder;
+      if (spec.needsModel) modelField.input.placeholder = spec.modelPlaceholder || "Model name";
+      apiKeyField.input.placeholder = cfg.hasDefaultApiKey
+        ? "Configured (leave blank to keep)"
+        : (spec.apiKeyMode === "required" ? "Enter API key" : "Enter API key (optional)");
+      engineHint.textContent = spec.hint || "";
+      engineHint.hidden = !spec.hint;
+    } else {
+      engineHint.textContent = "Each user configures their own translation engine in Translation settings.";
+      engineHint.hidden = false;
+    }
+  };
+  syncEngineFields();
+  engineSelect.addEventListener("change", syncEngineFields);
 
   const trGrid = h("div", { class: "ao3-form-grid" },
     engineField,
@@ -351,7 +370,7 @@ export async function renderAdminExternal({ panel, ctx }) {
     modelField.wrapper,
     apiKeyField.wrapper,
   );
-  trCard.append(trEnabledSwitch.row, remoteLocalSwitch.row, trGrid, clearKeyRow);
+  trCard.append(trEnabledSwitch.row, remoteLocalSwitch.row, trGrid, engineHint, clearKeyRow);
 
   const errorBox = h("p", { class: "form-error", attrs: { role: "alert" }, hidden: true });
   const saveButton = button("Save settings", { variant: "filled", icon: "check", type: "submit" });
@@ -470,8 +489,10 @@ export async function renderAdminExternal({ panel, ctx }) {
       translation_enabled: trEnabledSwitch.input.checked,
       allow_remote_local_models: remoteLocalSwitch.input.checked,
       default_translation_engine: engineSelect.value,
-      default_translation_endpoint: String(endpointField.input.value ?? "").trim(),
-      default_translation_model: String(modelField.input.value ?? "").trim(),
+      default_translation_endpoint: engineSelect.value === "none" ? "" : String(endpointField.input.value ?? "").trim(),
+      default_translation_model: getEngineSpec(engineSelect.value)?.needsModel
+        ? String(modelField.input.value ?? "").trim()
+        : "",
       flaresolverr_mode: solverEnabledSwitch.input.checked ? "auto" : "off",
       flaresolverr_url: `http://127.0.0.1:${solverPort}`,
       flaresolverr_allow_remote: false,

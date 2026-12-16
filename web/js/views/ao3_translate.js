@@ -12,17 +12,101 @@ import { api } from "../api.js";
 import { badge, button, clear, h } from "./ui.js";
 import { ao3ErrorText } from "./ao3_session.js";
 
-const PROVIDERS = [
-  { value: "openai_compat", label: "OpenAI-compatible", placeholder: "https://api.openai.com/v1" },
-  { value: "gemini", label: "Google Gemini", placeholder: "https://generativelanguage.googleapis.com" },
-  { value: "anthropic", label: "Anthropic Claude", placeholder: "https://api.anthropic.com" },
-  { value: "nanogpt", label: "NanoGPT", placeholder: "https://nano-gpt.com/api/v1" },
-  { value: "openrouter", label: "OpenRouter", placeholder: "https://openrouter.ai/api/v1" },
-  { value: "opencode", label: "OpenCode", placeholder: "https://api.opencode.ai/v1" },
-  { value: "ollama", label: "Ollama (local)", placeholder: "http://127.0.0.1:11434" },
-  { value: "libretranslate", label: "LibreTranslate / Argos (local NMT)", placeholder: "http://127.0.0.1:5000" },
-  { value: "nllb", label: "CTranslate2 / NLLB-200 (local NMT)", placeholder: "http://127.0.0.1:5000" },
+export const TRANSLATION_ENGINES = [
+  {
+    value: "libretranslate",
+    label: "LibreTranslate / Argos (local NMT)",
+    endpointPlaceholder: "http://127.0.0.1:5000",
+    needsModel: false,
+    modelPlaceholder: "",
+    apiKeyMode: "optional",
+    hint: "Uses installed Argos language pairs — no model name needed. Leave endpoint blank for http://127.0.0.1:5000.",
+  },
+  {
+    value: "nllb",
+    label: "CTranslate2 / NLLB-200 (local NMT)",
+    endpointPlaceholder: "http://127.0.0.1:5000",
+    needsModel: false,
+    modelPlaceholder: "",
+    apiKeyMode: "optional",
+    hint: "Uses a LibreTranslate-compatible /translate endpoint — no model name needed.",
+  },
+  {
+    value: "ollama",
+    label: "Ollama (local)",
+    endpointPlaceholder: "http://127.0.0.1:11434/v1",
+    needsModel: true,
+    modelPlaceholder: "e.g. translategemma:4b, hy-mt:7b",
+    apiKeyMode: "none",
+    hint: "Requires a local Ollama server and model name.",
+  },
+  {
+    value: "openai_compat",
+    label: "OpenAI-compatible",
+    endpointPlaceholder: "https://api.openai.com/v1",
+    needsModel: true,
+    modelPlaceholder: "e.g. gpt-4o-mini",
+    apiKeyMode: "optional",
+    hint: "Any OpenAI-compatible Chat Completions endpoint.",
+  },
+  {
+    value: "gemini",
+    label: "Google Gemini",
+    endpointPlaceholder: "https://generativelanguage.googleapis.com/v1beta",
+    needsModel: true,
+    modelPlaceholder: "e.g. gemini-2.5-flash",
+    apiKeyMode: "required",
+    hint: "Requires a Google AI Studio API key and model name.",
+  },
+  {
+    value: "anthropic",
+    label: "Anthropic Claude",
+    endpointPlaceholder: "https://api.anthropic.com/v1",
+    needsModel: true,
+    modelPlaceholder: "e.g. claude-3-5-haiku-latest",
+    apiKeyMode: "required",
+    hint: "Requires an Anthropic API key and model name.",
+  },
+  {
+    value: "nanogpt",
+    label: "NanoGPT",
+    endpointPlaceholder: "https://nano-gpt.com/api/v1",
+    needsModel: true,
+    modelPlaceholder: "e.g. deepseek/deepseek-v3",
+    apiKeyMode: "required",
+    hint: "Requires a NanoGPT API key and model name.",
+  },
+  {
+    value: "openrouter",
+    label: "OpenRouter",
+    endpointPlaceholder: "https://openrouter.ai/api/v1",
+    needsModel: true,
+    modelPlaceholder: "e.g. google/gemini-2.5-flash",
+    apiKeyMode: "required",
+    hint: "Requires an OpenRouter API key and model name.",
+  },
+  {
+    value: "opencode",
+    label: "OpenCode",
+    endpointPlaceholder: "https://opencode.ai/inference/openai/v1",
+    needsModel: true,
+    modelPlaceholder: "e.g. deepseek-v3",
+    apiKeyMode: "required",
+    hint: "Requires an OpenCode API key and model name.",
+  },
 ];
+
+export function getEngineSpec(engine) {
+  const key = String(engine ?? "").trim().toLowerCase();
+  const alias = {
+    "custom-openai": "openai_compat",
+    claude: "anthropic",
+    "nano-gpt": "nanogpt",
+  }[key] ?? key;
+  return TRANSLATION_ENGINES.find((p) => p.value === alias) ?? null;
+}
+
+const PROVIDERS = TRANSLATION_ENGINES;
 
 const LANGUAGES = [
   { value: "en", label: "English (en)" },
@@ -207,9 +291,10 @@ export function openTranslateSettingsDialog(ctx, { onSaved } = {}) {
     });
 
     const providerSelect = h("select", { class: "select-field", id: "ao3-tr-provider" });
+    const initialSpec = getEngineSpec(prefs.engine) ?? PROVIDERS[0];
     for (const p of PROVIDERS) {
       const opt = h("option", { value: p.value, text: p.label });
-      if (p.value === prefs.engine) opt.selected = true;
+      if (p.value === initialSpec.value) opt.selected = true;
       providerSelect.append(opt);
     }
 
@@ -217,7 +302,7 @@ export function openTranslateSettingsDialog(ctx, { onSaved } = {}) {
       class: "text-field",
       id: "ao3-tr-endpoint",
       type: "url",
-      attrs: { placeholder: providerPlaceholder(prefs.engine) },
+      attrs: { placeholder: initialSpec.endpointPlaceholder },
     });
     endpointInput.value = prefs.endpoint;
 
@@ -225,7 +310,7 @@ export function openTranslateSettingsDialog(ctx, { onSaved } = {}) {
       class: "text-field",
       id: "ao3-tr-model",
       type: "text",
-      attrs: { placeholder: "e.g. gpt-4o-mini, gemini-2.5-flash, claude-3-5-haiku" },
+      attrs: { placeholder: initialSpec.modelPlaceholder || "Model name" },
     });
     modelInput.value = prefs.model;
 
@@ -245,9 +330,34 @@ export function openTranslateSettingsDialog(ctx, { onSaved } = {}) {
     );
     clearKeyRow.hidden = !prefs.hasApiKey;
 
-    providerSelect.addEventListener("change", () => {
-      endpointInput.placeholder = providerPlaceholder(providerSelect.value);
-    });
+    const modelFieldWrap = h("div", { class: "field" },
+      h("label", { class: "field__label", attrs: { for: "ao3-tr-model" }, text: "Model" }),
+      modelInput,
+    );
+    const apiKeyLabel = h("label", { class: "field__label", attrs: { for: "ao3-tr-apikey" }, text: "API key (encrypted at rest)" });
+    const apiKeyFieldWrap = h("div", { class: "field" },
+      h("div", { class: "ao3-row-between" },
+        apiKeyLabel,
+        prefs.hasApiKey ? badge("Configured", "ok") : null,
+      ),
+      apiKeyInput,
+      clearKeyRow,
+    );
+    const engineHint = h("p", { class: "field__hint" });
+
+    const syncProviderFields = () => {
+      const spec = getEngineSpec(providerSelect.value) ?? PROVIDERS[0];
+      endpointInput.placeholder = spec.endpointPlaceholder;
+      modelFieldWrap.hidden = !spec.needsModel;
+      if (spec.needsModel) modelInput.placeholder = spec.modelPlaceholder || "Model name";
+      apiKeyFieldWrap.hidden = spec.apiKeyMode === "none";
+      apiKeyLabel.textContent = spec.apiKeyMode === "optional"
+        ? "API key (optional, encrypted at rest)"
+        : "API key (encrypted at rest)";
+      engineHint.textContent = spec.hint || "";
+    };
+    syncProviderFields();
+    providerSelect.addEventListener("change", syncProviderFields);
 
     const overrideSection = h("div", { class: "ao3-override-box stack" },
       h("div", { class: "ao3-form-grid" },
@@ -255,23 +365,14 @@ export function openTranslateSettingsDialog(ctx, { onSaved } = {}) {
           h("label", { class: "field__label", attrs: { for: "ao3-tr-provider" }, text: "Provider override" }),
           providerSelect,
         ),
-        h("div", { class: "field" },
-          h("label", { class: "field__label", attrs: { for: "ao3-tr-model" }, text: "Model" }),
-          modelInput,
-        ),
+        modelFieldWrap,
       ),
+      engineHint,
       h("div", { class: "field" },
-        h("label", { class: "field__label", attrs: { for: "ao3-tr-endpoint" }, text: "Endpoint URL (optional for hosted providers)" }),
+        h("label", { class: "field__label", attrs: { for: "ao3-tr-endpoint" }, text: "Endpoint URL (optional — uses preset default)" }),
         endpointInput,
       ),
-      h("div", { class: "field" },
-        h("div", { class: "ao3-row-between" },
-          h("label", { class: "field__label", attrs: { for: "ao3-tr-apikey" }, text: "API key (encrypted at rest)" }),
-          prefs.hasApiKey ? badge("Configured", "ok") : null,
-        ),
-        apiKeyInput,
-        clearKeyRow,
-      ),
+      apiKeyFieldWrap,
     );
 
     const syncOverrideVisibility = () => {
@@ -339,9 +440,10 @@ export function openTranslateSettingsDialog(ctx, { onSaved } = {}) {
           glossary: parseGlossary(glossaryInput.value),
         };
         if (!useDefault.input.checked) {
+          const spec = getEngineSpec(providerSelect.value);
           payload.engine = providerSelect.value;
           payload.endpoint = String(endpointInput.value ?? "").trim();
-          payload.model = String(modelInput.value ?? "").trim();
+          payload.model = spec?.needsModel ? String(modelInput.value ?? "").trim() : "";
           const newKey = String(apiKeyInput.value ?? "").trim();
           if (newKey) payload.api_key = newKey;
           else if (clearKeyInput.checked) payload.clear_api_key = true;
@@ -367,10 +469,6 @@ export function openTranslateSettingsDialog(ctx, { onSaved } = {}) {
       saveBtn,
     );
   }
-}
-
-function providerPlaceholder(engine) {
-  return PROVIDERS.find((p) => p.value === engine)?.placeholder ?? "https://api.example.com/v1";
 }
 
 export default openTranslateSettingsDialog;
