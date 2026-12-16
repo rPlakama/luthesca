@@ -10,7 +10,7 @@
  */
 
 import { api } from "../api.js";
-import { badge, button, clear, errorState, formatCount, formatTime, h, svg } from "./ui.js";
+import { badge, button, clear, errorState, formatCount, formatTime, h, progressLinear, splitButtonMenu, svg } from "./ui.js";
 import { normalizeCollection } from "./normalize.js";
 import {
   ao3ErrorText,
@@ -21,6 +21,7 @@ import {
   renderSanitizedHtml,
   renderSessionBanner,
 } from "./ao3_session.js";
+import { openTranslateSettingsDialog } from "./ao3_translate.js";
 import { renderAuthorLinks, renderTagChip } from "./ao3_cards.js";
 import { applyWorkPalette, resolvedAppearanceMode } from "./wasm-client.js";
 
@@ -162,6 +163,128 @@ export async function renderAo3Work(ctx) {
 
   let session = normalizeSession(null);
   let work = null;
+  let showTranslatedMeta = true;
+  let translationJob = null; // { status, pct, completedChunks, totalChunks, chapterIdx }
+  let disposed = false;
+
+  const translationAllowed = () => Boolean(ctx.features?.ao3TranslationEnabled);
+
+  function onSseEvent(event) {
+    if (disposed || !work) return;
+    const detail = event?.detail;
+    if (!detail || detail.type !== "ao3_translation") return;
+    const p = detail.payload ?? {};
+    const evWorkId = String(p.work_id ?? p.ao3_work_id ?? p.workId ?? "");
+    if (evWorkId && evWorkId !== work.id) return;
+
+    const status = String(p.status ?? p.state ?? "running").toLowerCase();
+    if (status === "completed" || status === "done") {
+      const doneCh = Number(p.chapter_idx ?? p.chapterIdx ?? 1) || 1;
+      translationJob = null;
+      if (!work.translation) {
+        work.translation = {
+          targetLang: p.target_lang ?? p.targetLang ?? null,
+          title: null,
+          summaryHtml: null,
+          translatedChapters: [doneCh],
+        };
+      } else if (!work.translation.translatedChapters.includes(doneCh)) {
+        work.translation.translatedChapters = [...work.translation.translatedChapters, doneCh].sort((a, b) => a - b);
+      }
+      ctx.shell.notify(`Translation ready for “${displayTitle()}”`);
+      render();
+      return;
+    }
+    if (status === "failed" || status === "error" || status === "cancelled" || status === "canceled") {
+      translationJob = null;
+      if (status === "failed" || status === "error") {
+        ctx.shell.notify(p.error || p.message || "Translation failed", { error: true });
+      }
+      render();
+      return;
+    }
+
+    const total = Number(p.total_chunks ?? p.totalChunks ?? 0) || 0;
+    const done = Number(p.completed_chunks ?? p.completedChunks ?? 0) || 0;
+    const pctVal = p.pct !== undefined ? Number(p.pct) : (total > 0 ? Math.round((done / total) * 100) : 0);
+    translationJob = {
+      status: "running",
+      pct: Math.max(0, Math.min(100, pctVal)),
+      completedChunks: done,
+      totalChunks: total,
+      chapterIdx: Number(p.chapter_idx ?? p.chapterIdx ?? 1) || 1,
+    };
+    render();
+  }
+  window.addEventListener("luthesca:sse-event", onSseEvent);
+  ctx.onDispose(() => {
+    disposed = true;
+    window.removeEventListener("luthesca:sse-event", onSseEvent);
+  });
+
+  function hasTranslation() {
+    return Boolean(
+      work?.translation && (
+        work.translation.title
+        || work.translation.summaryHtml
+        || (work.translation.translatedChapters?.length ?? 0) > 0
+      ),
+    );
+  }
+
+  function hasTranslatedMeta() {
+    return Boolean(work?.translation && (work.translation.title || work.translation.summaryHtml));
+  }
+
+  function displayTitle() {
+    if (showTranslatedMeta && work?.translation?.title) return work.translation.title;
+    return work?.title ?? "AO3 Work";
+  }
+
+  async function startWorkTranslation(chapterIdx) {
+    if (!work) return;
+    translationJob = { status: "running", pct: 0, completedChunks: 0, totalChunks: 0, chapterIdx };
+    render();
+    try {
+      const res = await api.ao3.translation.translateWork(work.id, { chapter_idx: chapterIdx });
+      if (res?.translation) {
+        const normalized = normalizeAo3Work({ work: { id: work.id, title: work.title }, translation: res.translation });
+        work.translation = normalized?.translation ?? work.translation;
+        showTranslatedMeta = true;
+        ctx.setTitle(displayTitle());
+      }
+      const prog = res?.progress;
+      if (!prog || prog.state === "done" || prog.status === "completed") {
+        translationJob = null;
+        ctx.shell.notify("Work translation ready");
+      } else {
+        translationJob = {
+          status: "running",
+          pct: Number(prog.pct) || 0,
+          completedChunks: Number(prog.completed_chunks ?? prog.done_blocks ?? 0) || 0,
+          totalChunks: Number(prog.total_chunks ?? prog.total_blocks ?? 0) || 0,
+          chapterIdx: Number(prog.chapter_idx ?? chapterIdx) || chapterIdx,
+        };
+      }
+      render();
+    } catch (error) {
+      translationJob = null;
+      ctx.shell.notify(ao3ErrorText(error), { error: true });
+      render();
+    }
+  }
+
+  async function cancelWorkTranslation() {
+    if (!work) return;
+    try {
+      await api.ao3.translation.cancelWork(work.id);
+      translationJob = null;
+      ctx.shell.notify("Translation cancelled");
+      render();
+    } catch (error) {
+      ctx.shell.notify(ao3ErrorText(error), { error: true });
+    }
+  }
 
   async function load({ refresh = false } = {}) {
     clear(page);
@@ -193,32 +316,109 @@ export async function renderAo3Work(ctx) {
       return;
     }
 
-    ctx.setTitle(work.title);
+    ctx.setTitle(displayTitle());
     render();
   }
 
   function render() {
     clear(page);
     const writesAllowed = Boolean(ctx.features?.ao3WritesEnabled && session.usable);
+    const translated = hasTranslation();
+    const translatedMeta = hasTranslatedMeta();
+    const isTranslating = translationJob?.status === "running" || translationJob?.status === "queued";
+    const activeTitle = displayTitle();
+    const trLang = work.translation?.targetLang ?? null;
 
     const banner = renderSessionBanner(session, ctx);
     if (banner) page.append(banner);
 
     const resumeChapter = Number(work.progress?.chapter_idx ?? work.progress?.chapterIdx ?? 0) || 0;
-    const readHref = resumeChapter > 1
-      ? `/ao3/read/${encodeURIComponent(work.id)}/${resumeChapter}`
-      : `/ao3/read/${encodeURIComponent(work.id)}/1`;
+    const targetChapter = resumeChapter > 1 ? resumeChapter : 1;
+    const readHref = `/ao3/read/${encodeURIComponent(work.id)}/${targetChapter}`;
+    const readOriginalHref = `${readHref}?lang=original`;
     const readLabel = resumeChapter > 1 ? `Continue Ch. ${resumeChapter}` : "Read now";
 
-    const refreshBtn = button("Refresh from AO3", {
-      variant: "outlined",
-      icon: "refresh",
-      onClick: () => load({ refresh: true }),
+    const readMenuItems = [];
+    if (translated) {
+      const origLabel = work.language
+        ? `Original Language (${work.language})`
+        : "Original Language";
+      readMenuItems.push({
+        value: "read-original",
+        label: origLabel,
+        icon: "book",
+        onSelect: () => ctx.navigate(readOriginalHref),
+      });
+    }
+    if (translatedMeta) {
+      readMenuItems.push({
+        value: "toggle-meta-lang",
+        label: showTranslatedMeta ? "Show original title & summary" : "Show translated title & summary",
+        icon: "switch",
+        onSelect: () => {
+          showTranslatedMeta = !showTranslatedMeta;
+          ctx.setTitle(displayTitle());
+          render();
+        },
+      });
+    }
+    if (translationAllowed()) {
+      if (readMenuItems.length > 0) readMenuItems.push({ divider: true });
+      if (isTranslating) {
+        readMenuItems.push({
+          value: "cancel-translate",
+          label: "Cancel translation",
+          icon: "close",
+          destructive: true,
+          onSelect: () => void cancelWorkTranslation(),
+        });
+      } else {
+        readMenuItems.push({
+          value: "translate",
+          label: translated ? "Retranslate work" : "Translate work",
+          icon: "translate",
+          onSelect: () => void startWorkTranslation(targetChapter),
+        });
+      }
+      readMenuItems.push({
+        value: "translate-settings",
+        label: "Translation settings…",
+        icon: "settings",
+        onSelect: () => openTranslateSettingsDialog(ctx, { onSaved: () => void load() }),
+      });
+    }
+    if (readMenuItems.length > 0) readMenuItems.push({ divider: true });
+    readMenuItems.push(
+      {
+        value: "collect",
+        label: "Add to collection",
+        icon: "collections",
+        onSelect: () => openAddToCollectionDialog(ctx, work),
+      },
+      {
+        value: "refresh",
+        label: "Refresh from AO3",
+        icon: "refresh",
+        onSelect: () => void load({ refresh: true }),
+      },
+    );
+
+    const readSplit = splitButtonMenu({
+      id: `ao3-read-menu-${work.id}`,
+      variant: "filled",
+      size: "m",
+      groupLabel: "Reading and translation actions",
+      triggerLabel: "More reading & translation options",
+      mainLabel: readLabel,
+      mainIcon: "play",
+      onMainClick: () => ctx.navigate(readHref),
+      items: readMenuItems,
     });
-    const collectBtn = button("Add to collection", {
-      variant: "outlined",
-      icon: "collections",
-      onClick: () => openAddToCollectionDialog(ctx, work),
+
+    const titleEl = h("h1", {
+      class: "page-title",
+      text: activeTitle,
+      attrs: { lang: showTranslatedMeta && work.translation?.title && trLang ? trLang : null },
     });
 
     const header = h("header", { class: "page-header" },
@@ -228,18 +428,36 @@ export async function renderAo3Work(ctx) {
           work.rating ? badge(work.rating) : null,
           work.complete === true ? badge("Complete", "ok") : (work.complete === false ? badge("In progress", "warn") : null),
           work.restricted ? badge("Restricted", "warn") : null,
+          translated && showTranslatedMeta ? badge(trLang ? `Translated · ${trLang}` : "Translated", "primary") : null,
         ),
-        h("h1", { class: "page-title", text: work.title }),
+        titleEl,
         renderAuthorLinks(work.authors, { className: "page-subtitle" }),
       ),
-      h("div", { class: "page-actions" },
+      h("div", { class: "page-actions ao3-work-actions" },
         button("Back", { variant: "text", icon: "back", onClick: () => ctx.navigate("/ao3") }),
-        button(readLabel, { variant: "filled", icon: "play", onClick: () => ctx.navigate(readHref) }),
-        collectBtn,
-        refreshBtn,
+        readSplit.owner,
       ),
     );
     page.append(header);
+
+    if (isTranslating) {
+      const chunkText = translationJob.totalChunks
+        ? ` (${translationJob.completedChunks}/${translationJob.totalChunks} blocks)`
+        : "";
+      page.append(
+        h("div", { class: "ao3-tr-banner", attrs: { role: "status" } },
+          h("div", { class: "ao3-tr-banner__progress" },
+            h("span", { text: `Translating work & chapter ${translationJob.chapterIdx}${chunkText}…` }),
+            progressLinear(translationJob.pct, "Translation progress"),
+          ),
+          button("Cancel", {
+            variant: "outlined",
+            icon: "close",
+            onClick: () => void cancelWorkTranslation(),
+          }),
+        ),
+      );
+    }
 
     // Stats strip
     const chaptersText = work.expectedChapters
@@ -265,10 +483,16 @@ export async function renderAo3Work(ctx) {
       page.append(h("p", { class: "field__hint", text: "Sign in to AO3 to send kudos, bookmark, subscribe, or mark this work for later." }));
     }
 
-    // Summary
-    if (work.summary) {
-      const summaryBody = h("div", { class: "ao3-prose-snippet" });
-      renderSanitizedHtml(summaryBody, work.summary);
+    // Summary (shows translated summary when available and active)
+    const activeSummary = (showTranslatedMeta && work.translation?.summaryHtml)
+      ? work.translation.summaryHtml
+      : work.summary;
+    if (activeSummary) {
+      const summaryBody = h("div", {
+        class: "ao3-prose-snippet",
+        attrs: { lang: showTranslatedMeta && work.translation?.summaryHtml && trLang ? trLang : null },
+      });
+      renderSanitizedHtml(summaryBody, activeSummary);
       page.append(
         h("section", { class: "settings-card", attrs: { "aria-label": "Summary" } },
           h("h2", { class: "settings-card__title", text: "Summary" }),
@@ -325,13 +549,113 @@ export async function renderAo3Work(ctx) {
 
   function buildWriteBar() {
     const bar = h("section", { class: "ao3-write-bar", attrs: { "aria-label": "AO3 reader actions" } });
+    const hasBookmark = Boolean(work.userState.bookmarkId);
 
-    const kudosBtn = button(work.userState.kudosed ? "Kudos sent" : "Kudos", {
+    let kudosBusy = false;
+    const writeItems = [
+      {
+        value: "subscribe",
+        label: work.userState.subscribed ? "Unsubscribe" : "Subscribe",
+        icon: "bookmark",
+        trailing: work.userState.subscribed ? "On" : null,
+        onSelect: async () => {
+          try {
+            if (work.userState.subscribed) {
+              const res = await api.ao3.unsubscribe(work.id);
+              work.userState.subscribed = false;
+              ctx.shell.notify(res?.message || "Unsubscribed from work");
+            } else {
+              const res = await api.ao3.subscribe(work.id, { title: work.title });
+              work.userState.subscribed = true;
+              ctx.shell.notify(res?.outcome?.message || "Subscribed to work");
+            }
+            render();
+          } catch (error) {
+            ctx.shell.notify(ao3ErrorText(error), { error: true });
+          }
+        },
+      },
+      {
+        value: "later",
+        label: work.userState.markedForLater ? "Mark as Read" : "Mark for Later",
+        icon: "history",
+        trailing: work.userState.markedForLater ? "Saved" : null,
+        onSelect: async () => {
+          try {
+            if (work.userState.markedForLater) {
+              await api.ao3.markAsRead(work.id);
+              work.userState.markedForLater = false;
+              ctx.shell.notify("Marked as read on AO3");
+            } else {
+              await api.ao3.markForLater(work.id);
+              work.userState.markedForLater = true;
+              ctx.shell.notify("Marked for later on AO3");
+            }
+            render();
+          } catch (error) {
+            ctx.shell.notify(ao3ErrorText(error), { error: true });
+          }
+        },
+      },
+      {
+        value: "bookmark",
+        label: hasBookmark ? "Edit Bookmark" : "Bookmark",
+        icon: "bookmark",
+        trailing: hasBookmark ? "Saved" : null,
+        onSelect: () => openBookmarkDialog(ctx, work, {
+          onChanged: (out) => {
+            work.userState.bookmarkId = out?.bookmark_id ?? out?.id ?? work.userState.bookmarkId ?? "saved";
+            if (out?.bookmark) work.userState.bookmark = out.bookmark;
+            render();
+          },
+        }),
+      },
+    ];
+
+    if (hasBookmark) {
+      writeItems.push(
+        { divider: true },
+        {
+          value: "delete-bookmark",
+          label: "Remove Bookmark",
+          icon: "trash",
+          destructive: true,
+          onSelect: async () => {
+            const confirmed = await confirmActionDialog({
+              title: "Delete AO3 bookmark",
+              targetLabel: `Target work: “${work.title}” (#${work.id})`,
+              message: "This will permanently remove your bookmark for this work on AO3.",
+              confirmText: "Delete bookmark",
+              destructive: true,
+            });
+            if (!confirmed.confirmed) return;
+            try {
+              await api.ao3.deleteBookmark(work.userState.bookmarkId);
+              work.userState.bookmarkId = null;
+              work.userState.bookmark = null;
+              ctx.shell.notify("AO3 bookmark removed");
+              render();
+            } catch (error) {
+              ctx.shell.notify(ao3ErrorText(error), { error: true });
+            }
+          },
+        },
+      );
+    }
+
+    const writeSplit = splitButtonMenu({
+      id: `ao3-write-menu-${work.id}`,
       variant: work.userState.kudosed ? "tonal" : "outlined",
-      icon: "check",
-      attrs: { disabled: work.userState.kudosed ? "" : null },
-      onClick: async () => {
-        kudosBtn.disabled = true;
+      size: "m",
+      groupLabel: "AO3 reader actions",
+      triggerLabel: "More AO3 actions (Subscribe, Mark for Later, Bookmark)",
+      mainLabel: work.userState.kudosed ? "Kudos sent" : "Kudos",
+      mainIcon: "check",
+      mainDisabled: work.userState.kudosed,
+      onMainClick: async () => {
+        if (kudosBusy || work.userState.kudosed) return;
+        kudosBusy = true;
+        writeSplit.mainBtn.disabled = true;
         try {
           const res = await api.ao3.kudos(work.id);
           const already = Boolean(res?.outcome?.already);
@@ -341,99 +665,14 @@ export async function renderAo3Work(ctx) {
           render();
         } catch (error) {
           ctx.shell.notify(ao3ErrorText(error), { error: true });
-          kudosBtn.disabled = false;
+          writeSplit.mainBtn.disabled = false;
+          kudosBusy = false;
         }
       },
+      items: writeItems,
     });
 
-    const subBtn = button(work.userState.subscribed ? "Unsubscribe" : "Subscribe", {
-      variant: work.userState.subscribed ? "tonal" : "outlined",
-      icon: "bookmark",
-      onClick: async () => {
-        subBtn.disabled = true;
-        try {
-          if (work.userState.subscribed) {
-            const res = await api.ao3.unsubscribe(work.id);
-            work.userState.subscribed = false;
-            ctx.shell.notify(res?.message || "Unsubscribed from work");
-          } else {
-            const res = await api.ao3.subscribe(work.id, { title: work.title });
-            work.userState.subscribed = true;
-            ctx.shell.notify(res?.outcome?.message || "Subscribed to work");
-          }
-          render();
-        } catch (error) {
-          ctx.shell.notify(ao3ErrorText(error), { error: true });
-          subBtn.disabled = false;
-        }
-      },
-    });
-
-    const laterBtn = button(work.userState.markedForLater ? "Mark as Read" : "Mark for Later", {
-      variant: work.userState.markedForLater ? "tonal" : "outlined",
-      icon: "history",
-      onClick: async () => {
-        laterBtn.disabled = true;
-        try {
-          if (work.userState.markedForLater) {
-            await api.ao3.markAsRead(work.id);
-            work.userState.markedForLater = false;
-            ctx.shell.notify("Marked as read on AO3");
-          } else {
-            await api.ao3.markForLater(work.id);
-            work.userState.markedForLater = true;
-            ctx.shell.notify("Marked for later on AO3");
-          }
-          render();
-        } catch (error) {
-          ctx.shell.notify(ao3ErrorText(error), { error: true });
-          laterBtn.disabled = false;
-        }
-      },
-    });
-
-    const hasBookmark = Boolean(work.userState.bookmarkId);
-    const bookmarkBtn = button(hasBookmark ? "Edit Bookmark" : "Bookmark", {
-      variant: hasBookmark ? "tonal" : "outlined",
-      icon: "bookmark",
-      onClick: () => openBookmarkDialog(ctx, work, {
-        onChanged: (out) => {
-          work.userState.bookmarkId = out?.bookmark_id ?? out?.id ?? work.userState.bookmarkId ?? "saved";
-          if (out?.bookmark) work.userState.bookmark = out.bookmark;
-          render();
-        },
-      }),
-    });
-
-    bar.append(kudosBtn, subBtn, laterBtn, bookmarkBtn);
-
-    if (hasBookmark) {
-      const delBmBtn = button("Remove Bookmark", {
-        variant: "text",
-        icon: "trash",
-        onClick: async () => {
-          const confirmed = await confirmActionDialog({
-            title: "Delete AO3 bookmark",
-            targetLabel: `Target work: “${work.title}” (#${work.id})`,
-            message: "This will permanently remove your bookmark for this work on AO3.",
-            confirmText: "Delete bookmark",
-            destructive: true,
-          });
-          if (!confirmed.confirmed) return;
-          try {
-            await api.ao3.deleteBookmark(work.userState.bookmarkId);
-            work.userState.bookmarkId = null;
-            work.userState.bookmark = null;
-            ctx.shell.notify("AO3 bookmark removed");
-            render();
-          } catch (error) {
-            ctx.shell.notify(ao3ErrorText(error), { error: true });
-          }
-        },
-      });
-      bar.append(delBmBtn);
-    }
-
+    bar.append(writeSplit.owner);
     return bar;
   }
 

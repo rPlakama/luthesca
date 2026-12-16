@@ -23,6 +23,10 @@ pub(super) fn router() -> Router<AppState> {
             get(get_prefs).patch(patch_prefs),
         )
         .route(
+            "/api/v1/ao3/works/{id}/translate",
+            post(translate_work).delete(cancel_work_translation),
+        )
+        .route(
             "/api/v1/ao3/works/{id}/chapters/{idx}/translate",
             post(start_translation).delete(cancel_translation),
         )
@@ -152,6 +156,41 @@ fn prefs_response(prefs: &TranslationPrefsView, cfg: &luthesca_ao3::Ao3Config) -
         },
         "admin_default_engine": admin_default_engine,
     })
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct TranslateWorkBody {
+    chapter_idx: Option<usize>,
+}
+
+async fn translate_work(
+    Extension(services): Extension<Arc<Services>>,
+    Authenticated(session): Authenticated,
+    Path(work_id): Path<String>,
+    body: Option<Json<TranslateWorkBody>>,
+) -> Result<Json<Value>, ApiError> {
+    let svc = services.ao3.service().await?;
+    let aid = services.ao3.ao3_account_id(&session.account.id);
+    let chapter_idx = body.and_then(|Json(b)| b.chapter_idx);
+    let (translation, progress) = svc
+        .translate_work(aid, &work_id, chapter_idx)
+        .await
+        .map_err(|e| map_ao3_error("ao3 translate work", e))?;
+    Ok(Json(json!({
+        "translation": translation,
+        "progress": progress.as_ref().map(translation_progress_payload),
+    })))
+}
+
+async fn cancel_work_translation(
+    Extension(services): Extension<Arc<Services>>,
+    Authenticated(session): Authenticated,
+    Path(_work_id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let svc = services.ao3.service().await?;
+    let aid = services.ao3.ao3_account_id(&session.account.id);
+    let cancelled = svc.cancel_translation(aid);
+    Ok(Json(json!({ "ok": true, "cancelled": cancelled })))
 }
 
 async fn start_translation(

@@ -627,6 +627,13 @@
   font: var(--md-sys-typescale-label-small);
 }
 
+.ao3-work-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
 .ao3-write-bar {
   display: flex;
   flex-wrap: wrap;

@@ -116,7 +116,13 @@ export async function renderAo3Reader(ctx) {
     1,
     Number(ctx.params.chapter ?? ctx.query?.chapter ?? work.progress?.chapter_idx ?? work.progress?.chapterIdx ?? 1) || 1,
   );
-  let showTranslated = false;
+  const preferOriginal = String(ctx.query?.lang ?? "").toLowerCase() === "original";
+  let showTranslated = !preferOriginal && Boolean(
+    work.translation?.translatedChapters?.includes(currentChapter)
+    || work.translation?.title
+    || work.translation?.summaryHtml,
+  );
+  let userChoseLang = preferOriginal;
   let translationJob = null; // { status, pct, completedChunks, totalChunks, targetLang, error }
   let lastProgress = null;
   let readerHandle = null;
@@ -493,6 +499,9 @@ export async function renderAo3Reader(ctx) {
     if (method === "GET" && chMatch) {
       const idx = Number(chMatch[1]) || 1;
       const ch = await loadChapterData(idx);
+      if (!userChoseLang && ch.translatedHtml) {
+        showTranslated = true;
+      }
       const html = (showTranslated && ch.translatedHtml) ? ch.translatedHtml : ch.bodyHtml;
       if (idx === currentChapter) {
         syncNotesPanel();
@@ -564,6 +573,7 @@ export async function renderAo3Reader(ctx) {
 
   async function toggleTranslationView(nextTranslated) {
     const anchor = readerHandle?.getAnchor?.() ?? null;
+    userChoseLang = true;
     showTranslated = Boolean(nextTranslated);
     await mountEngine({
       chapterIdx: currentChapter,

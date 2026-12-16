@@ -20,7 +20,8 @@ const PROVIDERS = [
   { value: "openrouter", label: "OpenRouter", placeholder: "https://openrouter.ai/api/v1" },
   { value: "opencode", label: "OpenCode", placeholder: "https://api.opencode.ai/v1" },
   { value: "ollama", label: "Ollama (local)", placeholder: "http://127.0.0.1:11434" },
-  { value: "libretranslate", label: "LibreTranslate", placeholder: "http://127.0.0.1:5000" },
+  { value: "libretranslate", label: "LibreTranslate / Argos (local NMT)", placeholder: "http://127.0.0.1:5000" },
+  { value: "nllb", label: "CTranslate2 / NLLB-200 (local NMT)", placeholder: "http://127.0.0.1:5000" },
 ];
 
 const LANGUAGES = [

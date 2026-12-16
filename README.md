@@ -49,6 +49,22 @@ nix run .#default -- --config /path/to/env.yaml
 └── scripts/              # WASM build, modularity, visual & E2E gates
 ```
 
+## Machine Translation (AO3)
+
+AO3 work translation (title, summary/description, and chapters) supports local, non-LLM neural machine translation via **LibreTranslate** (Argos Translate / CTranslate2 INT8 on CPU — no GPU required).
+
+- **NixOS setup (ZH → EN focus)**:
+  ```nix
+  services.libretranslate = {
+    enable = true;
+    host = "127.0.0.1";
+    port = 5000;
+    extraArgs = [ "--load-only" "zh,en" ];
+  };
+  ```
+- **Hardware & caching**: With only `zh,en` loaded, LibreTranslate uses ~0.6–1 GB RAM and runs at ~60–120 words/s on a 4-core AVX2 CPU (e.g. Intel Core i5-7600). Translated work titles, summaries, and chapter blocks are cached in `ao3.db` (`ao3_translation_cache`), so each block is only translated once.
+- **Enabling in Luthesca**: Open **Admin → External → AO3**, enable AO3 and translation, and set the default engine to **LibreTranslate** (`http://127.0.0.1:5000`). Users can then translate works from the **Read now** split-button dropdown on AO3 work pages and configure their target language (e.g. `en`) under **Translation settings**.
+
 ## Quality Gates
 
 ```sh

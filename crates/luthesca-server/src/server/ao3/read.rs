@@ -543,11 +543,17 @@ async fn get_work(
     let pool = svc.db().pool();
     let progress = load_work_progress(pool, aid, &work.ao3_id).await;
     let user_state = load_work_user_state(pool, aid, &work.ao3_id).await;
+    let translation = svc
+        .get_cached_work_translation(aid, &work.ao3_id, &work.title, work.summary.as_deref())
+        .await
+        .ok()
+        .flatten();
 
     Ok(Json(json!({
         "work": work,
         "progress": progress,
         "user_state": user_state,
+        "translation": translation,
     })))
 }
 

@@ -239,65 +239,91 @@ impl TranslationEngine {
                 false,
             ));
         };
+        let source_code = req
+            .source_hint
+            .and_then(super::languages::from_declared)
+            .and_then(|l| l.libre_code())
+            .unwrap_or("auto");
+
         let mut results = Vec::with_capacity(req.blocks.len());
         for block in req.blocks {
-            let mut payload = json!({
-                "q": block,
-                "source": "auto",
-                "target": target_code,
-                "format": "html",
-            });
-            if let Some(key) = &self.api_key
-                && let Some(obj) = payload.as_object_mut()
-            {
-                obj.insert("api_key".into(), Value::String(key.expose().to_string()));
-            }
-            let response = self
-                .http
-                .post(endpoint_path(&self.endpoint, "translate"))
-                .header(reqwest::header::ACCEPT, "application/json")
-                .json(&payload)
-                .send()
+            let fmt = if block.contains('<') { "html" } else { "text" };
+            let translated = match self
+                .post_libre_block(block, source_code, target_code, fmt)
                 .await
-                .map_err(|e| {
-                    (
-                        Ao3Error::TranslationUnavailable(format!("LibreTranslate failed: {e}")),
-                        true,
-                    )
-                })?;
-            let status = response.status().as_u16();
-            let text = read_capped(response).await.map_err(|e| (e, false))?;
-            if !(200..300).contains(&status) {
-                let retryable = status == 429 || status >= 500;
-                return Err((
-                    Ao3Error::TranslationFailed(provider_error_message(
-                        &text,
-                        status,
-                        self.api_key.as_ref(),
-                    )),
-                    retryable,
-                ));
-            }
-            let value: Value = serde_json::from_str(&text).map_err(|_| {
-                (
-                    Ao3Error::TranslationFailed("LibreTranslate returned invalid JSON".into()),
-                    false,
-                )
-            })?;
-            let translated = value
-                .get("translatedText")
-                .and_then(Value::as_str)
-                .ok_or_else(|| {
-                    (
-                        Ao3Error::TranslationMalformed(
-                            "LibreTranslate missing translatedText".into(),
-                        ),
-                        false,
-                    )
-                })?;
-            results.push(translated.to_string());
+            {
+                Ok(text) => text,
+                // Some LibreTranslate/NLLB servers expose Portuguese as `pt` rather than `pb`.
+                Err((_, false)) if target_code == "pb" => {
+                    self.post_libre_block(block, source_code, "pt", fmt).await?
+                }
+                Err(err) => return Err(err),
+            };
+            results.push(translated);
         }
         Ok(results)
+    }
+
+    async fn post_libre_block(
+        &self,
+        block: &str,
+        source_code: &str,
+        target_code: &str,
+        format: &str,
+    ) -> std::result::Result<String, (Ao3Error, bool)> {
+        let mut payload = json!({
+            "q": block,
+            "source": source_code,
+            "target": target_code,
+            "format": format,
+        });
+        if let Some(key) = &self.api_key
+            && let Some(obj) = payload.as_object_mut()
+        {
+            obj.insert("api_key".into(), Value::String(key.expose().to_string()));
+        }
+        let response = self
+            .http
+            .post(endpoint_path(&self.endpoint, "translate"))
+            .header(reqwest::header::ACCEPT, "application/json")
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|e| {
+                (
+                    Ao3Error::TranslationUnavailable(format!("LibreTranslate failed: {e}")),
+                    true,
+                )
+            })?;
+        let status = response.status().as_u16();
+        let text = read_capped(response).await.map_err(|e| (e, false))?;
+        if !(200..300).contains(&status) {
+            let retryable = status == 429 || status >= 500;
+            return Err((
+                Ao3Error::TranslationFailed(provider_error_message(
+                    &text,
+                    status,
+                    self.api_key.as_ref(),
+                )),
+                retryable,
+            ));
+        }
+        let value: Value = serde_json::from_str(&text).map_err(|_| {
+            (
+                Ao3Error::TranslationFailed("LibreTranslate returned invalid JSON".into()),
+                false,
+            )
+        })?;
+        value
+            .get("translatedText")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| {
+                (
+                    Ao3Error::TranslationMalformed("LibreTranslate missing translatedText".into()),
+                    false,
+                )
+            })
     }
 }
 

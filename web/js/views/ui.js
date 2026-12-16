@@ -9,8 +9,11 @@
  * No bundler, no framework, no inline scripts.
  */
 
+import { initMenus, initSplitButtons } from "../components.js";
+
 const SVG_NS = "http://www.w3.org/2000/svg";
 const XLINK_NS = "http://www.w3.org/1999/xlink";
+let splitMenuSeq = 0;
 
 /** Create an element. Props: class, text, attrs, dataset, style (CSSOM), on. */
 export function h(tag, props = {}, ...children) {
@@ -118,6 +121,105 @@ export function button(label, options = {}) {
   });
   if (options.icon) element.prepend(svg(options.icon));
   return element;
+}
+
+/**
+ * Shared Material 3 Expressive Split Button + Popover `.rounded-menu` builder.
+ *
+ * Reuses the canonical `.split-button` and `.rounded-menu` styling and
+ * `components.js` keyboard/anchor/popover wiring.
+ */
+export function splitButtonMenu({
+  id,
+  variant = "filled",
+  size = "m",
+  className = "",
+  groupLabel = "Actions",
+  triggerLabel = "More actions",
+  menuLabel = groupLabel,
+  mainLabel,
+  mainIcon = null,
+  mainDisabled = false,
+  onMainClick,
+  items = [],
+} = {}) {
+  splitMenuSeq += 1;
+  const menuId = id || `split-menu-${splitMenuSeq}`;
+
+  const split = h("div", {
+    class: `split-button split-button--${variant}${className ? ` ${className}` : ""}`,
+    attrs: {
+      "data-size": size,
+      role: "group",
+      "aria-label": groupLabel,
+    },
+  });
+
+  const mainBtn = h("button", {
+    class: "split-button__main",
+    type: "button",
+    attrs: { disabled: mainDisabled ? "" : null },
+    on: onMainClick ? { click: onMainClick } : {},
+  });
+  if (mainIcon) mainBtn.append(svg(mainIcon));
+  mainBtn.append(h("span", { class: "split-button__label", text: String(mainLabel ?? "") }));
+
+  const triggerBtn = h("button", {
+    class: "split-button__trigger",
+    type: "button",
+    attrs: {
+      "data-menu-trigger": "",
+      "aria-haspopup": "menu",
+      "aria-expanded": "false",
+      "aria-controls": menuId,
+      "aria-label": triggerLabel,
+    },
+  }, svg("chevron", "split-button__chevron"));
+
+  split.append(mainBtn, triggerBtn);
+
+  const menu = h("div", {
+    class: "rounded-menu",
+    id: menuId,
+    popover: "",
+    attrs: { role: "menu", "aria-label": menuLabel },
+  });
+
+  const handlers = new Map();
+  for (const entry of items) {
+    if (!entry) continue;
+    if (entry.divider) {
+      menu.append(h("hr", { class: "menu-divider", attrs: { role: "separator" } }));
+      continue;
+    }
+    const itemBtn = h("button", {
+      class: `menu-item${entry.destructive ? " menu-item--danger" : ""}${entry.active ? " is-active" : ""}`,
+      type: "button",
+      attrs: {
+        role: "menuitem",
+        "data-value": entry.value,
+        tabindex: "-1",
+        "aria-disabled": entry.disabled ? "true" : null,
+      },
+    });
+    if (entry.icon) itemBtn.append(svg(entry.icon, "menu-item__icon"));
+    itemBtn.append(h("span", { class: "menu-item__text", text: String(entry.label ?? "") }));
+    if (entry.trailing) {
+      itemBtn.append(h("span", { class: "menu-item__shortcut", text: String(entry.trailing) }));
+    }
+    if (typeof entry.onSelect === "function") handlers.set(entry.value, entry.onSelect);
+    menu.append(itemBtn);
+  }
+
+  menu.addEventListener("menuitemselect", (event) => {
+    const fn = handlers.get(event.detail?.value);
+    if (fn) void fn(event);
+  });
+
+  const owner = h("div", { class: "menu-owner" }, split, menu);
+  initSplitButtons(owner);
+  initMenus(owner);
+  return { owner, split, mainBtn, triggerBtn, menu };
 }
 
 /* ------------------------------------------------------------------------- */

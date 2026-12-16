@@ -545,7 +545,8 @@ export async function renderSeriesDetail(ctx) {
 
       if (expanded) void populateDrawer();
 
-      row.append(selectLabel, link, readBtn, expandBtn, overflow);
+      const actions = h("div", { class: "series-work__actions" }, readBtn, expandBtn, overflow);
+      row.append(selectLabel, link, actions);
       item.append(row, drawer);
       return item;
     }

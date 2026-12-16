@@ -20,7 +20,8 @@ const ENGINE_OPTIONS = [
   { value: "openrouter", label: "OpenRouter" },
   { value: "opencode", label: "OpenCode" },
   { value: "ollama", label: "Ollama (local)" },
-  { value: "libretranslate", label: "LibreTranslate" },
+  { value: "libretranslate", label: "LibreTranslate / Argos (local NMT)" },
+  { value: "nllb", label: "CTranslate2 / NLLB-200 (local NMT)" },
 ];
 
 function parseLocalPort(url) {

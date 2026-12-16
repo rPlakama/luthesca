@@ -130,11 +130,20 @@ pub const PRESETS: &[TranslationPreset] = &[
     },
     TranslationPreset {
         id: "libretranslate",
-        label: "LibreTranslate (local)",
+        label: "LibreTranslate / Argos (local NMT)",
         family: EngineFamily::Local,
         protocol: Protocol::LibreTranslate,
         endpoint: "http://127.0.0.1:5000",
-        model_hint: "ignored (uses installed Argos/NLLB models)",
+        model_hint: "ignored (uses installed Argos/NMT models)",
+        key_required: false,
+    },
+    TranslationPreset {
+        id: "nllb",
+        label: "CTranslate2 / NLLB-200 (local NMT)",
+        family: EngineFamily::Local,
+        protocol: Protocol::LibreTranslate,
+        endpoint: "http://127.0.0.1:5000",
+        model_hint: "ignored (LibreTranslate-compatible /translate API)",
         key_required: false,
     },
 ];

@@ -3,7 +3,11 @@
 use tokio::sync::broadcast;
 
 use crate::error::{Ao3Error, Result};
-use crate::translate::jobs::{TranslationProgress, load_cached_chapter_translation};
+use crate::translate::engine::TranslationEngine;
+use crate::translate::jobs::{
+    TranslationProgress, WorkTranslation, load_cached_chapter_translation,
+    load_cached_work_translation, translate_work_metadata,
+};
 use crate::translate::prefs::{
     TranslationPrefsUpdate, TranslationPrefsView, load_prefs_view, resolve_prefs, save_prefs,
 };
@@ -107,6 +111,117 @@ impl Ao3Service {
             &prefs.engine_key(),
         )
         .await
+    }
+
+    /// Loads cached work metadata translation (title + summary) and translated
+    /// chapter indices for `account_id`'s current prefs.
+    pub async fn get_cached_work_translation(
+        &self,
+        account_id: i64,
+        work_id: &str,
+        title: &str,
+        summary_html: Option<&str>,
+    ) -> Result<Option<WorkTranslation>> {
+        let cfg = self.config();
+        let prefs = resolve_prefs(
+            self.db.pool(),
+            self.cipher.as_ref(),
+            account_id,
+            cfg.default_translation.as_ref(),
+        )
+        .await?;
+        load_cached_work_translation(
+            self.db.pool(),
+            work_id,
+            title,
+            summary_html,
+            prefs.target.bcp47,
+            &prefs.engine_key(),
+        )
+        .await
+    }
+
+    /// Translates work metadata (title + summary/description) immediately and
+    /// optionally starts a background translation job for `chapter_idx` (defaults
+    /// to chapter 1).
+    pub async fn translate_work(
+        &self,
+        account_id: i64,
+        work_id: &str,
+        chapter_idx: Option<usize>,
+    ) -> Result<(WorkTranslation, Option<TranslationProgress>)> {
+        let cfg = self.ensure_enabled()?;
+        if !cfg.translation_enabled {
+            return Err(Ao3Error::TranslationDisabled);
+        }
+        let work = self.get_work(Some(account_id), work_id, false).await?;
+        let prefs = resolve_prefs(
+            self.db.pool(),
+            self.cipher.as_ref(),
+            account_id,
+            cfg.default_translation.as_ref(),
+        )
+        .await?;
+        let engine = TranslationEngine::from_prefs(&prefs, cfg.translation_allow_remote)?;
+
+        let work_meta = WorkMetadataContext {
+            title: work.title.clone(),
+            fandoms: work.fandoms.clone(),
+            characters: work.characters.clone(),
+            relationships: work.relationships.clone(),
+        };
+
+        let (translated_title, translated_summary) = translate_work_metadata(
+            self.db.pool(),
+            &engine,
+            &prefs,
+            &work.ao3_id,
+            &work.title,
+            work.summary.as_deref(),
+            work.language.as_deref(),
+            Some(&work_meta),
+        )
+        .await?;
+
+        let target_chapter = chapter_idx.unwrap_or(1).max(1);
+        let progress = if let Some(chapter) = work
+            .chapters
+            .iter()
+            .find(|c| c.index == target_chapter)
+            .or_else(|| work.chapters.first())
+        {
+            Some(self.translation.start_chapter_job(
+                self.db.pool().clone(),
+                account_id,
+                work.ao3_id.clone(),
+                i64::try_from(chapter.index).unwrap_or(1),
+                chapter.body_html.clone(),
+                work.language.clone(),
+                Some(work_meta),
+                prefs.clone(),
+                cfg.translation_allow_remote,
+            )?)
+        } else {
+            None
+        };
+
+        let cached = load_cached_work_translation(
+            self.db.pool(),
+            &work.ao3_id,
+            &work.title,
+            work.summary.as_deref(),
+            prefs.target.bcp47,
+            &prefs.engine_key(),
+        )
+        .await?
+        .unwrap_or(WorkTranslation {
+            target_lang: prefs.target.bcp47.to_string(),
+            title: translated_title,
+            summary_html: translated_summary,
+            translated_chapters: Vec::new(),
+        });
+
+        Ok((cached, progress))
     }
 
     pub fn cancel_translation(&self, account_id: i64) -> bool {

@@ -308,6 +308,7 @@
 .menu-item__icon { inline-size: 20px; block-size: 20px; flex: none; fill: currentColor; opacity: 0.8; }
 .menu-item__text { flex: 1 1 auto; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .menu-item__shortcut { flex: none; color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-typescale-label-medium); letter-spacing: 0.06em; }
+.menu-item--danger { color: var(--md-sys-color-error); }
 .menu-divider { block-size: 1px; flex: none; margin: 4px 8px; border: 0; background: var(--md-sys-color-outline-variant); }
 
 /* Filter chips — 32dp visual, outline boundary ≥3:1, 48dp target ---------- */

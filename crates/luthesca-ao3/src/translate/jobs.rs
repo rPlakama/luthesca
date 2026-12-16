@@ -45,6 +45,24 @@ pub struct TranslationProgress {
     pub updated_at: i64,
 }
 
+/// Cached translation summary for an AO3 work (title, description/summary,
+/// and the list of 1-based chapter indices that have cached translations).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkTranslation {
+    pub target_lang: String,
+    pub title: Option<String>,
+    pub summary_html: Option<String>,
+    pub translated_chapters: Vec<i64>,
+}
+
+/// Reserved `chapter_idx` in `ao3_translation_cache` for work-level metadata
+/// (title and description/summary). Chapters are 1-indexed.
+const WORK_META_CHAPTER_IDX: i64 = 0;
+
+fn title_cache_hash(title: &str) -> String {
+    sha256_hex(format!("title:{title}").as_bytes())
+}
+
 struct ActiveJob {
     cancel: Arc<AtomicBool>,
     progress: TranslationProgress,
@@ -241,6 +259,224 @@ pub async fn load_cached_chapter_translation(
     Ok(any_translated.then_some(out))
 }
 
+/// Loads cached work-level metadata translation (title + summary) and the list
+/// of chapters that have cached translations for `(work_id, target_lang, engine_key)`.
+pub async fn load_cached_work_translation(
+    pool: &SqlitePool,
+    work_id: &str,
+    title: &str,
+    summary_html: Option<&str>,
+    target_lang: &str,
+    engine_key: &str,
+) -> Result<Option<WorkTranslation>> {
+    let meta_rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT block_hash, translated_html FROM ao3_translation_cache \
+         WHERE work_id = ? AND chapter_idx = ? AND target_lang = ? AND engine_key = ?",
+    )
+    .bind(work_id)
+    .bind(WORK_META_CHAPTER_IDX)
+    .bind(target_lang)
+    .bind(engine_key)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| Ao3Error::Db(format!("load work translation cache: {e}")))?;
+
+    let cached: HashMap<String, String> = meta_rows.into_iter().collect();
+    let translated_title = cached.get(&title_cache_hash(title)).cloned();
+
+    let translated_summary = summary_html.and_then(|summary| {
+        let blocks = html::blocks(summary);
+        if blocks.is_empty() {
+            return None;
+        }
+        let mut out = String::with_capacity(summary.len());
+        let mut any = false;
+        for block in &blocks {
+            if !html::has_visible_text(block) {
+                out.push_str(block);
+                continue;
+            }
+            let hash = sha256_hex(block.as_bytes());
+            let translated = cached.get(&hash)?;
+            out.push_str(translated);
+            any = true;
+        }
+        any.then_some(out)
+    });
+
+    let chapter_rows: Vec<(i64,)> = sqlx::query_as(
+        "SELECT DISTINCT chapter_idx FROM ao3_translation_cache \
+         WHERE work_id = ? AND chapter_idx > 0 AND target_lang = ? AND engine_key = ? \
+         ORDER BY chapter_idx ASC",
+    )
+    .bind(work_id)
+    .bind(target_lang)
+    .bind(engine_key)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| Ao3Error::Db(format!("load translated chapter indices: {e}")))?;
+
+    let translated_chapters: Vec<i64> = chapter_rows.into_iter().map(|(idx,)| idx).collect();
+
+    if translated_title.is_none() && translated_summary.is_none() && translated_chapters.is_empty()
+    {
+        return Ok(None);
+    }
+
+    Ok(Some(WorkTranslation {
+        target_lang: target_lang.to_string(),
+        title: translated_title,
+        summary_html: translated_summary,
+        translated_chapters,
+    }))
+}
+
+/// Translates and caches work metadata (title and description/summary HTML)
+/// under `chapter_idx = 0` in `ao3_translation_cache`.
+#[allow(clippy::too_many_arguments, reason = "explicit work metadata inputs")]
+pub async fn translate_work_metadata(
+    pool: &SqlitePool,
+    engine: &TranslationEngine,
+    prefs: &ResolvedTranslationPrefs,
+    work_id: &str,
+    title: &str,
+    summary_html: Option<&str>,
+    source_lang_hint: Option<&str>,
+    work_meta: Option<&WorkMetadataContext>,
+) -> Result<(Option<String>, Option<String>)> {
+    let engine_key = prefs.engine_key();
+    let target_lang = prefs.target.bcp47;
+    let nonce: String = format!("{:08x}", rand::rng().random::<u32>());
+
+    let existing_rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT block_hash, translated_html FROM ao3_translation_cache \
+         WHERE work_id = ? AND chapter_idx = ? AND target_lang = ? AND engine_key = ?",
+    )
+    .bind(work_id)
+    .bind(WORK_META_CHAPTER_IDX)
+    .bind(target_lang)
+    .bind(&engine_key)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| Ao3Error::Db(format!("query work meta translation cache: {e}")))?;
+    let mut cached: HashMap<String, String> = existing_rows.into_iter().collect();
+
+    // 1. Translate work title (plain text) if not already cached.
+    let title_hash = title_cache_hash(title);
+    let translated_title = if let Some(hit) = cached.get(&title_hash) {
+        Some(hit.clone())
+    } else if !title.trim().is_empty() {
+        let single = vec![title.to_string()];
+        let req = BatchRequest {
+            source_hint: source_lang_hint,
+            target: prefs.target,
+            blocks: &single,
+            nonce: &nonce,
+            prev_context: None,
+            work_meta,
+            glossary: &prefs.glossary,
+            strict: false,
+        };
+        let mut res = engine.translate_batch(&req).await?;
+        let raw = res.pop().unwrap_or_default();
+        let cleaned = html::text_of(&raw).trim().to_string();
+        if !cleaned.is_empty() {
+            save_cache_entry(
+                pool,
+                work_id,
+                WORK_META_CHAPTER_IDX,
+                target_lang,
+                &engine_key,
+                &title_hash,
+                &cleaned,
+            )
+            .await?;
+            cached.insert(title_hash, cleaned.clone());
+            Some(cleaned)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    // 2. Translate work description / summary HTML blocks if present.
+    let translated_summary = if let Some(summary) = summary_html
+        && !summary.trim().is_empty()
+    {
+        let blocks = html::blocks(summary);
+        let mut out = String::with_capacity(summary.len());
+        let mut any = false;
+        for block in &blocks {
+            if !html::has_visible_text(block) {
+                out.push_str(block);
+                continue;
+            }
+            let hash = sha256_hex(block.as_bytes());
+            if let Some(hit) = cached.get(&hash) {
+                out.push_str(hit);
+                any = true;
+                continue;
+            }
+            let accepted = retry_single_block(
+                engine,
+                prefs,
+                block,
+                source_lang_hint,
+                &nonce,
+                None,
+                work_meta,
+            )
+            .await?;
+            save_cache_entry(
+                pool,
+                work_id,
+                WORK_META_CHAPTER_IDX,
+                target_lang,
+                &engine_key,
+                &hash,
+                &accepted,
+            )
+            .await?;
+            cached.insert(hash, accepted.clone());
+            out.push_str(&accepted);
+            any = true;
+        }
+        any.then_some(out)
+    } else {
+        None
+    };
+
+    Ok((translated_title, translated_summary))
+}
+
+async fn save_cache_entry(
+    pool: &SqlitePool,
+    work_id: &str,
+    chapter_idx: i64,
+    target_lang: &str,
+    engine_key: &str,
+    block_hash: &str,
+    translated_html: &str,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT OR REPLACE INTO ao3_translation_cache \
+         (work_id, chapter_idx, target_lang, engine_key, block_hash, translated_html, updated_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(work_id)
+    .bind(chapter_idx)
+    .bind(target_lang)
+    .bind(engine_key)
+    .bind(block_hash)
+    .bind(translated_html)
+    .bind(now_secs())
+    .execute(pool)
+    .await
+    .map_err(|e| Ao3Error::Db(format!("save translation cache: {e}")))?;
+    Ok(())
+}
+
 #[allow(
     clippy::too_many_arguments,
     reason = "explicit translation runner arguments"
@@ -364,21 +600,16 @@ where
             };
 
             let hash = sha256_hex(src.as_bytes());
-            sqlx::query(
-                "INSERT OR REPLACE INTO ao3_translation_cache \
-                 (work_id, chapter_idx, target_lang, engine_key, block_hash, translated_html, updated_at) \
-                 VALUES (?, ?, ?, ?, ?, ?, ?)",
+            save_cache_entry(
+                pool,
+                work_id,
+                chapter_idx,
+                target_lang,
+                &engine_key,
+                &hash,
+                &accepted,
             )
-            .bind(work_id)
-            .bind(chapter_idx)
-            .bind(target_lang)
-            .bind(&engine_key)
-            .bind(&hash)
-            .bind(&accepted)
-            .bind(now_secs())
-            .execute(pool)
-            .await
-            .map_err(|e| Ao3Error::Db(format!("save translation cache: {e}")))?;
+            .await?;
 
             done_count += 1;
             on_progress(done_count);
@@ -436,4 +667,104 @@ async fn retry_single_block(
     Err(Ao3Error::TranslationMalformed(
         "block failed validation after retries".into(),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::Ao3Db;
+
+    #[tokio::test]
+    async fn work_translation_cache_roundtrip_title_summary_and_chapters() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Ao3Db::open(&dir.path().join("ao3.db"))
+            .await
+            .expect("open db");
+        let pool = db.pool();
+
+        let work_id = "98031131";
+        let title = "【和真昴】噩梦里全是兄弟的脸啊！！";
+        let summary = "<p>First line</p><p>Second line</p>";
+        let target_lang = "pt-BR";
+        let engine_key = "nllb:default";
+
+        // Empty cache returns None.
+        let empty = load_cached_work_translation(
+            pool,
+            work_id,
+            title,
+            Some(summary),
+            target_lang,
+            engine_key,
+        )
+        .await
+        .expect("load empty");
+        assert!(empty.is_none());
+
+        // Seed title + summary blocks (chapter_idx = 0) and chapter 1 block.
+        save_cache_entry(
+            pool,
+            work_id,
+            WORK_META_CHAPTER_IDX,
+            target_lang,
+            engine_key,
+            &title_cache_hash(title),
+            "Pesadelo cheio do rosto dos irmãos!!",
+        )
+        .await
+        .expect("save title");
+
+        for block in html::blocks(summary) {
+            let hash = sha256_hex(block.as_bytes());
+            let translated = block
+                .replace("First line", "Primeira linha")
+                .replace("Second line", "Segunda linha");
+            save_cache_entry(
+                pool,
+                work_id,
+                WORK_META_CHAPTER_IDX,
+                target_lang,
+                engine_key,
+                &hash,
+                &translated,
+            )
+            .await
+            .expect("save summary block");
+        }
+
+        save_cache_entry(
+            pool,
+            work_id,
+            1,
+            target_lang,
+            engine_key,
+            "ch1hash",
+            "<p>Cap 1</p>",
+        )
+        .await
+        .expect("save chapter block");
+
+        let loaded = load_cached_work_translation(
+            pool,
+            work_id,
+            title,
+            Some(summary),
+            target_lang,
+            engine_key,
+        )
+        .await
+        .expect("load cached")
+        .expect("should exist");
+
+        assert_eq!(loaded.target_lang, target_lang);
+        assert_eq!(
+            loaded.title.as_deref(),
+            Some("Pesadelo cheio do rosto dos irmãos!!")
+        );
+        assert_eq!(
+            loaded.summary_html.as_deref(),
+            Some("<p>Primeira linha</p><p>Segunda linha</p>")
+        );
+        assert_eq!(loaded.translated_chapters, vec![1]);
+    }
 }
