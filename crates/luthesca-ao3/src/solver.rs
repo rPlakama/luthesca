@@ -467,10 +467,23 @@ impl Solver {
             })?;
         let http_status = response.status();
         if !http_status.is_success() {
-            return Err(Ao3Error::Http(format!(
-                "solver answered HTTP {}",
-                http_status.as_u16()
-            )));
+            let mut err_bytes = Vec::new();
+            while let Ok(Some(chunk)) = response.chunk().await {
+                let take = (8 * 1024usize).saturating_sub(err_bytes.len());
+                if take == 0 {
+                    break;
+                }
+                err_bytes.extend_from_slice(&chunk[..chunk.len().min(take)]);
+            }
+            let detail = serde_json::from_slice::<ApiResponse>(&err_bytes)
+                .ok()
+                .and_then(|api| api.message)
+                .map(|m| m.trim().chars().take(240).collect::<String>())
+                .filter(|m| !m.is_empty());
+            return Err(Ao3Error::Http(match detail {
+                Some(msg) => format!("solver answered HTTP {}: {msg}", http_status.as_u16()),
+                None => format!("solver answered HTTP {}", http_status.as_u16()),
+            }));
         }
 
         let mut bytes = Vec::new();
