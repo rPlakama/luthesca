@@ -269,6 +269,11 @@ export const admin = {
         method: "POST",
         body: port ? { port: Number(port) } : {},
       }),
+      pingTranslation: (payload = {}, options = {}) => requestData("/admin/external/ao3/translation/ping", {
+        ...options,
+        method: "POST",
+        body: payload,
+      }),
     },
   },
 };

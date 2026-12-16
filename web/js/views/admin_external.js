@@ -340,6 +340,41 @@ export async function renderAdminExternal({ panel, ctx }) {
   );
   const engineHint = h("p", { class: "field__hint" });
 
+  const trPingStatus = h("span", { class: "muted", attrs: { role: "status", "aria-live": "polite" } });
+  const trPingButton = button("Ping translation engine", {
+    variant: "outlined",
+    icon: "refresh",
+    onClick: async () => {
+      const engine = engineSelect.value;
+      if (!engine || engine === "none") {
+        trPingStatus.textContent = "Select a translation engine first.";
+        return;
+      }
+      trPingButton.disabled = true;
+      const spec = getEngineSpec(engine);
+      const targetLabel = String(endpointField.input.value ?? "").trim() || spec?.endpointPlaceholder || engine;
+      trPingStatus.textContent = `Pinging ${targetLabel}…`;
+      try {
+        const res = await admin.external.ao3.pingTranslation({
+          engine,
+          endpoint: String(endpointField.input.value ?? "").trim(),
+          allow_remote: remoteLocalSwitch.input.checked,
+        }, { signal: ctx.signal });
+        if (res?.reachable) {
+          const ms = Number.isFinite(res.latency_ms) ? `${res.latency_ms} ms` : "";
+          trPingStatus.textContent = ["Reachable", res.detail, ms].filter(Boolean).join(" · ");
+        } else {
+          trPingStatus.textContent = res?.error || `Unreachable at ${targetLabel}.`;
+        }
+      } catch (error) {
+        if (error?.name !== "AbortError") trPingStatus.textContent = errorText(error);
+      } finally {
+        trPingButton.disabled = false;
+      }
+    },
+  });
+  const trPingRow = h("div", { class: "ao3-actions-row" }, trPingButton, trPingStatus);
+
   const syncEngineFields = () => {
     const val = engineSelect.value;
     const spec = getEngineSpec(val);
@@ -348,6 +383,8 @@ export async function renderAdminExternal({ panel, ctx }) {
     modelField.wrapper.hidden = isNone || !spec.needsModel;
     apiKeyField.wrapper.hidden = isNone || spec.apiKeyMode === "none";
     clearKeyRow.hidden = isNone || !cfg.hasDefaultApiKey || spec.apiKeyMode === "none";
+    trPingRow.hidden = isNone;
+    trPingStatus.textContent = "";
     if (!isNone) {
       endpointField.input.placeholder = spec.endpointPlaceholder;
       if (spec.needsModel) modelField.input.placeholder = spec.modelPlaceholder || "Model name";
@@ -370,7 +407,7 @@ export async function renderAdminExternal({ panel, ctx }) {
     modelField.wrapper,
     apiKeyField.wrapper,
   );
-  trCard.append(trEnabledSwitch.row, remoteLocalSwitch.row, trGrid, engineHint, clearKeyRow);
+  trCard.append(trEnabledSwitch.row, remoteLocalSwitch.row, trGrid, engineHint, clearKeyRow, trPingRow);
 
   const errorBox = h("p", { class: "form-error", attrs: { role: "alert" }, hidden: true });
   const saveButton = button("Save settings", { variant: "filled", icon: "check", type: "submit" });
@@ -520,7 +557,7 @@ export async function renderAdminExternal({ panel, ctx }) {
         ao3TranslationEnabled: cfg.translationEnabled,
       });
       renderDiagnostics();
-      ctx.shell?.notify("External AO3 settings saved");
+      ctx.shell?.notify("Settings Saved");
       await refreshDiagnostics();
     } catch (error) {
       if (error?.name === "AbortError") return;

@@ -2,9 +2,10 @@
 //! with preset-aware sampling, 429/5xx exponential backoff with jitter, content
 //! refusal detection, and cookie-free egress.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rand::Rng as _;
+use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::consts;
@@ -14,9 +15,183 @@ use crate::parser::parse::{SpaceMode, percent_encode};
 
 use super::html;
 use super::languages::Language;
-use super::prefs::ResolvedTranslationPrefs;
-use super::presets::{EngineFamily, Protocol};
+use super::prefs::{ResolvedTranslationPrefs, parse_endpoint};
+use super::presets::{EngineFamily, Protocol, lookup as lookup_preset};
 use super::prompt::{self, WorkMetadataContext};
+
+/// Result of probing a translation engine endpoint from Admin settings.
+#[derive(Debug, Clone, Serialize)]
+pub struct TranslationProbe {
+    pub reachable: bool,
+    pub url: String,
+    pub detail: Option<String>,
+    pub latency_ms: u64,
+    pub error: Option<String>,
+}
+
+/// Probes connectivity to a configured translation engine (e.g. LibreTranslate
+/// `GET /languages` or OpenAI/Google `GET /models`) using the same SSRF rules.
+pub async fn probe_translation_engine(
+    engine_id: &str,
+    raw_endpoint: Option<&str>,
+    api_key: Option<&str>,
+    allow_remote: bool,
+) -> TranslationProbe {
+    let engine_id = engine_id.trim();
+    if engine_id.is_empty() || engine_id == "none" {
+        return TranslationProbe {
+            reachable: false,
+            url: String::new(),
+            detail: None,
+            latency_ms: 0,
+            error: Some("Select a translation engine first.".into()),
+        };
+    }
+    let Some(preset) = lookup_preset(engine_id) else {
+        return TranslationProbe {
+            reachable: false,
+            url: String::new(),
+            detail: None,
+            latency_ms: 0,
+            error: Some(format!("Unknown translation engine: {engine_id}")),
+        };
+    };
+
+    let candidate = raw_endpoint
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(preset.endpoint);
+
+    let endpoint = match parse_endpoint(
+        candidate,
+        allow_remote,
+        preset.family == EngineFamily::Local,
+    ) {
+        Ok(ep) => ep,
+        Err(err) => {
+            return TranslationProbe {
+                reachable: false,
+                url: candidate.to_string(),
+                detail: None,
+                latency_ms: 0,
+                error: Some(err.to_string()),
+            };
+        }
+    };
+
+    let probe_url = match preset.protocol {
+        Protocol::LibreTranslate => format!("{endpoint}/languages"),
+        Protocol::OpenAiChat | Protocol::GoogleGenerate => format!("{endpoint}/models"),
+    };
+
+    let client = match reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(4))
+        .timeout(Duration::from_secs(6))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+    {
+        Ok(c) => c,
+        Err(err) => {
+            return TranslationProbe {
+                reachable: false,
+                url: endpoint,
+                detail: None,
+                latency_ms: 0,
+                error: Some(format!("build http client: {err}")),
+            };
+        }
+    };
+
+    let mut req = client
+        .get(&probe_url)
+        .header(reqwest::header::ACCEPT, "application/json");
+    if let Some(key) = api_key.map(str::trim).filter(|k| !k.is_empty()) {
+        req = match preset.protocol {
+            Protocol::GoogleGenerate => req.header("x-goog-api-key", key),
+            Protocol::OpenAiChat => req.bearer_auth(key),
+            Protocol::LibreTranslate => req,
+        };
+    }
+
+    let started = Instant::now();
+    let resp = match req.send().await {
+        Ok(r) => r,
+        Err(err) => {
+            let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            return TranslationProbe {
+                reachable: false,
+                url: endpoint,
+                detail: None,
+                latency_ms,
+                error: Some(format!("Could not reach translation engine: {err}")),
+            };
+        }
+    };
+    let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let status = resp.status().as_u16();
+    let text = resp.text().await.unwrap_or_default();
+
+    if preset.protocol == Protocol::LibreTranslate {
+        if !(200..300).contains(&status) {
+            return TranslationProbe {
+                reachable: false,
+                url: endpoint,
+                detail: None,
+                latency_ms,
+                error: Some(format!("LibreTranslate returned HTTP {status}")),
+            };
+        }
+        let detail = serde_json::from_str::<Value>(&text)
+            .ok()
+            .and_then(|v| v.as_array().cloned())
+            .map(|arr| {
+                let codes: Vec<String> = arr
+                    .iter()
+                    .filter_map(|item| item.get("code").and_then(Value::as_str).map(str::to_string))
+                    .collect();
+                if codes.is_empty() {
+                    format!("{} languages", arr.len())
+                } else if codes.len() <= 8 {
+                    format!("{} languages: {}", codes.len(), codes.join(", "))
+                } else {
+                    format!("{} languages ({}, …)", codes.len(), codes[..6].join(", "))
+                }
+            });
+        return TranslationProbe {
+            reachable: true,
+            url: endpoint,
+            detail,
+            latency_ms,
+            error: None,
+        };
+    }
+
+    if (200..300).contains(&status) {
+        return TranslationProbe {
+            reachable: true,
+            url: endpoint,
+            detail: Some(format!("HTTP {status}")),
+            latency_ms,
+            error: None,
+        };
+    }
+    if status == 401 || status == 403 {
+        return TranslationProbe {
+            reachable: true,
+            url: endpoint,
+            detail: Some(format!("HTTP {status} (check API key)")),
+            latency_ms,
+            error: None,
+        };
+    }
+    TranslationProbe {
+        reachable: false,
+        url: endpoint,
+        detail: None,
+        latency_ms,
+        error: Some(format!("Provider returned HTTP {status}")),
+    }
+}
 
 pub struct BatchRequest<'a> {
     pub source_hint: Option<&'a str>,

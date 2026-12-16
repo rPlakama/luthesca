@@ -6,10 +6,12 @@ use std::time::Instant;
 use axum::Router;
 use axum::extract::{Extension, Json};
 use axum::routing::{get, post};
-use luthesca_ao3::{Solver, SolverDiagnostics, SolverMode};
+use luthesca_ao3::{
+    Solver, SolverDiagnostics, SolverMode, TranslationProbe, probe_translation_engine,
+};
 use serde::{Deserialize, Serialize};
 
-use super::runtime::{Ao3ConfigPatch, Ao3ConfigView};
+use super::runtime::{Ao3ConfigPatch, Ao3ConfigView, normalize_engine_kind};
 use crate::server::auth::Admin;
 use crate::server::services::Services;
 use crate::server::{ApiError, AppState};
@@ -23,6 +25,10 @@ pub(super) fn router() -> Router<AppState> {
         .route(
             "/api/v1/admin/external/ao3/flaresolverr/ping",
             post(ping_flaresolverr),
+        )
+        .route(
+            "/api/v1/admin/external/ao3/translation/ping",
+            post(ping_translation),
         )
 }
 
@@ -135,6 +141,58 @@ async fn ping_flaresolverr(
         latency_ms,
         error,
     }))
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct PingTranslationBody {
+    #[serde(default)]
+    engine: Option<String>,
+    #[serde(default)]
+    endpoint: Option<String>,
+    #[serde(default)]
+    allow_remote: Option<bool>,
+}
+
+/// `POST /api/v1/admin/external/ao3/translation/ping`: test connectivity to
+/// the configured translation engine (e.g. LibreTranslate `/languages` or
+/// OpenAI-compatible `/models`).
+async fn ping_translation(
+    Extension(services): Extension<Arc<Services>>,
+    Admin(_admin): Admin,
+    Json(body): Json<PingTranslationBody>,
+) -> Result<Json<TranslationProbe>, ApiError> {
+    let cfg = services.ao3.config_snapshot().await;
+    let raw_engine = body
+        .engine
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            cfg.default_translation
+                .as_ref()
+                .map(|d| d.engine_kind.as_str())
+        })
+        .unwrap_or("none");
+    let engine_id = normalize_engine_kind(raw_engine);
+    let allow_remote = body.allow_remote.unwrap_or(cfg.translation_allow_remote);
+    let endpoint = body
+        .endpoint
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            cfg.default_translation
+                .as_ref()
+                .map(|d| d.endpoint_url.as_str())
+                .filter(|s| !s.trim().is_empty())
+        });
+    let api_key = cfg
+        .default_translation
+        .as_ref()
+        .and_then(|d| d.api_key.as_deref());
+
+    let probe = probe_translation_engine(&engine_id, endpoint, api_key, allow_remote).await;
+    Ok(Json(probe))
 }
 
 async fn collect_diagnostics(services: &Services, config: &Ao3ConfigView) -> AdminAo3Diagnostics {
