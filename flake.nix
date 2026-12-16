@@ -83,6 +83,10 @@
         fontconfig
         freetype
         harfbuzz
+        # Optional `webview-auth` feature (`ao3-auth-webview` helper).
+        webkitgtk_4_1
+        gtk3
+        libsoup_3
       ];
       libclangPath = "${pkgs.llvmPackages.libclang.lib}/lib";
 

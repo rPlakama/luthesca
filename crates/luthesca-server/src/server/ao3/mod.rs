@@ -5,6 +5,7 @@
 
 mod admin;
 mod author;
+mod handoff;
 mod read;
 mod runtime;
 mod translate;
@@ -21,6 +22,7 @@ pub use runtime::{Ao3ConfigPatch, Ao3ConfigView, Ao3Runtime, FeaturesView};
 pub fn router() -> Router<AppState> {
     Router::new()
         .merge(admin::router())
+        .merge(handoff::router())
         .merge(read::router())
         .merge(author::router())
         .merge(writes::router())

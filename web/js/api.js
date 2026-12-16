@@ -565,6 +565,7 @@ export const ao3 = {
   session: {
     get: (opts = {}) => requestData("/ao3/session", opts),
     importCookies: (payload, opts = {}) => post("/ao3/session/cookies", payload, opts),
+    handoff: (payload, opts = {}) => post("/ao3/session/handoff", payload, opts),
     login: (payload, opts = {}) => post("/ao3/session/login", payload, opts),
     logout: (opts = {}) => post("/ao3/session/logout", {}, opts),
     ping: (opts = {}) => post("/ao3/session/ping", {}, opts),

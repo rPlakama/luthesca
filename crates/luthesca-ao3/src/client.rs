@@ -137,6 +137,11 @@ impl Ao3Client {
         }
     }
 
+    /// Clears a previously captured solver/WebView User-Agent hint.
+    pub fn clear_solver_user_agent(&mut self) {
+        self.solver_user_agent = None;
+    }
+
     /// Drops the browser-bound clearance (keeping the solver User-Agent hint
     /// separately) so a stale `cf_clearance` is never replayed after failure.
     pub fn clear_clearance(&mut self) {

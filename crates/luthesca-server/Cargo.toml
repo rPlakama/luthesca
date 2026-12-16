@@ -16,6 +16,11 @@ path = "src/lib.rs"
 name = "luthesca-server"
 path = "src/main.rs"
 
+[[bin]]
+name = "ao3-auth-webview"
+path = "src/bin/ao3-auth-webview.rs"
+required-features = ["webview-auth"]
+
 [dependencies]
 # Shared Material 3 HCT palette engine (workspace path dep, wasm-safe).
 luthesca-theme = { path = "../luthesca-theme" }
@@ -83,6 +88,12 @@ zstd = "0.14"
 flate2 = "1"
 mime_guess = "2"
 
+# --- Native WebView AO3 sign-in helper (optional feature) ---
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "json"], optional = true }
+wry = { version = "0.58", optional = true }
+tao = { version = "0.38", optional = true }
+cookie = { version = "0.18", optional = true }
+
 # --- misc utilities ---
 parking_lot = "0.12"
 dashmap = "6"
@@ -96,3 +107,4 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal
 [features]
 default = []
 io-uring = ["dep:io-uring"]
+webview-auth = ["dep:wry", "dep:tao", "dep:cookie", "dep:reqwest"]

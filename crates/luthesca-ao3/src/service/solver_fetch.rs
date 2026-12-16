@@ -81,6 +81,9 @@ impl Ao3Service {
         let needs_clearance = match self.get_or_load_session(account_id).await {
             Ok(sess_arc) => {
                 let mut sess = sess_arc.lock().await;
+                if sess.uses_captured_user_agent() {
+                    return;
+                }
                 if !sess.client().has_active_clearance()
                     && let Some((ua, cookie_hdr, expires_at)) =
                         self.anon_client.lock().await.clearance_snapshot()
@@ -151,6 +154,12 @@ impl Ao3Service {
     }
 
     async fn fetch_get_once(&self, account_id: Option<i64>, path: &str) -> Result<Response> {
+        if let Some(aid) = account_id
+            && let Ok(sess_arc) = self.get_or_load_session(aid).await
+            && sess_arc.lock().await.uses_captured_user_agent()
+        {
+            return self.fetch_get_direct(account_id, path).await;
+        }
         let cfg = self.config();
         let mode = SolverMode::parse_str(&cfg.flaresolverr_mode);
         if !mode.is_enabled() {
@@ -180,6 +189,7 @@ impl Ao3Service {
                 sess.sync_csrf_from_response(&resp);
                 if resp.jar_changed {
                     let _ = sess.save_to_db(self.db.pool(), self.cipher.as_ref()).await;
+                    let _ = self.sync_handoff_store(aid, &sess).await;
                 }
                 return Ok(resp);
             }
@@ -329,6 +339,9 @@ impl Ao3Service {
                 };
                 for sess_arc in sessions {
                     let mut sess = sess_arc.lock().await;
+                    if sess.uses_captured_user_agent() {
+                        continue;
+                    }
                     match fresh_clearance {
                         Some(ua) => {
                             sess.client_mut()
@@ -401,6 +414,7 @@ impl Ao3Service {
                         }
                         if jar_updated {
                             let _ = sess.save_to_db(self.db.pool(), self.cipher.as_ref()).await;
+                            let _ = self.sync_handoff_store(aid, &sess).await;
                         }
                     }
                     sess.sync_csrf_from_response(&resp);

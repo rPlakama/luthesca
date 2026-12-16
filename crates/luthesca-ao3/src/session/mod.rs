@@ -5,6 +5,7 @@
 //! `luthesca/ao3-credentials/{account_id}` for optional stored login credentials.
 
 mod csrf;
+mod handoff;
 
 use std::fmt;
 use std::time::Instant;
@@ -120,6 +121,8 @@ pub struct AccountSession {
     pseuds: Vec<Pseud>,
     verified_at: Option<i64>,
     pub(super) client: Ao3Client,
+    /// Exact WebView User-Agent captured with a handoff session, if any.
+    pub(super) captured_user_agent: Option<String>,
 }
 
 impl AccountSession {
@@ -142,6 +145,7 @@ impl AccountSession {
             pseuds: Vec::new(),
             verified_at: None,
             client,
+            captured_user_agent: None,
         })
     }
 
@@ -333,6 +337,7 @@ impl AccountSession {
         self.pseuds.clear();
         self.ao3_login = None;
         self.stored_password = None;
+        self.clear_captured_user_agent();
         if !jar.is_complete() {
             self.client.set_jar(Jar::new());
             self.state = SessionState::SessionIncomplete;
@@ -470,11 +475,12 @@ impl AccountSession {
                 self.pseuds.clone(),
                 self.verified_at,
                 self.state,
+                self.captured_user_agent.clone(),
             ))
         };
 
         let restore_or_wipe = |sess: &mut Self, set_blocked: bool| {
-            if let Some((u, l, p, j, c, ps, v, st)) = snapshot {
+            if let Some((u, l, p, j, c, ps, v, st, ua)) = snapshot {
                 sess.ao3_username = u;
                 sess.ao3_login = l;
                 sess.stored_password = p;
@@ -483,6 +489,10 @@ impl AccountSession {
                 sess.pseuds = ps;
                 sess.verified_at = v;
                 sess.state = st;
+                sess.captured_user_agent = ua;
+                if sess.captured_user_agent.is_none() {
+                    sess.client.clear_solver_user_agent();
+                }
                 sess.sync_user_agent();
             } else {
                 sess.wipe();
@@ -493,6 +503,7 @@ impl AccountSession {
         };
 
         self.ao3_username = login.to_string();
+        self.clear_captured_user_agent();
         self.sync_user_agent();
         self.csrf = None;
         self.pseuds.clear();
@@ -907,6 +918,7 @@ impl AccountSession {
         self.stored_password = Some(password);
         self.client.set_jar(jar);
         self.csrf = csrf_token_from_html(&response.body).map(SecretString::new);
+        self.clear_captured_user_agent();
         self.sync_user_agent();
         self.state = SessionState::Active;
         self.verified_at = Some(now_secs());
@@ -1182,8 +1194,13 @@ impl AccountSession {
     }
 
     fn sync_user_agent(&mut self) {
-        self.client
-            .set_user_agent(&consts::account_user_agent(&self.ao3_username));
+        if let Some(ua) = self.captured_user_agent.clone() {
+            self.client.set_user_agent(&ua);
+            self.client.set_solver_user_agent(&ua);
+        } else {
+            self.client
+                .set_user_agent(&consts::account_user_agent(&self.ao3_username));
+        }
     }
 
     fn wipe(&mut self) {
@@ -1195,6 +1212,8 @@ impl AccountSession {
         self.pseuds.clear();
         self.verified_at = None;
         self.state = SessionState::LoggedOut;
+        self.clear_captured_user_agent();
+        self.client.clear_clearance();
         self.sync_user_agent();
     }
 }

@@ -17,10 +17,18 @@ pub(crate) struct Cookie {
     pub(crate) value: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) expires_unix: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) domain: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) path: Option<String>,
+    #[serde(default)]
+    pub(crate) http_only: bool,
+    #[serde(default)]
+    pub(crate) secure: bool,
 }
 
 impl Cookie {
-    fn is_expired(&self, now_unix: i64) -> bool {
+    pub(crate) fn is_expired(&self, now_unix: i64) -> bool {
         self.expires_unix.is_some_and(|expiry| expiry <= now_unix)
     }
 }
@@ -60,20 +68,34 @@ impl Jar {
                 Cookie {
                     value: String::new(),
                     expires_unix: Some(0),
+                    domain: None,
+                    path: None,
+                    http_only: false,
+                    secure: false,
                 },
             ));
         }
 
         let mut expires_unix = None;
         let mut delete = false;
+        let mut domain = None;
+        let mut path = None;
+        let mut http_only = false;
+        let mut secure = false;
         for attr in parts {
             let attr = attr.trim();
-            let Some((attr_name, attr_value)) = attr.split_once('=') else {
+            if attr.is_empty() {
                 continue;
+            }
+            let (attr_name, attr_value) = match attr.split_once('=') {
+                Some((name, value)) => (name.trim().to_ascii_lowercase(), Some(value.trim())),
+                None => (attr.to_ascii_lowercase(), None),
             };
-            match attr_name.trim().to_ascii_lowercase().as_str() {
+            match attr_name.as_str() {
                 "max-age" => {
-                    if let Ok(secs) = attr_value.trim().parse::<i64>() {
+                    if let Some(raw) = attr_value
+                        && let Ok(secs) = raw.parse::<i64>()
+                    {
                         if secs <= 0 {
                             delete = true;
                         }
@@ -81,10 +103,24 @@ impl Jar {
                     }
                 }
                 "expires" => {
-                    if let Some(ts) = parse_http_date(attr_value.trim()) {
+                    if let Some(raw) = attr_value
+                        && let Some(ts) = parse_http_date(raw)
+                    {
                         expires_unix = Some(ts);
                     }
                 }
+                "domain" => {
+                    if let Some(raw) = attr_value.filter(|raw| !raw.is_empty()) {
+                        domain = Some(raw.to_string());
+                    }
+                }
+                "path" => {
+                    if let Some(raw) = attr_value.filter(|raw| raw.starts_with('/')) {
+                        path = Some(raw.to_string());
+                    }
+                }
+                "httponly" => http_only = true,
+                "secure" => secure = true,
                 _ => {}
             }
         }
@@ -96,6 +132,10 @@ impl Jar {
             Cookie {
                 value,
                 expires_unix,
+                domain,
+                path,
+                http_only,
+                secure,
             },
         ))
     }
@@ -157,6 +197,13 @@ impl Jar {
             .filter(|(_, cookie)| !cookie.is_expired(now) && !cookie.value.is_empty())
             .map(|(name, cookie)| (name.clone(), cookie.value.clone()))
             .collect()
+    }
+
+    /// Iterates over all stored cookies with their full metadata.
+    pub(crate) fn entries(&self) -> impl Iterator<Item = (&str, &Cookie)> {
+        self.cookies
+            .iter()
+            .map(|(name, cookie)| (name.as_str(), cookie))
     }
 
     /// Both `_otwarchive_session` and `user_credentials` are required by AO3.

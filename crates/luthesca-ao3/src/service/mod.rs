@@ -2,6 +2,7 @@
 
 mod author_api;
 mod browse;
+mod handoff;
 mod solver_fetch;
 mod translate_api;
 mod works_db;
@@ -153,6 +154,14 @@ impl Ao3Service {
         &self.db
     }
 
+    /// Returns a persistent store for WebView-handoff AO3 session state.
+    pub fn session_store(&self) -> crate::session_store::SessionStore {
+        crate::session_store::SessionStore::from_pool(
+            self.db.pool().clone(),
+            Arc::clone(&self.cipher),
+        )
+    }
+
     pub async fn checkpoint(&self, mode: CheckpointMode) -> Result<(i64, i64, i64)> {
         self.db.checkpoint(mode).await
     }
@@ -251,15 +260,20 @@ impl Ao3Service {
             Some(Arc::clone(&self.error_sink)),
         )
         .await?;
-        if let Some(ua) = self.solver_user_agent.read().as_deref() {
-            loaded.client_mut().set_solver_user_agent(ua);
-        }
-        if let Some((ua, cookie_hdr, expires_at)) =
-            self.anon_client.lock().await.clearance_snapshot()
-        {
-            loaded
-                .client_mut()
-                .set_clearance(&ua, &cookie_hdr, expires_at);
+        let handoff_active = self
+            .apply_stored_handoff_state(account_id, &mut loaded)
+            .await?;
+        if !handoff_active {
+            if let Some(ua) = self.solver_user_agent.read().as_deref() {
+                loaded.client_mut().set_solver_user_agent(ua);
+            }
+            if let Some((ua, cookie_hdr, expires_at)) =
+                self.anon_client.lock().await.clearance_snapshot()
+            {
+                loaded
+                    .client_mut()
+                    .set_clearance(&ua, &cookie_hdr, expires_at);
+            }
         }
         let arc = Arc::new(AsyncMutex::new(loaded));
         map.insert(account_id, Arc::clone(&arc));
@@ -313,6 +327,7 @@ impl Ao3Service {
             .await?;
         sess.save_to_db(self.db.pool(), self.cipher.as_ref())
             .await?;
+        self.clear_handoff_store(account_id).await?;
         Ok(sess.status())
     }
 
@@ -351,6 +366,7 @@ impl Ao3Service {
             let _state = sess.login_password(trimmed, password).await?;
             sess.save_to_db(self.db.pool(), self.cipher.as_ref())
                 .await?;
+            self.clear_handoff_store(account_id).await?;
             sess.status()
         };
         self.reset_solver_session(&cfg).await;
@@ -426,6 +442,7 @@ impl Ao3Service {
                     Ok(_) => {
                         sess.save_to_db(self.db.pool(), self.cipher.as_ref())
                             .await?;
+                        self.clear_handoff_store(account_id).await?;
                         Ok(Some(sess.status()))
                     }
                     Err(err) => Err(err),
@@ -457,6 +474,7 @@ impl Ao3Service {
             sess.logout_remote_best_effort().await;
             sess.save_to_db(self.db.pool(), self.cipher.as_ref())
                 .await?;
+            self.clear_handoff_store(account_id).await?;
             sess.status()
         };
         self.reset_solver_session(&cfg).await;
@@ -472,7 +490,8 @@ impl Ao3Service {
         let cfg = self.ensure_enabled()?;
         let sess_arc = self.get_or_load_session(account_id).await?;
 
-        if SolverMode::parse_str(&cfg.flaresolverr_mode).is_enabled() {
+        let handoff_active = sess_arc.lock().await.uses_captured_user_agent();
+        if !handoff_active && SolverMode::parse_str(&cfg.flaresolverr_mode).is_enabled() {
             let username_opt = {
                 let sess = sess_arc.lock().await;
                 if sess.ao3_username().is_empty()
@@ -497,6 +516,7 @@ impl Ao3Service {
                     let ping = sess.classify_ping_response(&resp, resp.latency_ms);
                     if ping.ok {
                         let _ = sess.save_to_db(self.db.pool(), self.cipher.as_ref()).await;
+                        let _ = self.sync_handoff_store(account_id, &sess).await;
                     }
                     let status = sess.status();
                     return Ok((ping, status));
@@ -508,6 +528,7 @@ impl Ao3Service {
         let ping = sess.ping().await;
         if ping.ok {
             let _ = sess.save_to_db(self.db.pool(), self.cipher.as_ref()).await;
+            let _ = self.sync_handoff_store(account_id, &sess).await;
         }
         let status = sess.status();
         Ok((ping, status))
@@ -523,7 +544,8 @@ impl Ao3Service {
         let cfg = self.ensure_enabled()?;
         let sess_arc = self.get_or_load_session(account_id).await?;
 
-        if SolverMode::parse_str(&cfg.flaresolverr_mode).is_enabled() {
+        let handoff_active = sess_arc.lock().await.uses_captured_user_agent();
+        if !handoff_active && SolverMode::parse_str(&cfg.flaresolverr_mode).is_enabled() {
             let (username, has_remember, stored_creds) = {
                 let sess = sess_arc.lock().await;
                 (
@@ -559,6 +581,7 @@ impl Ao3Service {
                         sess.mark_token_refreshed(token);
                         sess.save_to_db(self.db.pool(), self.cipher.as_ref())
                             .await?;
+                        self.sync_handoff_store(account_id, &sess).await?;
                         let status = sess.status();
                         let res = SessionTokenRefreshResult {
                             ok: true,
@@ -600,6 +623,7 @@ impl Ao3Service {
         let result = sess.refresh_token().await?;
         sess.save_to_db(self.db.pool(), self.cipher.as_ref())
             .await?;
+        self.sync_handoff_store(account_id, &sess).await?;
         let status = sess.status();
         Ok((result, status))
     }

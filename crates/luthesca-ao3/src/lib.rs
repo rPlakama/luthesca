@@ -10,11 +10,13 @@ pub mod db;
 pub mod diag;
 pub mod error;
 pub mod governor;
+pub mod handoff;
 pub mod images;
 pub mod jar;
 pub mod parser;
 pub mod service;
 pub mod session;
+pub mod session_store;
 pub mod solver;
 pub mod time;
 pub mod translate;
@@ -27,6 +29,7 @@ pub use db::{Ao3Db, CheckpointMode};
 pub use diag::{Ao3Diagnostics, HttpDirection, HttpErrorEvent};
 pub use error::{Ao3Error, Result};
 pub use governor::WriteAction;
+pub use handoff::{HandoffRequest, HandoffSource, parse_handoff_payload, parse_handoff_text};
 pub use images::CachedImage;
 pub use parser::chapters::{
     ChapterEditPrefill, ChapterInput, ManageChapterRow, ManageChaptersPage,
@@ -52,6 +55,7 @@ pub use service::{
     ReadingProgress, TagWorksResult, unescape_ao3_tag_param,
 };
 pub use session::{SessionPingResult, SessionState, SessionStatus, SessionTokenRefreshResult};
+pub use session_store::{SessionCookie, SessionStore, StoredSession};
 pub use solver::{Solver, SolverDiagnostics, SolverMode, SolverStatus, validate_solver_url};
 pub use translate::jobs::{TranslationJobState, TranslationProgress};
 pub use translate::prefs::{TranslationPrefsUpdate, TranslationPrefsView};

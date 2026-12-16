@@ -12,6 +12,7 @@
 
 import { api } from "../api.js";
 import { badge, button, clear, errorState, formatTime, h, svg } from "./ui.js";
+import { importOrHandoffAo3Source } from "./ao3_session_handoff.js";
 
 const ALLOWED_HTML_TAGS = new Set([
   "P", "BR", "EM", "I", "STRONG", "B", "U", "S", "DEL", "INS", "MARK",
@@ -553,7 +554,7 @@ export async function renderAo3Session(ctx) {
       ),
       h("p", {
         class: "settings-card__subtitle",
-        text: "Paste a Netscape cookies.txt export, Cookie-Editor JSON export, or raw Cookie header from an already signed-in browser session. This avoids submitting your password and works reliably behind anti-bot checks.",
+        text: "Paste a Netscape cookies.txt export, Cookie-Editor JSON export, raw Cookie header, or a DevTools Copy as cURL command from an already signed-in browser session. This avoids submitting your password and works reliably behind anti-bot checks.",
       }),
     );
 
@@ -601,7 +602,7 @@ export async function renderAo3Session(ctx) {
           h("li", {},
             "Paste it into the ",
             h("strong", { text: "Cookies text or Cookie header" }),
-            " box below and click ",
+            " box (or right-click the request and choose Copy → Copy as cURL and paste the command), then click ",
             h("strong", { text: "Import cookies" }),
             ".",
           ),
@@ -654,7 +655,7 @@ export async function renderAo3Session(ctx) {
       id: "ao3-cookies-input",
       attrs: {
         rows: "6",
-        placeholder: "# Netscape HTTP Cookie File\n.archiveofourown.org\tTRUE\t/\tTRUE\t...\n\nor: _otwarchive_session=...; user_credentials=1",
+        placeholder: "# Netscape HTTP Cookie File\n.archiveofourown.org\tTRUE\t/\tTRUE\t...\n\nor: _otwarchive_session=...; user_credentials=1\n\nor Copy as cURL: curl 'https://archiveofourown.org/' -H 'Cookie: ...'",
         spellcheck: "false",
       },
     });
@@ -698,18 +699,17 @@ export async function renderAo3Session(ctx) {
       const raw = String(cookieInput.value ?? "").trim();
       const usernameHint = String(cookieUserInput.value ?? "").trim();
       if (!raw) {
-        cookieError.textContent = "Paste your AO3 cookies.txt content or Cookie header first.";
+        cookieError.textContent = "Paste your AO3 cookies, Copy as cURL command, or handoff JSON first.";
         cookieError.hidden = false;
         cookieInput.focus();
         return;
       }
       importBtn.disabled = true;
       try {
-        const payload = usernameHint ? { cookies: raw, username_hint: usernameHint } : { cookies: raw };
-        await api.ao3.session.importCookies(payload);
+        const mode = await importOrHandoffAo3Source(raw, usernameHint);
         cookieInput.value = "";
         cookieUserInput.value = "";
-        ctx.shell.notify("AO3 cookies saved");
+        ctx.shell.notify(mode === "handoff" ? "AO3 session handed off" : "AO3 cookies saved");
         await load();
       } catch (error) {
         cookieError.textContent = ao3ErrorText(error);
