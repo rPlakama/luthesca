@@ -21,7 +21,8 @@
 
 import { api } from "../api.js";
 import { readerModeFromPrefs } from "../reader_novel_config.js";
-import { clear, errorState, h } from "./ui.js";
+import { openTranslateSettingsDialog } from "./ao3_translate.js";
+import { badge, button, clear, errorState, h, progressLinear } from "./ui.js";
 
 const API_BASE = "/api/v1";
 
@@ -154,49 +155,275 @@ async function mountPagesReader(ctx, view, work) {
   return dispose;
 }
 
-/** T5.3 reflowable engine mount. */
+/** T5.3 reflowable engine mount with optional non-LLM translation overlay. */
 async function mountTextReader(ctx, view, work) {
   const { mountNovelReader } = await import("../reader_novel.js");
-  const requestedChapter = Math.max(1, Number(ctx.query.chapter ?? work.progress?.chapterIdx ?? 1) || 1);
+  let currentChapter = Math.max(1, Number(ctx.query.chapter ?? work.progress?.chapterIdx ?? 1) || 1);
   const initialAnchor = parseAnchorParam(ctx.query.anchor);
+  const preferOriginal = String(ctx.query?.lang ?? "").toLowerCase() === "original";
+  const translationAllowed = Boolean(ctx.features?.ao3TranslationEnabled);
+  const localCacheId = `local:${work.id}`;
+
+  let showTranslated = !preferOriginal && Boolean(
+    work.translation?.translatedChapters?.includes(currentChapter)
+    || work.translation?.title
+    || work.translation?.summaryHtml,
+  );
+  let userChoseLang = preferOriginal;
+  let translationJob = null;
+  let handle = null;
+  let disposed = false;
+  const chapterMeta = new Map();
+
+  const trBanner = h("div", { class: "ao3-tr-banner", attrs: { role: "status" }, hidden: true });
   const root = h("div", { class: "reader-mount reader-mount--text", attrs: { "data-reader": "text" } });
+  if (translationAllowed || work.translation) view.append(trBanner);
   view.append(root);
-  const handle = await mountNovelReader({
-    root,
-    apiBase: API_BASE,
-    workId: work.id,
-    chapterIdx: requestedChapter,
-    // F5: restore the persisted continuous/paginated preference instead of
-    // always starting in the engine's "continuous" default.
-    mode: readerModeFromPrefs(ctx.account?.prefs),
-    accountId: ctx.account?.id ?? null,
-    cache: ctx.cache ?? undefined,
-    csrfToken: ctx.api?.getCsrfToken?.() ?? undefined,
-    work,
-    prefs: ctx.account?.prefs ?? null,
-    progress: work.progress,
-    initialAnchor,
-    signal: ctx.signal,
-    fetch: (...args) => fetch(...args),
-    onPrefs: (patch) => {
-      if (ctx.account && patch && typeof patch === "object") {
-        ctx.account.prefs = {
-          ...(ctx.account.prefs ?? {}),
-          ...patch,
-          reader: { ...(ctx.account.prefs?.reader ?? {}), ...(patch.reader ?? {}) },
-        };
+
+  function syncTranslationBanner() {
+    clear(trBanner);
+    const meta = chapterMeta.get(currentChapter);
+    const hasTr = Boolean(meta?.translatedHtml);
+    const isRunning = translationJob?.status === "running" || translationJob?.status === "queued";
+
+    if (isRunning) {
+      const chunkText = translationJob.totalChunks
+        ? ` (${translationJob.completedChunks}/${translationJob.totalChunks} blocks)`
+        : "";
+      trBanner.hidden = false;
+      trBanner.append(
+        h("div", { class: "ao3-tr-banner__progress" },
+          h("span", { text: `Translating chapter ${currentChapter}${chunkText}…` }),
+          progressLinear(translationJob.pct, "Translation progress"),
+        ),
+        button("Cancel", {
+          variant: "outlined",
+          icon: "close",
+          onClick: async () => {
+            try {
+              await api.works.cancelChapterTranslation(work.id, currentChapter);
+              translationJob = null;
+              ctx.shell.notify("Translation cancelled");
+              syncTranslationBanner();
+            } catch (error) {
+              ctx.shell.reportError(error, "Could not cancel translation");
+            }
+          },
+        }),
+      );
+      return;
+    }
+
+    if (showTranslated && hasTr) {
+      const lang = meta.translationLang || work.translation?.targetLang || "translated";
+      trBanner.hidden = false;
+      trBanner.setAttribute("lang", lang);
+      trBanner.append(
+        h("div", { class: "ao3-tr-banner__info" },
+          badge(`Machine translation · ${lang}`, "warn"),
+        ),
+        h("div", { class: "ao3-actions-row" },
+          button("Original", {
+            variant: "outlined",
+            icon: "switch",
+            onClick: () => void toggleTranslation(false),
+          }),
+          translationAllowed
+            ? button("Settings", {
+              variant: "text",
+              icon: "settings",
+              onClick: () => openTranslateSettingsDialog(ctx),
+            })
+            : null,
+        ),
+      );
+      return;
+    }
+
+    if (translationAllowed) {
+      trBanner.hidden = false;
+      trBanner.removeAttribute("lang");
+      trBanner.append(
+        h("div", { class: "ao3-tr-banner__info" },
+          hasTr
+            ? h("span", { class: "muted", text: "Viewing original language" })
+            : h("span", { class: "muted", text: "Machine translation available" }),
+        ),
+        h("div", { class: "ao3-actions-row" },
+          hasTr
+            ? button("Show Translated", {
+              variant: "tonal",
+              icon: "translate",
+              onClick: () => void toggleTranslation(true),
+            })
+            : button("Translate chapter", {
+              variant: "tonal",
+              icon: "translate",
+              onClick: () => void startChapterTranslation(),
+            }),
+          button("", {
+            variant: "text",
+            icon: "settings",
+            attrs: { "aria-label": "Translation settings" },
+            onClick: () => openTranslateSettingsDialog(ctx),
+          }),
+        ),
+      );
+      return;
+    }
+
+    trBanner.hidden = true;
+    trBanner.removeAttribute("lang");
+  }
+
+  async function startChapterTranslation() {
+    translationJob = { status: "running", pct: 0, completedChunks: 0, totalChunks: 0 };
+    syncTranslationBanner();
+    try {
+      const res = await api.works.translateChapter(work.id, currentChapter, {});
+      if (res?.state === "done" || res?.status === "completed") {
+        translationJob = null;
+        chapterMeta.delete(currentChapter);
+        await toggleTranslation(true);
       }
-    },
-    onChapter: (chapterIdx) => {
-      try {
-        history.replaceState({}, "", `/reader/${encodeURIComponent(work.id)}?chapter=${chapterIdx}`);
-      } catch {
-        /* history is unavailable in exotic embeds — the reader still works */
+    } catch (error) {
+      translationJob = null;
+      ctx.shell.reportError(error, "Could not start translation");
+      syncTranslationBanner();
+    }
+  }
+
+  function onSseEvent(event) {
+    if (disposed) return;
+    const detail = event?.detail;
+    if (!detail || detail.type !== "ao3_translation") return;
+    const p = detail.payload ?? {};
+    if (String(p.work_id ?? p.workId ?? "") !== localCacheId) return;
+    const evCh = Number(p.chapter_idx ?? p.chapterIdx ?? 0);
+    if (evCh && evCh !== currentChapter) return;
+    const status = String(p.status ?? p.state ?? "running").toLowerCase();
+    if (status === "completed" || status === "done") {
+      translationJob = null;
+      chapterMeta.delete(currentChapter);
+      ctx.shell.notify(`Chapter ${currentChapter} translation ready`);
+      void toggleTranslation(true);
+      return;
+    }
+    if (status === "failed" || status === "error" || status === "cancelled" || status === "canceled") {
+      translationJob = null;
+      if (status === "failed" || status === "error") {
+        ctx.shell.notify(p.error || p.message || "Translation failed", { error: true });
       }
-    },
-    onBack: () => ctx.navigate(`/works/${encodeURIComponent(work.id)}`),
-  });
-  const dispose = idempotentDispose(handle);
+      syncTranslationBanner();
+      return;
+    }
+    const total = Number(p.total_chunks ?? p.totalChunks ?? 0) || 0;
+    const done = Number(p.completed_chunks ?? p.completedChunks ?? 0) || 0;
+    const pctVal = p.pct !== undefined ? Number(p.pct) : (total > 0 ? Math.round((done / total) * 100) : 0);
+    translationJob = {
+      status: "running",
+      pct: Math.max(0, Math.min(100, pctVal)),
+      completedChunks: done,
+      totalChunks: total,
+    };
+    syncTranslationBanner();
+  }
+  window.addEventListener("luthesca:sse-event", onSseEvent);
+
+  async function localReaderFetch(url, init = {}) {
+    const urlStr = String(url ?? "");
+    const method = String(init.method ?? "GET").toUpperCase();
+    const chMatch = urlStr.match(/\/chapters\/(\d+)/);
+    if (method === "GET" && chMatch && (translationAllowed || work.translation)) {
+      const idx = Number(chMatch[1]) || 1;
+      const response = await fetch(url, { ...init, cache: "no-cache" });
+      if (!response.ok) return response;
+      const contentType = response.headers.get("content-type") || "";
+      if (!contentType.includes("application/json")) return response;
+      const json = await response.json();
+      const tr = json?.translation ?? null;
+      const translatedHtml = tr?.body_html ?? null;
+      const translationLang = tr?.target_lang ?? null;
+      chapterMeta.set(idx, { translatedHtml, translationLang });
+      if (!userChoseLang && translatedHtml) showTranslated = true;
+      if (showTranslated && translatedHtml && json?.chapter) {
+        json.chapter = { ...json.chapter, html: translatedHtml };
+      }
+      if (idx === currentChapter) syncTranslationBanner();
+      return new Response(JSON.stringify(json), {
+        status: response.status,
+        headers: { "content-type": "application/json; charset=utf-8" },
+      });
+    }
+    return fetch(url, init);
+  }
+
+  async function mountEngine({ chapterIdx = currentChapter, anchor = initialAnchor } = {}) {
+    if (handle) {
+      try { handle.destroy(); } catch { /* ignore */ }
+      handle = null;
+    }
+    handle = await mountNovelReader({
+      root,
+      apiBase: API_BASE,
+      workId: work.id,
+      chapterIdx,
+      // F5: restore the persisted continuous/paginated preference instead of
+      // always starting in the engine's "continuous" default.
+      mode: readerModeFromPrefs(ctx.account?.prefs),
+      accountId: ctx.account?.id ?? null,
+      cache: (translationAllowed || work.translation) ? null : (ctx.cache ?? undefined),
+      csrfToken: ctx.api?.getCsrfToken?.() ?? undefined,
+      work,
+      prefs: ctx.account?.prefs ?? null,
+      progress: work.progress,
+      initialAnchor: anchor,
+      signal: ctx.signal,
+      fetch: localReaderFetch,
+      onPrefs: (patch) => {
+        if (ctx.account && patch && typeof patch === "object") {
+          ctx.account.prefs = {
+            ...(ctx.account.prefs ?? {}),
+            ...patch,
+            reader: { ...(ctx.account.prefs?.reader ?? {}), ...(patch.reader ?? {}) },
+          };
+        }
+      },
+      onChapter: (nextIdx) => {
+        currentChapter = nextIdx;
+        translationJob = null;
+        try {
+          const langSuffix = preferOriginal ? "&lang=original" : "";
+          history.replaceState({}, "", `/reader/${encodeURIComponent(work.id)}?chapter=${nextIdx}${langSuffix}`);
+        } catch {
+          /* history is unavailable in exotic embeds — the reader still works */
+        }
+        syncTranslationBanner();
+      },
+      onBack: () => ctx.navigate(`/works/${encodeURIComponent(work.id)}`),
+    });
+    syncTranslationBanner();
+  }
+
+  async function toggleTranslation(nextTranslated) {
+    const anchor = handle?.getAnchor?.() ?? null;
+    userChoseLang = true;
+    showTranslated = Boolean(nextTranslated);
+    await mountEngine({
+      chapterIdx: currentChapter,
+      anchor: anchor ? { blockIdx: anchor.block_idx ?? 0, charOffset: anchor.char_offset ?? 0 } : null,
+    });
+  }
+
+  await mountEngine();
+
+  const dispose = () => {
+    if (disposed) return;
+    disposed = true;
+    window.removeEventListener("luthesca:sse-event", onSseEvent);
+    try { handle?.destroy?.(); } catch { /* ignore */ }
+    handle = null;
+  };
   ctx.onDispose(dispose);
   return dispose;
 }

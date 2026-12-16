@@ -6,14 +6,16 @@
 //! media rows are read from `media.db` (`covers`, `cover_color`) so the catalog
 //! list query stays index-friendly.
 
-use axum::extract::{Path, State};
+use std::sync::Arc;
+
+use axum::extract::{Extension, Path, State};
 use axum::response::Json;
 use serde::Serialize;
 use serde_json::Value;
 
 use super::{ProgressView, cover_url, load_tags};
 use crate::server::auth::{Account, Authenticated};
-use crate::server::services::{decode, decode_opt};
+use crate::server::services::{Services, decode, decode_opt};
 use crate::server::{ApiError, AppState};
 
 /// Upper bound on chapters returned for one work detail.
@@ -55,6 +57,8 @@ struct WorkDetail {
     progress: Option<ProgressView>,
     palette: Option<PaletteView>,
     cover: Option<CoverView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    translation: Option<luthesca_ao3::WorkTranslation>,
 }
 
 #[derive(Debug, Serialize)]
@@ -88,6 +92,7 @@ struct CoverView {
 /// `GET /api/v1/works/{id}`: full metadata, chapters, palette and progress.
 pub(super) async fn work_detail(
     State(state): State<AppState>,
+    Extension(services): Extension<Arc<Services>>,
     Authenticated(session): Authenticated,
     Path(work_id): Path<String>,
 ) -> Result<Json<WorkDetailResponse>, ApiError> {
@@ -139,6 +144,25 @@ pub(super) async fn work_detail(
     )?;
     let tags = tags_map.remove(&work_id).unwrap_or_default();
 
+    let title: String = decode(&row, "title")?;
+    let summary: Option<String> = decode_opt(&row, "summary")?;
+    let render_pipeline: String = decode(&row, "render_pipeline")?;
+    let format: String = decode(&row, "format")?;
+    let translation = if render_pipeline == "text" || format == "pdf" {
+        if let Ok(svc) = services.ao3.service().await {
+            let aid = services.ao3.ao3_account_id(&account.id);
+            let cache_id = format!("local:{work_id}");
+            svc.get_cached_work_translation(aid, &cache_id, &title, summary.as_deref())
+                .await
+                .ok()
+                .flatten()
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
     Ok(Json(WorkDetailResponse {
         work: WorkDetail {
             id: work_id.clone(),
@@ -147,11 +171,11 @@ pub(super) async fn work_detail(
             series_title: decode_opt(&row, "series_title")?,
             series_order: decode_opt(&row, "series_order")?,
             media_type: decode(&row, "media_type")?,
-            format: decode(&row, "format")?,
-            render_pipeline: decode(&row, "render_pipeline")?,
-            title: decode(&row, "title")?,
+            format,
+            render_pipeline,
+            title,
             author: decode_opt(&row, "author")?,
-            summary: decode_opt(&row, "summary")?,
+            summary,
             language: decode_opt(&row, "language")?,
             fs_size: decode(&row, "fs_size")?,
             page_count: decode(&row, "page_count")?,
@@ -166,6 +190,7 @@ pub(super) async fn work_detail(
             progress,
             palette,
             cover,
+            translation,
         },
     }))
 }

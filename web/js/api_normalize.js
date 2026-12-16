@@ -81,6 +81,24 @@ export function normalizeProgress(raw) {
   };
 }
 
+export function normalizeWorkTranslation(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const targetLang = raw.target_lang ?? raw.targetLang ?? null;
+  const title = raw.title ? String(raw.title) : null;
+  const summaryHtml = raw.summary_html ?? raw.summaryHtml ?? null;
+  const chaptersRaw = raw.translated_chapters ?? raw.translatedChapters ?? [];
+  const translatedChapters = Array.isArray(chaptersRaw)
+    ? chaptersRaw.map((n) => Number(n)).filter((n) => Number.isFinite(n) && n > 0)
+    : [];
+  if (!title && !summaryHtml && translatedChapters.length === 0) return null;
+  return {
+    targetLang: targetLang ? String(targetLang) : null,
+    title,
+    summaryHtml: summaryHtml ? String(summaryHtml) : null,
+    translatedChapters,
+  };
+}
+
 export function normalizeWork(raw) {
   if (!raw || typeof raw !== "object") return null;
   const id = raw.id ?? raw.work_id;
@@ -112,6 +130,7 @@ export function normalizeWork(raw) {
     updatedAt: raw.updated_at ?? raw.updatedAt ?? null,
     progress: normalizeProgress(raw.progress),
     chapters,
+    translation: normalizeWorkTranslation(raw.translation),
   };
 }
 

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::Router;
-use axum::extract::{Extension, Json, Path};
+use axum::extract::{Extension, Json, Path, State};
 use axum::routing::{get, post};
 use luthesca_ao3::{TranslationPrefsUpdate, TranslationPrefsView};
 use serde::Deserialize;
@@ -12,7 +12,11 @@ use serde_json::{Value, json};
 
 use super::map_ao3_error;
 use super::runtime::{normalize_engine_kind, translation_progress_payload};
+use crate::formats::RenderPipeline;
 use crate::server::auth::Authenticated;
+use crate::server::catalog::load_work;
+use crate::server::chapter_cache;
+use crate::server::media::work_record;
 use crate::server::services::Services;
 use crate::server::{ApiError, AppState};
 
@@ -29,6 +33,14 @@ pub(super) fn router() -> Router<AppState> {
         .route(
             "/api/v1/ao3/works/{id}/chapters/{idx}/translate",
             post(start_translation).delete(cancel_translation),
+        )
+        .route(
+            "/api/v1/works/{id}/translate",
+            post(translate_local_work).delete(cancel_work_translation),
+        )
+        .route(
+            "/api/v1/works/{id}/chapters/{idx}/translate",
+            post(start_local_chapter_translation).delete(cancel_translation),
         )
 }
 
@@ -216,4 +228,122 @@ async fn cancel_translation(
     let aid = services.ao3.ao3_account_id(&session.account.id);
     let cancelled = svc.cancel_translation(aid);
     Ok(Json(json!({ "ok": true, "cancelled": cancelled })))
+}
+
+async fn load_local_chapter_html(
+    state: &AppState,
+    services: &Services,
+    work: &crate::server::catalog::WorkAccess,
+    chapter_idx: u32,
+) -> Result<String, ApiError> {
+    let adapter = services
+        .formats
+        .get_by_format_id(&work.format)
+        .ok_or(ApiError::NotFound)?;
+    let record = work_record(work);
+    let cached = chapter_cache::load_or_read(
+        &state.databases.media,
+        &adapter,
+        &record,
+        chapter_idx,
+        work.fs_mtime_ns,
+        work.fs_size,
+    )
+    .await
+    .map_err(|e| {
+        tracing::error!(error = %e, work_id = %work.id, chapter_idx, "load local chapter for translation");
+        ApiError::Internal
+    })?;
+    Ok(
+        chapter_cache::chapter_response(work.id.clone(), cached.chapter)
+            .chapter
+            .html,
+    )
+}
+
+async fn load_local_work_meta(
+    state: &AppState,
+    work_id: &str,
+) -> Result<(String, Option<String>, Option<String>), ApiError> {
+    let row: (String, Option<String>, Option<String>) =
+        sqlx::query_as("SELECT title, summary, language FROM works WHERE id = ?1")
+            .bind(work_id)
+            .fetch_optional(&state.databases.library_read)
+            .await
+            .map_err(|e| ApiError::database("load local work meta for translation", e))?
+            .ok_or(ApiError::NotFound)?;
+    Ok(row)
+}
+
+async fn translate_local_work(
+    State(state): State<AppState>,
+    Extension(services): Extension<Arc<Services>>,
+    Authenticated(session): Authenticated,
+    Path(work_id): Path<String>,
+    body: Option<Json<TranslateWorkBody>>,
+) -> Result<Json<Value>, ApiError> {
+    let work = load_work(&state, &session.account, &work_id).await?;
+    let is_pdf_reflow = work.format == "pdf";
+    if work.pipeline != RenderPipeline::Text && !is_pdf_reflow {
+        return Err(ApiError::BadRequest("work is not a reflowable document"));
+    }
+    let svc = services.ao3.service().await?;
+    let aid = services.ao3.ao3_account_id(&session.account.id);
+    let (title, summary, language) = load_local_work_meta(&state, &work_id).await?;
+    let requested_idx = body.and_then(|Json(b)| b.chapter_idx).unwrap_or(1).max(1);
+    let max_chapters = if is_pdf_reflow && work.chapter_count == 0 {
+        work.page_count.max(1).div_ceil(15)
+    } else {
+        work.chapter_count.max(1)
+    };
+    let clamped_idx = u32::try_from(requested_idx)
+        .unwrap_or(1)
+        .clamp(1, max_chapters);
+    let chapter_html = load_local_chapter_html(&state, &services, &work, clamped_idx)
+        .await
+        .ok();
+    let cache_id = format!("local:{work_id}");
+    let (translation, progress) = svc
+        .translate_raw_work(
+            aid,
+            &cache_id,
+            &title,
+            summary.as_deref(),
+            language.as_deref(),
+            Some(clamped_idx as usize),
+            chapter_html,
+        )
+        .await
+        .map_err(|e| map_ao3_error("local translate work", e))?;
+    Ok(Json(json!({
+        "translation": translation,
+        "progress": progress.as_ref().map(translation_progress_payload),
+    })))
+}
+
+async fn start_local_chapter_translation(
+    State(state): State<AppState>,
+    Extension(services): Extension<Arc<Services>>,
+    Authenticated(session): Authenticated,
+    Path((work_id, idx)): Path<(String, usize)>,
+) -> Result<Json<Value>, ApiError> {
+    let work = load_work(&state, &session.account, &work_id).await?;
+    let is_pdf_reflow = work.format == "pdf";
+    if work.pipeline != RenderPipeline::Text && !is_pdf_reflow {
+        return Err(ApiError::BadRequest("work is not a reflowable document"));
+    }
+    let chapter_idx = u32::try_from(idx).map_err(|_| ApiError::NotFound)?;
+    if chapter_idx == 0 {
+        return Err(ApiError::NotFound);
+    }
+    let svc = services.ao3.service().await?;
+    let aid = services.ao3.ao3_account_id(&session.account.id);
+    let (title, _summary, language) = load_local_work_meta(&state, &work_id).await?;
+    let body_html = load_local_chapter_html(&state, &services, &work, chapter_idx).await?;
+    let cache_id = format!("local:{work_id}");
+    let progress = svc
+        .start_raw_chapter_translation(aid, &cache_id, &title, language.as_deref(), idx, body_html)
+        .await
+        .map_err(|e| map_ao3_error("local start chapter translation", e))?;
+    Ok(Json(translation_progress_payload(&progress)))
 }

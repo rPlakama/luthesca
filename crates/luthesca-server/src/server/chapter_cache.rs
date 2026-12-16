@@ -287,6 +287,15 @@ pub(crate) async fn load_or_read(
 #[derive(Debug, Serialize)]
 pub(crate) struct ChapterResponse {
     pub chapter: ChapterView,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub translation: Option<ChapterTranslationView>,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct ChapterTranslationView {
+    pub body_html: String,
+    pub target_lang: String,
+    pub status: &'static str,
 }
 
 #[derive(Debug, Serialize)]
@@ -330,6 +339,7 @@ pub(crate) fn chapter_response(work_id: String, chapter: SanitizedChapter) -> Ch
                 })
                 .collect(),
         },
+        translation: None,
     }
 }
 

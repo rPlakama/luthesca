@@ -224,6 +224,157 @@ impl Ao3Service {
         Ok((cached, progress))
     }
 
+    /// Loads cached translated HTML and target language for an arbitrary
+    /// `(cache_work_id, chapter_idx)` (used by both AO3 and local library works).
+    pub async fn get_cached_raw_chapter_translation(
+        &self,
+        account_id: i64,
+        cache_work_id: &str,
+        chapter_idx: usize,
+        body_html: &str,
+    ) -> Result<Option<(String, String)>> {
+        let cfg = self.config();
+        let prefs = resolve_prefs(
+            self.db.pool(),
+            self.cipher.as_ref(),
+            account_id,
+            cfg.default_translation.as_ref(),
+        )
+        .await?;
+        let html = load_cached_chapter_translation(
+            self.db.pool(),
+            cache_work_id,
+            i64::try_from(chapter_idx).unwrap_or(1),
+            body_html,
+            prefs.target.bcp47,
+            &prefs.engine_key(),
+        )
+        .await?;
+        Ok(html.map(|h| (h, prefs.target.bcp47.to_string())))
+    }
+
+    /// Starts a cancellable background translation job for an arbitrary chapter
+    /// HTML payload (used by local library works).
+    #[allow(clippy::too_many_arguments, reason = "explicit raw chapter inputs")]
+    pub async fn start_raw_chapter_translation(
+        &self,
+        account_id: i64,
+        cache_work_id: &str,
+        title: &str,
+        language: Option<&str>,
+        chapter_idx: usize,
+        body_html: String,
+    ) -> Result<TranslationProgress> {
+        let cfg = self.config();
+        if !cfg.translation_enabled {
+            return Err(Ao3Error::TranslationDisabled);
+        }
+        let prefs = resolve_prefs(
+            self.db.pool(),
+            self.cipher.as_ref(),
+            account_id,
+            cfg.default_translation.as_ref(),
+        )
+        .await?;
+        let work_meta = WorkMetadataContext {
+            title: title.to_string(),
+            fandoms: Vec::new(),
+            characters: Vec::new(),
+            relationships: Vec::new(),
+        };
+        self.translation.start_chapter_job(
+            self.db.pool().clone(),
+            account_id,
+            cache_work_id.to_string(),
+            i64::try_from(chapter_idx).unwrap_or(1),
+            body_html,
+            language.map(str::to_string),
+            Some(work_meta),
+            prefs,
+            cfg.translation_allow_remote,
+        )
+    }
+
+    /// Translates metadata (title + summary) and optionally starts a chapter
+    /// translation job for an arbitrary local or external work.
+    #[allow(clippy::too_many_arguments, reason = "explicit raw work inputs")]
+    pub async fn translate_raw_work(
+        &self,
+        account_id: i64,
+        cache_work_id: &str,
+        title: &str,
+        summary_html: Option<&str>,
+        language: Option<&str>,
+        chapter_idx: Option<usize>,
+        chapter_html: Option<String>,
+    ) -> Result<(WorkTranslation, Option<TranslationProgress>)> {
+        let cfg = self.config();
+        if !cfg.translation_enabled {
+            return Err(Ao3Error::TranslationDisabled);
+        }
+        let prefs = resolve_prefs(
+            self.db.pool(),
+            self.cipher.as_ref(),
+            account_id,
+            cfg.default_translation.as_ref(),
+        )
+        .await?;
+        let engine = TranslationEngine::from_prefs(&prefs, cfg.translation_allow_remote)?;
+        let work_meta = WorkMetadataContext {
+            title: title.to_string(),
+            fandoms: Vec::new(),
+            characters: Vec::new(),
+            relationships: Vec::new(),
+        };
+
+        let (translated_title, translated_summary) = translate_work_metadata(
+            self.db.pool(),
+            &engine,
+            &prefs,
+            cache_work_id,
+            title,
+            summary_html,
+            language,
+            Some(&work_meta),
+        )
+        .await?;
+
+        let progress = if let Some(html) = chapter_html {
+            let idx = chapter_idx.unwrap_or(1).max(1);
+            Some(self.translation.start_chapter_job(
+                self.db.pool().clone(),
+                account_id,
+                cache_work_id.to_string(),
+                i64::try_from(idx).unwrap_or(1),
+                html,
+                language.map(str::to_string),
+                Some(work_meta),
+                prefs.clone(),
+                cfg.translation_allow_remote,
+            )?)
+        } else {
+            None
+        };
+
+        let cached = load_cached_work_translation(
+            self.db.pool(),
+            cache_work_id,
+            title,
+            summary_html,
+            prefs.target.bcp47,
+            &prefs.engine_key(),
+        )
+        .await?
+        .unwrap_or(WorkTranslation {
+            target_lang: prefs.target.bcp47.to_string(),
+            title: translated_title,
+            summary_html: translated_summary,
+            translated_chapters: Vec::new(),
+        });
+
+        Ok((cached, progress))
+    }
+
     pub fn cancel_translation(&self, account_id: i64) -> bool {
         self.translation.cancel(account_id)
     }

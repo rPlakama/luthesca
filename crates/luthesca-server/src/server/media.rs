@@ -490,7 +490,9 @@ async fn work_chapter(
         "private, no-cache"
     };
 
-    if headers.contains_key(header::IF_NONE_MATCH)
+    let tr_enabled = services.ao3.features().await.ao3_translation_enabled;
+    if !tr_enabled
+        && headers.contains_key(header::IF_NONE_MATCH)
         && let Ok(Some(etag)) = chapter_cache::get_etag(
             &state.databases.media,
             &work_id,
@@ -523,15 +525,40 @@ async fn work_chapter(
     .await
     .map_err(|error| map_format_error("read chapter", error))?;
 
-    if if_none_match_matches(&headers, &cached.etag) {
-        return Ok(not_modified_chapter(cached.etag, cache_control));
+    let mut payload = chapter_cache::chapter_response(work_id.clone(), cached.chapter);
+    let mut etag = cached.etag;
+    if tr_enabled && let Ok(svc) = services.ao3.service().await {
+        let aid = services.ao3.ao3_account_id(&session.account.id);
+        let cache_id = format!("local:{work_id}");
+        if let Ok(Some((body_html, target_lang))) = svc
+            .get_cached_raw_chapter_translation(
+                aid,
+                &cache_id,
+                chapter_idx as usize,
+                &payload.chapter.html,
+            )
+            .await
+        {
+            etag = format!("{}-tr-{}", etag.trim_end_matches('"'), target_lang);
+            if !etag.ends_with('"') {
+                etag.push('"');
+            }
+            payload.translation = Some(chapter_cache::ChapterTranslationView {
+                body_html,
+                target_lang,
+                status: "completed",
+            });
+        }
     }
-    let mut response =
-        Json(chapter_cache::chapter_response(work_id, cached.chapter)).into_response();
+
+    if if_none_match_matches(&headers, &etag) {
+        return Ok(not_modified_chapter(etag, cache_control));
+    }
+    let mut response = Json(payload).into_response();
     apply_headers(
         &mut response,
         &[
-            (header::ETAG, cached.etag),
+            (header::ETAG, etag),
             (header::CACHE_CONTROL, cache_control.to_owned()),
         ],
     );

@@ -10,7 +10,7 @@
  * No bundler, no framework, no inline handlers, no untrusted innerHTML.
  */
 
-import { api } from "../api.js";
+import { api, normalizeWorkTranslation } from "../api.js";
 import { badge, button, clear, errorState, formatTime, h, svg } from "./ui.js";
 import { openAo3ConnectDialog, renderAo3ConnectCard } from "./ao3_session_handoff.js";
 
@@ -117,24 +117,6 @@ export function normalizeAo3Work(raw) {
     },
     cachedAt: src.cached_at ?? src.cachedAt ?? null,
     translation: normalizeWorkTranslation(raw.translation ?? src.translation),
-  };
-}
-
-function normalizeWorkTranslation(raw) {
-  if (!raw || typeof raw !== "object") return null;
-  const targetLang = raw.target_lang ?? raw.targetLang ?? null;
-  const title = raw.title ? String(raw.title) : null;
-  const summaryHtml = raw.summary_html ?? raw.summaryHtml ?? null;
-  const chaptersRaw = raw.translated_chapters ?? raw.translatedChapters ?? [];
-  const translatedChapters = Array.isArray(chaptersRaw)
-    ? chaptersRaw.map((n) => Number(n)).filter((n) => Number.isFinite(n) && n > 0)
-    : [];
-  if (!title && !summaryHtml && translatedChapters.length === 0) return null;
-  return {
-    targetLang: targetLang ? String(targetLang) : null,
-    title,
-    summaryHtml: summaryHtml ? String(summaryHtml) : null,
-    translatedChapters,
   };
 }
 

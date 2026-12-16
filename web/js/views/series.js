@@ -13,10 +13,13 @@
  * No bundler, no framework, no inline handlers.
  */
 
-import { api } from "../api.js";
+import { api, normalizeWorkTranslation } from "../api.js";
 import { createGeneratedCover } from "./generated_cover.js";
+import { renderSanitizedHtml } from "./ao3_session.js";
+import { openTranslateSettingsDialog } from "./ao3_translate.js";
 import {
   badge,
+  button,
   clear,
   errorState,
   formatLabel,
@@ -25,9 +28,9 @@ import {
   mediaTypeLabel,
   pct,
   progressLinear,
+  splitButtonMenu,
   svg,
 } from "./ui.js";
-import { initMenus, initSplitButtons } from "../components.js";
 import {
   buildChapterRowLink,
   buildRowOverflowMenu,
@@ -115,34 +118,167 @@ export async function renderSeries(ctx) {
     const work = await api.works.get(workId, { signal: ctx.signal });
     if (!work) throw new Error("empty response");
     loading.remove();
-    ctx.setTitle(work.title);
     paletteWork = work;
     paletteHandle = await applyWorkPalette(work, { mode: currentMode() });
     // A theme switch may have landed while the engine was starting.
     if (paletteHandle && paletteHandle.mode !== currentMode()) applyPaletteMode(currentMode());
 
     const page = h("div", { class: "page" });
-    const layout = h("div", { class: "series-layout" });
-    const aside = h("aside", {
-      class: "series-layout__aside series-layout__aside--sticky",
-      attrs: { "aria-label": `About ${work.title}` },
-    });
-    const main = h("section", { class: "series-layout__main", attrs: { "aria-label": `${work.title} chapters` } });
-    aside.append(buildHero(work, ctx));
-    main.append(buildChapterPane(work, ctx));
-    layout.append(aside, main);
-    page.append(layout);
     view.append(page);
-    if (work.summary) {
-      page.append(
-        h("section", { class: "section" },
+
+    const trState = {
+      showTranslatedMeta: true,
+      job: null,
+      localCacheId: `local:${work.id}`,
+      canTranslate: Boolean(
+        ctx.features?.ao3TranslationEnabled
+        && (work.renderPipeline !== "pages" || work.format === "pdf"),
+      ),
+      async start(chapterIdx) {
+        trState.job = { status: "running", pct: 0, completedChunks: 0, totalChunks: 0, chapterIdx };
+        renderPage();
+        try {
+          const res = await api.works.translate(work.id, { chapter_idx: chapterIdx });
+          if (res?.translation) {
+            work.translation = normalizeWorkTranslation(res.translation) ?? work.translation;
+            trState.showTranslatedMeta = true;
+          }
+          const prog = res?.progress;
+          if (!prog || prog.state === "done" || prog.status === "completed") {
+            trState.job = null;
+            ctx.shell.notify("Translation ready");
+          } else {
+            trState.job = {
+              status: "running",
+              pct: Number(prog.pct) || 0,
+              completedChunks: Number(prog.completed_chunks ?? prog.done_blocks ?? 0) || 0,
+              totalChunks: Number(prog.total_chunks ?? prog.total_blocks ?? 0) || 0,
+              chapterIdx: Number(prog.chapter_idx ?? chapterIdx) || chapterIdx,
+            };
+          }
+          renderPage();
+        } catch (error) {
+          trState.job = null;
+          ctx.shell.reportError(error, "Could not translate this title");
+          renderPage();
+        }
+      },
+      async cancel() {
+        try {
+          await api.works.cancelTranslation(work.id);
+          trState.job = null;
+          ctx.shell.notify("Translation cancelled");
+          renderPage();
+        } catch (error) {
+          ctx.shell.reportError(error, "Could not cancel translation");
+        }
+      },
+      toggleMeta() {
+        trState.showTranslatedMeta = !trState.showTranslatedMeta;
+        renderPage();
+      },
+    };
+
+    const onSseEvent = (event) => {
+      if (disposed) return;
+      const detail = event?.detail;
+      if (!detail || detail.type !== "ao3_translation") return;
+      const p = detail.payload ?? {};
+      if (String(p.work_id ?? p.workId ?? "") !== trState.localCacheId) return;
+      const status = String(p.status ?? p.state ?? "running").toLowerCase();
+      if (status === "completed" || status === "done") {
+        const doneCh = Number(p.chapter_idx ?? p.chapterIdx ?? 1) || 1;
+        trState.job = null;
+        if (!work.translation) {
+          work.translation = {
+            targetLang: p.target_lang ?? p.targetLang ?? null,
+            title: null,
+            summaryHtml: null,
+            translatedChapters: [doneCh],
+          };
+        } else if (!work.translation.translatedChapters.includes(doneCh)) {
+          work.translation.translatedChapters = [...work.translation.translatedChapters, doneCh].sort((a, b) => a - b);
+        }
+        ctx.shell.notify("Chapter translation ready");
+        renderPage();
+        return;
+      }
+      if (status === "failed" || status === "error" || status === "cancelled" || status === "canceled") {
+        trState.job = null;
+        if (status === "failed" || status === "error") {
+          ctx.shell.notify(p.error || p.message || "Translation failed", { error: true });
+        }
+        renderPage();
+        return;
+      }
+      const total = Number(p.total_chunks ?? p.totalChunks ?? 0) || 0;
+      const done = Number(p.completed_chunks ?? p.completedChunks ?? 0) || 0;
+      const pctVal = p.pct !== undefined ? Number(p.pct) : (total > 0 ? Math.round((done / total) * 100) : 0);
+      trState.job = {
+        status: "running",
+        pct: Math.max(0, Math.min(100, pctVal)),
+        completedChunks: done,
+        totalChunks: total,
+        chapterIdx: Number(p.chapter_idx ?? p.chapterIdx ?? 1) || 1,
+      };
+      renderPage();
+    };
+    window.addEventListener("luthesca:sse-event", onSseEvent);
+    ctx.onDispose(() => window.removeEventListener("luthesca:sse-event", onSseEvent));
+
+    function renderPage() {
+      clear(page);
+      const activeTitle = (trState.showTranslatedMeta && work.translation?.title) || work.title;
+      ctx.setTitle(activeTitle);
+
+      if (trState.job?.status === "running") {
+        const chunkText = trState.job.totalChunks
+          ? ` (${trState.job.completedChunks}/${trState.job.totalChunks} blocks)`
+          : "";
+        page.append(
+          h("div", { class: "ao3-tr-banner", attrs: { role: "status" } },
+            h("div", { class: "ao3-tr-banner__progress" },
+              h("span", { text: `Translating chapter ${trState.job.chapterIdx}${chunkText}…` }),
+              progressLinear(trState.job.pct, "Translation progress"),
+            ),
+            button("Cancel", { variant: "outlined", icon: "close", onClick: () => void trState.cancel() }),
+          ),
+        );
+      }
+
+      const layout = h("div", { class: "series-layout" });
+      const aside = h("aside", {
+        class: "series-layout__aside series-layout__aside--sticky",
+        attrs: { "aria-label": `About ${activeTitle}` },
+      });
+      const main = h("section", { class: "series-layout__main", attrs: { "aria-label": `${activeTitle} chapters` } });
+      aside.append(buildHero(work, ctx, trState));
+      main.append(buildChapterPane(work, ctx));
+      layout.append(aside, main);
+      page.append(layout);
+
+      const translatedSummary = trState.showTranslatedMeta && work.translation?.summaryHtml;
+      if (translatedSummary || work.summary) {
+        const aboutSection = h("section", { class: "section" },
           h("h2", { class: "section__title", text: "About this title" }),
-          h("p", { class: "muted", text: work.summary }),
-        ),
-      );
+        );
+        if (translatedSummary) {
+          const body = h("div", {
+            class: "muted ao3-prose-snippet",
+            attrs: { lang: work.translation?.targetLang || null },
+          });
+          renderSanitizedHtml(body, translatedSummary);
+          aboutSection.append(body);
+        } else {
+          aboutSection.append(h("p", { class: "muted", text: work.summary }));
+        }
+        page.append(aboutSection);
+      }
+      swatchRow = buildPaletteSwatches(work, currentMode());
+      if (swatchRow) aside.append(swatchRow);
     }
-    swatchRow = buildPaletteSwatches(work, currentMode());
-    if (swatchRow) aside.append(swatchRow);
+
+    renderPage();
   } catch (error) {
     loading.remove();
     view.append(
@@ -164,16 +300,17 @@ export async function renderSeries(ctx) {
   };
 }
 
-function buildHero(work, ctx) {
+function buildHero(work, ctx, trState) {
   const hero = h("div", { class: "series-hero" });
   const cover = h("div", { class: "series-hero__cover" });
   const frame = h("div", { class: "hero-cover" });
-  frame.append(createGeneratedCover({ id: work.id, title: work.title, author: work.author, badgeText: formatLabel(work.format) }));
+  const activeTitle = (trState?.showTranslatedMeta && work.translation?.title) || work.title;
+  frame.append(createGeneratedCover({ id: work.id, title: activeTitle, author: work.author, badgeText: formatLabel(work.format) }));
   if (work.coverUrl || work.id) {
     const revision = work.updatedAt ? String(work.updatedAt).slice(-8) : undefined;
     const image = h("img", {
       src: work.coverUrl || api.coverUrl(work.id, "full", revision),
-      alt: `Cover of ${work.title}`,
+      alt: `Cover of ${activeTitle}`,
       loading: "eager",
       decoding: "async",
     });
@@ -183,8 +320,14 @@ function buildHero(work, ctx) {
   cover.append(frame);
   hero.append(cover);
 
+  const translated = Boolean(work.translation);
+  const trLang = work.translation?.targetLang ?? null;
   const heading = h("div", {});
-  heading.append(h("h1", { class: "series-hero__title", text: work.title }));
+  heading.append(h("h1", {
+    class: "series-hero__title",
+    text: activeTitle,
+    attrs: { lang: trState?.showTranslatedMeta && work.translation?.title && trLang ? trLang : null },
+  }));
   const subtitleBits = [];
   if (work.author) subtitleBits.push(work.author);
   subtitleBits.push(mediaTypeLabel(work.mediaType));
@@ -195,40 +338,125 @@ function buildHero(work, ctx) {
   tags.append(badge(`${chapterInfo.rows} ${chapterInfo.rows === 1 ? "chapter" : "chapters"}`));
   if (work.pageCount) tags.append(badge(`${work.pageCount} pages`));
   if (work.language) tags.append(badge(work.language));
+  if (translated && trState?.showTranslatedMeta) {
+    tags.append(badge(trLang ? `Translated · ${trLang}` : "Translated", "primary"));
+  }
   for (const tag of work.tags.slice(0, 4)) tags.append(badge(tag));
   heading.append(tags);
   hero.append(heading);
 
   // Continue split button (§B.1.3 L filled): [ ▶ Continue Ch. N · X% | ▾ ]
-  // X is the server-computed whole-work progress (`pct()` prefers `totalPct`);
-  // the chapter number still comes from the saved anchor.
   const progress = work.progress;
   const startChapter = progress?.chapterIdx ?? 1;
   const overallPct = pct(progress);
   const continueLabel = progress && overallPct > 0
     ? `Continue Ch. ${startChapter} · ${Math.round(overallPct)}%`
     : "Start reading";
-  const splitWrapper = h("div", {
-    class: "split-button split-button--filled",
-    attrs: { "data-size": "l", role: "group", "aria-label": "Reading actions" },
-  });
-  const main = h("button", { class: "split-button__main", type: "button" });
-  main.append(svg("play"), h("span", { class: "split-button__label", text: continueLabel }));
-  main.addEventListener("click", () => ctx.navigate(`/reader/${encodeURIComponent(work.id)}?chapter=${startChapter}`));
-  const trigger = h("button", {
-    class: "split-button__trigger",
-    type: "button",
-    attrs: {
-      "data-menu-trigger": "",
-      "aria-haspopup": "menu",
-      "aria-expanded": "false",
-      "aria-controls": `menu-series-actions-${safeId(work.id)}`,
-      "aria-label": "More reading actions",
+  const isPages = work.renderPipeline === "pages" && work.format !== "pdf";
+  const isCompleted = Boolean(work.progress?.completed);
+  const isRunning = trState?.job?.status === "running";
+
+  const menuItems = [];
+  if (translated && !isPages) {
+    menuItems.push({
+      value: "read-original",
+      label: work.language ? `Original Language (${work.language})` : "Original Language",
+      icon: "book",
+      onSelect: () => ctx.navigate(`/reader/${encodeURIComponent(work.id)}?chapter=${startChapter}&lang=original`),
+    });
+  }
+  if (work.translation && (work.translation.title || work.translation.summaryHtml)) {
+    menuItems.push({
+      value: "toggle-meta-lang",
+      label: trState?.showTranslatedMeta ? "Show original title & summary" : "Show translated title & summary",
+      icon: "switch",
+      onSelect: () => trState?.toggleMeta(),
+    });
+  }
+  if (trState?.canTranslate) {
+    if (menuItems.length > 0) menuItems.push({ divider: true });
+    if (isRunning) {
+      menuItems.push({
+        value: "cancel-translate",
+        label: "Cancel translation",
+        icon: "close",
+        destructive: true,
+        onSelect: () => void trState.cancel(),
+      });
+    } else {
+      menuItems.push({
+        value: "translate",
+        label: translated ? "Retranslate work" : "Translate work",
+        icon: "translate",
+        onSelect: () => void trState.start(startChapter),
+      });
+    }
+    menuItems.push({
+      value: "translate-settings",
+      label: "Translation settings…",
+      icon: "settings",
+      onSelect: () => openTranslateSettingsDialog(ctx, { onSaved: () => ctx.rerender?.() }),
+    });
+  }
+  if (menuItems.length > 0) menuItems.push({ divider: true });
+  menuItems.push(
+    {
+      value: "start",
+      label: isPages ? "Start from Page 1" : "Start from Chapter 1",
+      icon: "play",
+      onSelect: () => ctx.navigate(isPages
+        ? `/reader/${encodeURIComponent(work.id)}?page=0`
+        : `/reader/${encodeURIComponent(work.id)}?chapter=1`),
     },
+    {
+      value: "jump",
+      label: "Jump to chapter…",
+      icon: "toc",
+      onSelect: () => {
+        const chapterRow = document.querySelector(".chapter-row");
+        if (chapterRow) {
+          chapterRow.scrollIntoView({ behavior: "smooth", block: "center" });
+          chapterRow.focus({ preventScroll: true });
+        } else {
+          const target = work.chapters.find((chapter) => chapter.idx === startChapter) ?? work.chapters[0];
+          ctx.navigate(`/reader/${encodeURIComponent(work.id)}?chapter=${target?.idx ?? 1}`);
+        }
+      },
+    },
+    {
+      value: "collect",
+      label: "Add to collection…",
+      icon: "collections",
+      onSelect: () => void openAddToCollectionDialog(work, ctx),
+    },
+    {
+      value: isCompleted ? "unread" : "complete",
+      label: isCompleted ? "Mark as unread" : "Mark complete",
+      icon: "check",
+      onSelect: async () => {
+        const markRead = !isCompleted;
+        try {
+          await setWorkReadState(work, markRead);
+          ctx.shell.notify(`Marked “${work.title}” as ${markRead ? "read" : "unread"}`);
+          ctx.rerender?.();
+        } catch (error) {
+          ctx.shell.reportError(error, `Could not mark this title ${markRead ? "complete" : "unread"}`);
+        }
+      },
+    },
+  );
+
+  const splitMenu = splitButtonMenu({
+    id: `menu-series-actions-${safeId(work.id)}`,
+    variant: "filled",
+    size: "l",
+    groupLabel: "Reading actions",
+    triggerLabel: "More reading actions",
+    mainLabel: continueLabel,
+    mainIcon: "play",
+    onMainClick: () => ctx.navigate(`/reader/${encodeURIComponent(work.id)}?chapter=${startChapter}`),
+    items: menuItems,
   });
-  trigger.append(svg("chevron", "split-button__chevron"));
-  splitWrapper.append(main, trigger);
-  const menu = buildSeriesActionsMenu(work, ctx, startChapter);
   const completed = isWorkRead(work);
   const readToggle = h("button", {
     class: `button ${completed ? "button--tonal series-hero__read-btn is-read" : "button--outlined series-hero__read-btn"}`,
@@ -249,7 +477,7 @@ function buildHero(work, ctx) {
       readToggle.disabled = false;
     }
   });
-  const actions = h("div", { class: "series-hero__actions" }, splitWrapper, readToggle, menu);
+  const actions = h("div", { class: "series-hero__actions" }, splitMenu.owner, readToggle);
   hero.append(actions);
 
   const details = h("dl", { class: "info-grid" });
@@ -330,69 +558,6 @@ function formatSeriesOrder(value) {
   const order = Number(value);
   if (!Number.isFinite(order) || Math.abs(order) >= 1e6) return null;
   return String(Number(order.toFixed(2)));
-}
-
-function buildSeriesActionsMenu(work, ctx, startChapter) {
-  const menu = h("div", {
-    class: "rounded-menu",
-    id: `menu-series-actions-${safeId(work.id)}`,
-    popover: "",
-    attrs: { role: "menu", "aria-label": "Reading actions" },
-  });
-  const isPages = work.renderPipeline === "pages";
-  const isCompleted = Boolean(work.progress?.completed);
-  const items = [
-    { value: "start", label: isPages ? "Start from Page 1" : "Start from Chapter 1", icon: "play" },
-    { value: "jump", label: "Jump to chapter…", icon: "toc" },
-    { value: "collect", label: "Add to collection…", icon: "collections" },
-    { value: isCompleted ? "unread" : "complete", label: isCompleted ? "Mark as unread" : "Mark complete", icon: "check" },
-  ];
-  for (const item of items) {
-    const buttonEl = h("button", {
-      class: "menu-item",
-      type: "button",
-      attrs: { role: "menuitem", "data-value": item.value, tabindex: "-1" },
-    });
-    buttonEl.append(svg(item.icon, "menu-item__icon"),
-      h("span", { class: "menu-item__text", text: item.label }));
-    menu.append(buttonEl);
-  }
-  menu.addEventListener("menuitemselect", async (event) => {
-    const action = event.detail?.value;
-    if (action === "start") {
-      ctx.navigate(isPages
-        ? `/reader/${encodeURIComponent(work.id)}?page=0`
-        : `/reader/${encodeURIComponent(work.id)}?chapter=1`);
-    } else if (action === "jump") {
-      const chapterRow = document.querySelector(".chapter-row");
-      if (chapterRow) {
-        chapterRow.scrollIntoView({ behavior: "smooth", block: "center" });
-        chapterRow.focus({ preventScroll: true });
-      } else {
-        const target = work.chapters.find((chapter) => chapter.idx === startChapter) ?? work.chapters[0];
-        ctx.navigate(`/reader/${encodeURIComponent(work.id)}?chapter=${target?.idx ?? 1}`);
-      }
-    } else if (action === "collect") {
-      await openAddToCollectionDialog(work, ctx);
-    } else if (action === "unread" || action === "complete") {
-      const markRead = action === "complete";
-      try {
-        await setWorkReadState(work, markRead);
-        ctx.shell.notify(`Marked “${work.title}” as ${markRead ? "read" : "unread"}`);
-        ctx.rerender?.();
-      } catch (error) {
-        ctx.shell.reportError(error, `Could not mark this title ${markRead ? "complete" : "unread"}`);
-      }
-    }
-  });
-  // T4.2 menu behaviour for dynamically rendered menus.
-  if (typeof requestAnimationFrame === "function") {
-    requestAnimationFrame(() => {
-      initSplitButtons(menu.parentElement ?? document);
-      initMenus(menu.parentElement ?? document);
-    });
-  }
-  return menu;
 }
 
 async function openAddToCollectionDialog(work, ctx) {

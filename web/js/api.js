@@ -253,7 +253,7 @@ export async function requestRaw(path, options = {}) {
 
 import {
   normalizeAccount, normalizeChapter, normalizeLibrary, normalizeProgress,
-  normalizeSearchResults, normalizeSeries, normalizeWork, pickList,
+  normalizeSearchResults, normalizeSeries, normalizeWork, normalizeWorkTranslation, pickList,
 } from "./api_normalize.js";
 // Admin client extracted to respect the 800-LOC ceiling; re-exported with `external.ao3`.
 import { admin as adminBase } from "./api_admin.js";
@@ -285,7 +285,7 @@ export function normalizeFeatures(raw) {
 // Re-exported for the views that imported them from `api.js` before the split.
 export {
   normalizeAccount, normalizeChapter, normalizeLibrary, normalizeProgress,
-  normalizeSearchResults, normalizeSeries, normalizeWork, pickList,
+  normalizeSearchResults, normalizeSeries, normalizeWork, normalizeWorkTranslation, pickList,
 };
 
 export const auth = {
@@ -440,6 +440,10 @@ export const works = {
   },
 
   coverUrl, pageUrl,
+  translate: (workId, payload = {}, opts = {}) => post(`/works/${enc(workId)}/translate`, payload, opts),
+  cancelTranslation: (workId, opts = {}) => del(`/works/${enc(workId)}/translate`, opts),
+  translateChapter: (workId, idx, payload = {}, opts = {}) => post(`/works/${enc(workId)}/chapters/${enc(idx)}/translate`, payload, opts),
+  cancelChapterTranslation: (workId, idx, opts = {}) => del(`/works/${enc(workId)}/chapters/${enc(idx)}/translate`, opts),
 };
 
 export const progress = {
