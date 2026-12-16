@@ -415,17 +415,19 @@ impl Solver {
             payload["postData"] = serde_json::Value::String(data.to_string());
         }
         if !cookies.is_empty() {
-            let domain = reqwest::Url::parse(url)
-                .ok()
-                .and_then(|u| u.host_str().map(str::to_owned));
+            // Omit `domain` so Selenium's `add_cookie()` scopes cookies to the
+            // post-redirect host (e.g. `ao3.org` → `archiveofourown.org`) instead
+            // of throwing `invalid cookie domain: Cookie 'domain' mismatch`.
+            // Also skip transient Cloudflare bot-management cookies that the
+            // FlareSolverr browser owns itself.
             let wire: Vec<serde_json::Value> = cookies
                 .iter()
-                .map(|(name, value)| match domain.as_deref() {
-                    Some(host) => json!({"name": name, "value": value, "domain": host}),
-                    None => json!({"name": name, "value": value}),
-                })
+                .filter(|(name, _)| !matches!(name.as_str(), "_cfuvid" | "__cf_bm"))
+                .map(|(name, value)| json!({"name": name, "value": value}))
                 .collect();
-            payload["cookies"] = serde_json::Value::Array(wire);
+            if !wire.is_empty() {
+                payload["cookies"] = serde_json::Value::Array(wire);
+            }
         }
         self.execute_with_session(payload).await
     }
