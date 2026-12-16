@@ -607,6 +607,8 @@ export const ao3 = {
   translation: {
     getPrefs: (opts = {}) => requestData("/ao3/translation/prefs", opts),
     patchPrefs: (payload, opts = {}) => patch("/ao3/translation/prefs", payload, opts),
+    jobs: (query = {}, opts = {}) => requestData("/ao3/translation/jobs", { ...opts, query }),
+    cancelActive: (opts = {}) => del("/ao3/translation/jobs", opts),
     translateWork: (workId, payload = {}, opts = {}) => post(`/ao3/works/${enc(workId)}/translate`, payload, opts),
     cancelWork: (workId, opts = {}) => del(`/ao3/works/${enc(workId)}/translate`, opts),
     start: (workId, idx, payload = {}, opts = {}) => post(`/ao3/works/${enc(workId)}/chapters/${enc(idx)}/translate`, payload, opts),

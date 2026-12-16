@@ -155,6 +155,7 @@ export async function renderSeries(ctx) {
               totalChunks: Number(prog.total_chunks ?? prog.total_blocks ?? 0) || 0,
               chapterIdx: Number(prog.chapter_idx ?? chapterIdx) || chapterIdx,
             };
+            ctx.shell.notify("Translation queued in background");
           }
           renderPage();
         } catch (error) {
@@ -187,20 +188,16 @@ export async function renderSeries(ctx) {
       if (String(p.work_id ?? p.workId ?? "") !== trState.localCacheId) return;
       const status = String(p.status ?? p.state ?? "running").toLowerCase();
       if (status === "completed" || status === "done") {
-        const doneCh = Number(p.chapter_idx ?? p.chapterIdx ?? 1) || 1;
         trState.job = null;
-        if (!work.translation) {
-          work.translation = {
-            targetLang: p.target_lang ?? p.targetLang ?? null,
-            title: null,
-            summaryHtml: null,
-            translatedChapters: [doneCh],
-          };
-        } else if (!work.translation.translatedChapters.includes(doneCh)) {
-          work.translation.translatedChapters = [...work.translation.translatedChapters, doneCh].sort((a, b) => a - b);
-        }
-        ctx.shell.notify("Chapter translation ready");
-        renderPage();
+        ctx.shell.notify("Translation ready");
+        void api.works.get(work.id, { signal: ctx.signal })
+          .then((fresh) => {
+            if (disposed || !fresh) return;
+            work.translation = fresh.translation ?? work.translation;
+            trState.showTranslatedMeta = true;
+            renderPage();
+          })
+          .catch(() => { if (!disposed) renderPage(); });
         return;
       }
       if (status === "failed" || status === "error" || status === "cancelled" || status === "canceled") {

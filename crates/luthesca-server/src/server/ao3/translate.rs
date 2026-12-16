@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::Router;
-use axum::extract::{Extension, Json, Path, State};
+use axum::extract::{Extension, Json, Path, Query, State};
 use axum::routing::{get, post};
 use luthesca_ao3::{TranslationPrefsUpdate, TranslationPrefsView};
 use serde::Deserialize;
@@ -25,6 +25,10 @@ pub(super) fn router() -> Router<AppState> {
         .route(
             "/api/v1/ao3/translation/prefs",
             get(get_prefs).patch(patch_prefs),
+        )
+        .route(
+            "/api/v1/ao3/translation/jobs",
+            get(get_translation_jobs).delete(cancel_active_translation),
         )
         .route(
             "/api/v1/ao3/works/{id}/translate",
@@ -168,6 +172,42 @@ fn prefs_response(prefs: &TranslationPrefsView, cfg: &luthesca_ao3::Ao3Config) -
         },
         "admin_default_engine": admin_default_engine,
     })
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct JobsQuery {
+    limit: Option<i64>,
+}
+
+async fn get_translation_jobs(
+    Extension(services): Extension<Arc<Services>>,
+    Authenticated(session): Authenticated,
+    Query(query): Query<JobsQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let svc = services.ao3.service().await?;
+    let aid = services.ao3.ao3_account_id(&session.account.id);
+    let active = svc
+        .translation_status(aid)
+        .map(|p| translation_progress_payload(&p));
+    let limit = query.limit.unwrap_or(50).clamp(1, 200);
+    let audit = svc
+        .list_translation_audit(aid, limit)
+        .await
+        .map_err(|e| map_ao3_error("list translation audit", e))?;
+    Ok(Json(json!({
+        "active": active,
+        "audit": audit,
+    })))
+}
+
+async fn cancel_active_translation(
+    Extension(services): Extension<Arc<Services>>,
+    Authenticated(session): Authenticated,
+) -> Result<Json<Value>, ApiError> {
+    let svc = services.ao3.service().await?;
+    let aid = services.ao3.ao3_account_id(&session.account.id);
+    let cancelled = svc.cancel_translation(aid);
+    Ok(Json(json!({ "ok": true, "cancelled": cancelled })))
 }
 
 #[derive(Debug, Default, Deserialize)]

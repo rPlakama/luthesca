@@ -179,20 +179,18 @@ export async function renderAo3Work(ctx) {
 
     const status = String(p.status ?? p.state ?? "running").toLowerCase();
     if (status === "completed" || status === "done") {
-      const doneCh = Number(p.chapter_idx ?? p.chapterIdx ?? 1) || 1;
       translationJob = null;
-      if (!work.translation) {
-        work.translation = {
-          targetLang: p.target_lang ?? p.targetLang ?? null,
-          title: null,
-          summaryHtml: null,
-          translatedChapters: [doneCh],
-        };
-      } else if (!work.translation.translatedChapters.includes(doneCh)) {
-        work.translation.translatedChapters = [...work.translation.translatedChapters, doneCh].sort((a, b) => a - b);
-      }
       ctx.shell.notify(`Translation ready for “${displayTitle()}”`);
-      render();
+      void api.ao3.work(work.id, { signal: ctx.signal })
+        .then((raw) => {
+          if (disposed) return;
+          const updated = normalizeAo3Work(raw);
+          if (updated) work = updated;
+          showTranslatedMeta = true;
+          ctx.setTitle(displayTitle());
+          render();
+        })
+        .catch(() => { if (!disposed) render(); });
       return;
     }
     if (status === "failed" || status === "error" || status === "cancelled" || status === "canceled") {
@@ -265,6 +263,7 @@ export async function renderAo3Work(ctx) {
           totalChunks: Number(prog.total_chunks ?? prog.total_blocks ?? 0) || 0,
           chapterIdx: Number(prog.chapter_idx ?? chapterIdx) || chapterIdx,
         };
+        ctx.shell.notify("Translation queued in background");
       }
       render();
     } catch (error) {

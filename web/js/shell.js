@@ -44,6 +44,7 @@ export const AO3_DESTINATION = { id: "ao3", path: "/ao3", label: "AO3", icon: "a
 
 /** Secondary destinations (rail/drawer footers). */
 export const SECONDARY_DESTINATIONS = [
+  { id: "translations", path: "/translations", label: "Translations", icon: "translate" },
   { id: "admin", path: "/admin", label: "Admin", icon: "admin", adminOnly: true },
   { id: "settings", path: "/settings", label: "Settings", icon: "settings" },
 ];
@@ -454,6 +455,9 @@ export function createShell(handlers = {}) {
         break;
       case "account:history":
         handlers.onNavigate?.("/history");
+        break;
+      case "account:translations":
+        handlers.onNavigate?.("/translations");
         break;
       case "account:settings":
         handlers.onNavigate?.("/settings");

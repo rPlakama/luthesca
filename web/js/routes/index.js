@@ -86,6 +86,12 @@ export const ROUTES = [
     view: lazy(() => import("../views/history.js"), "renderHistory"),
   },
   {
+    name: "translations",
+    path: "/translations",
+    title: "Translations",
+    view: lazy(() => import("../views/translations.js"), "renderTranslations"),
+  },
+  {
     name: "admin",
     path: "/admin",
     title: "Admin console",
