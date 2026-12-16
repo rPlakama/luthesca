@@ -1,5 +1,9 @@
-# Local reference clones (never committed)
+# Local reference clones & agent skills (never committed)
 references/
+ao3instance/
+otwarchive/
+.agents/
+skills-lock.json
 
 # Build & local runtime artifacts
 /target
