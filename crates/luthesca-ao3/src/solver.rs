@@ -6,6 +6,7 @@
 
 use std::collections::VecDeque;
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -21,6 +22,12 @@ use crate::time::now_secs;
 /// FlareSolverr escapes HTML inside JSON, so the wire body can be several times
 /// `MAX_BODY_BYTES`.
 const MAX_SOLVER_WIRE_BYTES: usize = consts::MAX_BODY_BYTES * 4;
+
+/// Named browser session reused across requests when the FlareSolverr server
+/// advertises session support. Keeping one browser alive between the GET and
+/// POST of a login (and across ordinary reads) preserves Cloudflare clearance
+/// and CSRF/session cookies coherently instead of solving from scratch.
+const FLARESOLVERR_SESSION_ID: &str = "luthesca-ao3";
 
 /// Operating mode for optional FlareSolverr fallback.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -205,6 +212,10 @@ pub struct Solver {
     probe_timeout: Duration,
     max_timeout_ms: u64,
     mode: SolverMode,
+    sessions_probed: AtomicBool,
+    sessions_supported: AtomicBool,
+    session_ready: AtomicBool,
+    session_lock: tokio::sync::Mutex<()>,
 }
 
 impl Solver {
@@ -230,6 +241,10 @@ impl Solver {
             probe_timeout: consts::FLARESOLVERR_PROBE_TIMEOUT,
             max_timeout_ms: consts::FLARESOLVERR_MAX_TIMEOUT_MS,
             mode,
+            sessions_probed: AtomicBool::new(false),
+            sessions_supported: AtomicBool::new(false),
+            session_ready: AtomicBool::new(false),
+            session_lock: tokio::sync::Mutex::new(()),
         })
     }
 
@@ -248,32 +263,119 @@ impl Solver {
         if !self.mode.is_enabled() {
             return status;
         }
-        let result = self
-            .http
-            .post(&self.endpoint)
-            .timeout(self.probe_timeout)
-            .json(&json!({"cmd": "sessions.list"}))
-            .send()
-            .await;
-        let Ok(response) = result else {
-            return status;
-        };
-        if !response.status().is_success() {
-            return status;
-        }
-        let Ok(body) = response.text().await else {
-            return status;
-        };
-        let Ok(api) = serde_json::from_str::<ApiResponse>(&body) else {
+        let Some(api) = self.fetch_sessions_list().await else {
             return status;
         };
         if api.status.as_deref() == Some("error") {
             return status;
         }
+        self.apply_sessions(&api);
         status.reachable = true;
         status.version = api.version;
         status.checked_at = now_secs();
         status
+    }
+
+    async fn fetch_sessions_list(&self) -> Option<ApiResponse> {
+        let response = self
+            .http
+            .post(&self.endpoint)
+            .timeout(self.probe_timeout)
+            .json(&json!({"cmd": "sessions.list"}))
+            .send()
+            .await
+            .ok()?;
+        if !response.status().is_success() {
+            return None;
+        }
+        let body = response.text().await.ok()?;
+        serde_json::from_str::<ApiResponse>(&body).ok()
+    }
+
+    fn apply_sessions(&self, api: &ApiResponse) {
+        self.sessions_probed.store(true, Ordering::Relaxed);
+        match api.sessions.as_ref() {
+            Some(sessions) => {
+                self.sessions_supported.store(true, Ordering::Relaxed);
+                let exists = sessions.iter().any(|s| s == FLARESOLVERR_SESSION_ID);
+                self.session_ready.store(exists, Ordering::Relaxed);
+            }
+            None => {
+                self.sessions_supported.store(false, Ordering::Relaxed);
+                self.session_ready.store(false, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// Destroys the named browser session (if any) so the next request starts
+    /// with a fresh cookie jar. Used on login, cookie import, and logout so a
+    /// stale AO3 session in the browser cannot poison the next identity.
+    pub async fn reset_session(&self) {
+        if !self.mode.is_enabled() {
+            return;
+        }
+        let _guard = self.session_lock.lock().await;
+        self.ensure_probed_unlocked().await;
+        if !self.sessions_supported.load(Ordering::Relaxed) {
+            return;
+        }
+        if !self.session_ready.swap(false, Ordering::Relaxed) {
+            return;
+        }
+        let _ = self
+            .http
+            .post(&self.endpoint)
+            .timeout(self.probe_timeout)
+            .json(&json!({
+                "cmd": "sessions.destroy",
+                "session": FLARESOLVERR_SESSION_ID,
+            }))
+            .send()
+            .await;
+    }
+
+    async fn ensure_probed_unlocked(&self) {
+        if self.sessions_probed.load(Ordering::Relaxed) {
+            return;
+        }
+        if let Some(api) = self.fetch_sessions_list().await {
+            if api.status.as_deref() == Some("error") {
+                return;
+            }
+            self.apply_sessions(&api);
+        }
+    }
+
+    async fn ensure_session(&self) -> Option<&'static str> {
+        let _guard = self.session_lock.lock().await;
+        self.ensure_probed_unlocked().await;
+        if !self.sessions_supported.load(Ordering::Relaxed) {
+            return None;
+        }
+        if self.session_ready.load(Ordering::Relaxed) {
+            return Some(FLARESOLVERR_SESSION_ID);
+        }
+        let response = self
+            .http
+            .post(&self.endpoint)
+            .timeout(consts::FLARESOLVERR_SOLVE_TIMEOUT)
+            .json(&json!({
+                "cmd": "sessions.create",
+                "session": FLARESOLVERR_SESSION_ID,
+            }))
+            .send()
+            .await
+            .ok()?;
+        if !response.status().is_success() {
+            return None;
+        }
+        let body = response.text().await.ok()?;
+        let api: ApiResponse = serde_json::from_str(&body).ok()?;
+        if api.status.as_deref() == Some("error") {
+            return None;
+        }
+        self.session_ready.store(true, Ordering::Relaxed);
+        Some(FLARESOLVERR_SESSION_ID)
     }
 
     /// Solves one `GET` via FlareSolverr.
@@ -306,6 +408,8 @@ impl Solver {
             "cmd": cmd,
             "url": url,
             "maxTimeout": self.max_timeout_ms,
+            "disableMedia": true,
+            "returnScreenshot": false,
         });
         if let Some(data) = post_data {
             payload["postData"] = serde_json::Value::String(data.to_string());
@@ -323,7 +427,31 @@ impl Solver {
                 .collect();
             payload["cookies"] = serde_json::Value::Array(wire);
         }
-        self.execute(&payload).await
+        self.execute_with_session(payload).await
+    }
+
+    async fn execute_with_session(&self, mut payload: serde_json::Value) -> Result<SolveOutcome> {
+        let had_session = if let Some(session_id) = self.ensure_session().await {
+            payload["session"] = serde_json::Value::String(session_id.to_string());
+            true
+        } else {
+            false
+        };
+        match self.execute(&payload).await {
+            Ok(outcome) => Ok(outcome),
+            Err(err) if had_session && is_session_error(&err) => {
+                // FlareSolverr restarted or evicted the browser session;
+                // recreate it once and replay the same single request.
+                self.session_ready.store(false, Ordering::Relaxed);
+                if let Some(session_id) = self.ensure_session().await {
+                    payload["session"] = serde_json::Value::String(session_id.to_string());
+                } else if let Some(map) = payload.as_object_mut() {
+                    map.remove("session");
+                }
+                self.execute(&payload).await
+            }
+            Err(err) => Err(err),
+        }
     }
 
     async fn execute(&self, payload: &serde_json::Value) -> Result<SolveOutcome> {
@@ -407,7 +535,7 @@ impl Solver {
 /// Tracks FlareSolverr rolling hourly budget, hard cooldowns, and last status.
 pub struct SolverGate {
     solves: VecDeque<Instant>,
-    cooldown_until: Option<Instant>,
+    failure_until: Option<Instant>,
     hourly_budget: usize,
     min_cooldown: Duration,
     failure_cooldown: Duration,
@@ -419,7 +547,7 @@ impl Default for SolverGate {
     fn default() -> Self {
         Self {
             solves: VecDeque::new(),
-            cooldown_until: None,
+            failure_until: None,
             hourly_budget: consts::FLARESOLVERR_HOURLY_BUDGET,
             min_cooldown: consts::FLARESOLVERR_MIN_COOLDOWN,
             failure_cooldown: consts::FLARESOLVERR_FAILURE_COOLDOWN,
@@ -431,15 +559,36 @@ impl Default for SolverGate {
 
 impl SolverGate {
     pub fn check_and_reserve(&mut self) -> Result<()> {
+        self.reserve(false)
+    }
+
+    /// Reserves the immediate follow-up request of one browser interaction
+    /// (for example the login POST reusing the login GET's browser session):
+    /// the failure cooldown and hourly budget still apply, but the minimum
+    /// spacing between independent solves does not block the pair.
+    pub fn check_and_reserve_followup(&mut self) -> Result<()> {
+        self.reserve(true)
+    }
+
+    fn reserve(&mut self, follow_up: bool) -> Result<()> {
         let now = Instant::now();
         self.prune(now);
-        if let Some(until) = self.cooldown_until
+        if let Some(until) = self.failure_until
             && now < until
         {
             let wait = until.duration_since(now).as_secs().saturating_add(1);
             return Err(Ao3Error::RateLimited {
                 retry_after: Some(wait),
             });
+        }
+        if !follow_up && let Some(last) = self.solves.back().copied() {
+            let ready_at = last + self.min_cooldown;
+            if now < ready_at {
+                let wait = ready_at.duration_since(now).as_secs().saturating_add(1);
+                return Err(Ao3Error::RateLimited {
+                    retry_after: Some(wait),
+                });
+            }
         }
         if self.solves.len() >= self.hourly_budget {
             let wait = self
@@ -456,11 +605,11 @@ impl SolverGate {
             });
         }
         self.solves.push_back(now);
-        self.cooldown_until = Some(now + self.min_cooldown);
         Ok(())
     }
 
     pub fn record_success(&mut self, status: Option<SolverStatus>) {
+        self.failure_until = None;
         self.last_error = None;
         if let Some(s) = status {
             self.last_status = Some(s);
@@ -468,7 +617,7 @@ impl SolverGate {
     }
 
     pub fn record_failure(&mut self, error: &str) {
-        self.cooldown_until = Some(Instant::now() + self.failure_cooldown);
+        self.failure_until = Some(Instant::now() + self.failure_cooldown);
         self.last_error = Some(redact_message(error));
     }
 
@@ -479,9 +628,12 @@ impl SolverGate {
     pub fn diagnostics(&mut self, cfg: &Ao3Config) -> SolverDiagnostics {
         let now = Instant::now();
         self.prune(now);
-        let cooldown_remaining_secs = self
-            .cooldown_until
+        let min_ready = self.solves.back().map(|last| *last + self.min_cooldown);
+        let cooldown_remaining_secs = [self.failure_until, min_ready]
+            .into_iter()
+            .flatten()
             .filter(|until| now < *until)
+            .max()
             .map(|until| until.duration_since(now).as_secs().saturating_add(1))
             .unwrap_or(0);
         SolverDiagnostics {
@@ -514,6 +666,7 @@ struct ApiResponse {
     status: Option<String>,
     message: Option<String>,
     version: Option<String>,
+    sessions: Option<Vec<String>>,
     solution: Option<Solution>,
 }
 
@@ -554,6 +707,13 @@ impl From<RawCookie> for SolverCookie {
     }
 }
 
+fn is_session_error(error: &Ao3Error) -> bool {
+    match error {
+        Ao3Error::Http(message) => message.to_ascii_lowercase().contains("session"),
+        _ => false,
+    }
+}
+
 fn transport_detail(error: &reqwest::Error) -> &'static str {
     if error.is_timeout() {
         "timeout"
@@ -567,125 +727,5 @@ fn transport_detail(error: &reqwest::Error) -> &'static str {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn loopback_guard_rejects_remote_urls_by_default() {
-        assert_eq!(
-            validate_solver_url("http://127.0.0.1:8191/", false).unwrap(),
-            "http://127.0.0.1:8191"
-        );
-        assert_eq!(
-            validate_solver_url("http://localhost:8191", false).unwrap(),
-            "http://localhost:8191"
-        );
-        assert_eq!(
-            validate_solver_url("http://[::1]:8191", false).unwrap(),
-            "http://[::1]:8191"
-        );
-
-        assert!(matches!(
-            validate_solver_url("http://10.0.0.5:8191", false),
-            Err(Ao3Error::SsrfBlocked(_))
-        ));
-        assert!(matches!(
-            validate_solver_url("https://solver.example.org", false),
-            Err(Ao3Error::SsrfBlocked(_))
-        ));
-
-        // Explicit opt-in allows remote hosts.
-        assert_eq!(
-            validate_solver_url("https://solver.example.org/", true).unwrap(),
-            "https://solver.example.org"
-        );
-
-        // Credentials and non-HTTP schemes are always rejected.
-        assert!(validate_solver_url("http://user:pass@127.0.0.1:8191", false).is_err());
-        assert!(validate_solver_url("ftp://127.0.0.1:8191", false).is_err());
-    }
-
-    #[test]
-    fn detects_cloudflare_challenges() {
-        assert!(is_cloudflare_challenge(
-            403,
-            "<html><title>Just a moment...</title></html>",
-            None,
-            None
-        ));
-        assert!(is_cloudflare_challenge(
-            503,
-            "<html>blocked</html>",
-            Some("cloudflare"),
-            None
-        ));
-        assert!(is_cloudflare_challenge(
-            403,
-            "<html>blocked</html>",
-            None,
-            Some("abc123-IAD")
-        ));
-        assert!(!is_cloudflare_challenge(
-            200,
-            "Just a moment...",
-            Some("cloudflare"),
-            Some("ray")
-        ));
-        assert!(!is_cloudflare_challenge(
-            404,
-            "Not found",
-            Some("nginx"),
-            None
-        ));
-    }
-
-    #[test]
-    fn solver_gate_enforces_cooldown_and_hourly_budget() {
-        let mut gate = SolverGate {
-            hourly_budget: 2,
-            min_cooldown: Duration::ZERO,
-            failure_cooldown: Duration::from_secs(30),
-            ..SolverGate::default()
-        };
-        gate.check_and_reserve().unwrap();
-        gate.check_and_reserve().unwrap();
-        let err = gate.check_and_reserve().unwrap_err();
-        assert!(matches!(
-            err,
-            Ao3Error::RateLimited {
-                retry_after: Some(_)
-            }
-        ));
-
-        gate.record_failure("solver down");
-        let diag = gate.diagnostics(&Ao3Config::default());
-        assert_eq!(diag.solves_last_hour, 2);
-        assert!(diag.cooldown_remaining_secs > 0);
-        assert_eq!(diag.last_error.as_deref(), Some("solver down"));
-    }
-
-    #[test]
-    fn cookies_and_outcomes_redact_secrets_in_debug() {
-        let cookie = SolverCookie {
-            name: "cf_clearance".into(),
-            value: SecretString::new("top-secret-token"),
-            domain: Some(".archiveofourown.org".into()),
-            path: Some("/".into()),
-            expires: Some(1.0),
-            http_only: true,
-            secure: true,
-        };
-        let text = format!("{cookie:?}");
-        assert!(text.contains("cf_clearance"));
-        assert!(!text.contains("top-secret-token"));
-        assert!(text.contains("[redacted]"));
-    }
-
-    #[tokio::test]
-    async fn off_mode_probe_returns_unreachable_without_network() {
-        let solver = Solver::new("http://127.0.0.1:8191", false, SolverMode::Off).unwrap();
-        let status = solver.probe().await;
-        assert_eq!(status.mode, SolverMode::Off);
-        assert!(!status.reachable);
-    }
-}
+#[path = "solver_tests.rs"]
+mod tests;

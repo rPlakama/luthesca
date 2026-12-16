@@ -27,10 +27,8 @@ use crate::images::{CachedImage, ImageFetcher, load_cached_image, rewrite_image_
 use crate::parser::comments::{ParsedComments, parse_comments_page};
 use crate::parser::html::sanitize_userstuff_html;
 use crate::parser::work::{Chapter, WorkPage, parse_work_page};
-use crate::session::{
-    AccountSession, SessionPingResult, SessionStatus, SessionTokenRefreshResult,
-};
-use crate::solver::{Solver, SolverDiagnostics, SolverGate, SolverMode, SolverStatus};
+use crate::session::{AccountSession, SessionPingResult, SessionStatus, SessionTokenRefreshResult};
+use crate::solver::{SolverDiagnostics, SolverGate, SolverMode, SolverStatus};
 use crate::time::now_secs;
 use crate::translate::jobs::TranslationRunner;
 
@@ -98,6 +96,7 @@ pub struct Ao3Service {
     solver_lock: AsyncMutex<()>,
     solver_gate: AsyncMutex<SolverGate>,
     solver_user_agent: RwLock<Option<String>>,
+    solver_cache: parking_lot::Mutex<Option<solver_fetch::CachedSolver>>,
     translation: TranslationRunner,
     error_sink: ErrorSink,
 }
@@ -144,6 +143,7 @@ impl Ao3Service {
             solver_lock: AsyncMutex::new(()),
             solver_gate: AsyncMutex::new(SolverGate::default()),
             solver_user_agent: RwLock::new(None),
+            solver_cache: parking_lot::Mutex::new(None),
             translation: TranslationRunner::new(),
             error_sink,
         })
@@ -208,7 +208,7 @@ impl Ao3Service {
     pub async fn probe_solver(&self) -> SolverStatus {
         let cfg = self.config();
         let mode = SolverMode::parse_str(&cfg.flaresolverr_mode);
-        let status = match Solver::from_config(&cfg) {
+        let status = match self.solver_client(&cfg) {
             Ok(solver) => solver.probe().await,
             Err(err) => {
                 let mut gate = self.solver_gate.lock().await;
@@ -254,8 +254,12 @@ impl Ao3Service {
         if let Some(ua) = self.solver_user_agent.read().as_deref() {
             loaded.client_mut().set_solver_user_agent(ua);
         }
-        if let Some((ua, cookie_hdr, expires_at)) = self.anon_client.lock().await.clearance_snapshot() {
-            loaded.client_mut().set_clearance(&ua, &cookie_hdr, expires_at);
+        if let Some((ua, cookie_hdr, expires_at)) =
+            self.anon_client.lock().await.clearance_snapshot()
+        {
+            loaded
+                .client_mut()
+                .set_clearance(&ua, &cookie_hdr, expires_at);
         }
         let arc = Arc::new(AsyncMutex::new(loaded));
         map.insert(account_id, Arc::clone(&arc));
@@ -280,6 +284,7 @@ impl Ao3Service {
     ) -> Result<SessionStatus> {
         let cfg = self.ensure_enabled()?;
         let imported = parse_cookie_file(cookie_text)?;
+        self.reset_solver_session(&cfg).await;
         let mut resolved_hint = username_hint
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -293,6 +298,7 @@ impl Ao3Service {
                     "/",
                     &imported.jar.active_pairs(),
                     &cfg,
+                    false,
                 )
                 .await
             && resp.status == 200
@@ -340,11 +346,15 @@ impl Ao3Service {
         }
 
         self.ensure_solver_clearance(account_id).await;
-        let mut sess = sess_arc.lock().await;
-        let _state = sess.login_password(trimmed, password).await?;
-        sess.save_to_db(self.db.pool(), self.cipher.as_ref())
-            .await?;
-        Ok(sess.status())
+        let status = {
+            let mut sess = sess_arc.lock().await;
+            let _state = sess.login_password(trimmed, password).await?;
+            sess.save_to_db(self.db.pool(), self.cipher.as_ref())
+                .await?;
+            sess.status()
+        };
+        self.reset_solver_session(&cfg).await;
+        Ok(status)
     }
 
     async fn try_login_via_solver(
@@ -354,78 +364,111 @@ impl Ao3Service {
         password: SecretString,
         cfg: &Ao3Config,
     ) -> Result<Option<SessionStatus>> {
-        let Some(page) = self
-            .try_solve_get_with_cookies(Some(account_id), crate::consts::LOGIN_PATH, &[], cfg)
-            .await
-        else {
-            return Ok(None);
-        };
-        if page.status == 429 {
-            return Err(Ao3Error::RateLimited {
-                retry_after: page.retry_after,
-            });
-        }
-        if page.status != 200 {
-            return Ok(None);
-        }
-        let Some(csrf) = crate::parser::parse::csrf_token_from_html(&page.body) else {
-            return Ok(None);
-        };
-        let pre_cookies: Vec<(String, String)> = page
-            .set_cookies
-            .iter()
-            .filter_map(|line| {
-                let first = line.split(';').next()?.trim();
-                let (k, v) = first.split_once('=')?;
-                Some((k.trim().to_string(), v.trim().to_string()))
-            })
-            .collect();
-        let form_body = crate::client::form_urlencode(&[
-            ("user[login]", login),
-            ("user[password]", password.expose()),
-            ("user[remember_me]", "1"),
-            ("authenticity_token", &csrf),
-        ]);
-        let Some((post_resp, solution_url)) = self
-            .try_solve_post_with_cookies(
-                Some(account_id),
-                crate::consts::LOGIN_PATH,
-                &form_body,
-                &pre_cookies,
-                cfg,
-            )
-            .await
-        else {
-            return Ok(None);
-        };
-        if post_resp.status == 429 {
-            return Err(Ao3Error::RateLimited {
-                retry_after: post_resp.retry_after,
-            });
-        }
+        for attempt in 0..2 {
+            // Start each attempt from a clean browser session so stale AO3
+            // cookies cannot conflict with the freshly parsed form CSRF token.
+            self.reset_solver_session(cfg).await;
+            let Some(page) = self
+                .try_solve_get_with_cookies(None, crate::consts::LOGIN_PATH, &[], cfg, attempt > 0)
+                .await
+            else {
+                return Ok(None);
+            };
+            if page.status == 429 {
+                return Err(Ao3Error::RateLimited {
+                    retry_after: page.retry_after,
+                });
+            }
+            if page.status != 200 {
+                return Ok(None);
+            }
+            let Some(csrf) = crate::parser::parse::csrf_token_from_html(&page.body) else {
+                return Ok(None);
+            };
+            let pre_cookies: Vec<(String, String)> = page
+                .set_cookies
+                .iter()
+                .filter_map(|line| {
+                    let first = line.split(';').next()?.trim();
+                    let (k, v) = first.split_once('=')?;
+                    Some((k.trim().to_string(), v.trim().to_string()))
+                })
+                .collect();
+            let form_body = crate::client::form_urlencode(&[
+                ("user[login]", login),
+                ("user[password]", password.expose()),
+                ("user[remember_me]", "1"),
+                ("authenticity_token", &csrf),
+            ]);
+            let Some((post_resp, solution_url)) = self
+                .try_solve_post_with_cookies(
+                    None,
+                    crate::consts::LOGIN_PATH,
+                    &form_body,
+                    &pre_cookies,
+                    cfg,
+                    true,
+                )
+                .await
+            else {
+                return Ok(None);
+            };
+            if post_resp.status == 429 {
+                return Err(Ao3Error::RateLimited {
+                    retry_after: post_resp.retry_after,
+                });
+            }
 
-        let sess_arc = self.get_or_load_session(account_id).await?;
-        let mut sess = sess_arc.lock().await;
-        let _state = sess.apply_solver_login(login, password, &post_resp, &solution_url)?;
-        sess.save_to_db(self.db.pool(), self.cipher.as_ref())
-            .await?;
-        Ok(Some(sess.status()))
+            let applied = {
+                let sess_arc = self.get_or_load_session(account_id).await?;
+                let mut sess = sess_arc.lock().await;
+                match sess.apply_solver_login(login, password.clone(), &post_resp, &solution_url) {
+                    Ok(_) => {
+                        sess.save_to_db(self.db.pool(), self.cipher.as_ref())
+                            .await?;
+                        Ok(Some(sess.status()))
+                    }
+                    Err(err) => Err(err),
+                }
+            };
+            match applied {
+                Ok(status) => return Ok(status),
+                Err(Ao3Error::CsrfExpired) if attempt == 0 => {
+                    tracing::info!(
+                        account_id,
+                        "AO3 FlareSolverr login CSRF mismatch; retrying with a fresh browser session"
+                    );
+                    continue;
+                }
+                Err(Ao3Error::CsrfExpired) => return Ok(None),
+                Err(err) => return Err(err),
+            }
+        }
+        Ok(None)
     }
 
     /// Wipes local AO3 session and stored credentials for `account_id`
     /// (sending a best-effort `DELETE /users/logout` to AO3 for password-logged-in sessions).
     pub async fn logout(&self, account_id: i64) -> Result<SessionStatus> {
-        let sess_arc = self.get_or_load_session(account_id).await?;
-        let mut sess = sess_arc.lock().await;
-        sess.logout_remote_best_effort().await;
-        sess.save_to_db(self.db.pool(), self.cipher.as_ref())
-            .await?;
-        Ok(sess.status())
+        let cfg = self.config();
+        let status = {
+            let sess_arc = self.get_or_load_session(account_id).await?;
+            let mut sess = sess_arc.lock().await;
+            sess.logout_remote_best_effort().await;
+            sess.save_to_db(self.db.pool(), self.cipher.as_ref())
+                .await?;
+            sess.status()
+        };
+        self.reset_solver_session(&cfg).await;
+        Ok(status)
     }
 
     /// Actively pings AO3 to check whether the stored account session is connected.
     /// Routes through FlareSolverr first whenever FlareSolverr is enabled.
-    pub async fn ping_session(&self, account_id: i64) -> Result<(SessionPingResult, SessionStatus)> {
+    pub async fn ping_session(
+        &self,
+        account_id: i64,
+    ) -> Result<(SessionPingResult, SessionStatus)> {
         let cfg = self.ensure_enabled()?;
         let sess_arc = self.get_or_load_session(account_id).await?;
 
@@ -433,7 +476,8 @@ impl Ao3Service {
             let username_opt = {
                 let sess = sess_arc.lock().await;
                 if sess.ao3_username().is_empty()
-                    || (!sess.client().jar().is_complete() && !sess.client().jar().has_remember_token())
+                    || (!sess.client().jar().is_complete()
+                        && !sess.client().jar().has_remember_token())
                 {
                     None
                 } else {

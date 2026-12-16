@@ -5,6 +5,23 @@ semantic versioning once it leaves 0.x.
 
 ## Unreleased
 
+### AO3 connection & FlareSolverr stability
+
+- Reuse a persistent named FlareSolverr browser session across requests when
+  the local solver supports sessions, lazy-recreating it if the daemon evicts
+  or restarts, and disabling media/screenshot overhead in solver requests.
+- Enforce the FlareSolverr hourly budget and cooldown gate before every solve,
+  falling back immediately to direct HTTP instead of waiting; failed or
+  challenged solves fall back once to the direct client with captured clearance.
+- Only propagate Cloudflare clearance cookies whose domain matches the AO3
+  host, clear stale clearance when no fresh matching cookies are returned, and
+  drop clearance when a direct response is an edge challenge.
+- Make AO3 login via FlareSolverr reset the browser session, retry once on a
+  CSRF expiry with a fresh browser session, then fall back to direct login; reset
+  the browser session after logout, cookie import, and direct login fallback.
+- Continue to keep Luthesca a passive, non-crawler frontend: all solver use is
+  user-action-driven or single-flight read-only, with no background crawling.
+
 ## 0.0.5
 
 ### AO3 bug fixes

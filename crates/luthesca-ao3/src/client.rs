@@ -137,6 +137,12 @@ impl Ao3Client {
         }
     }
 
+    /// Drops the browser-bound clearance (keeping the solver User-Agent hint
+    /// separately) so a stale `cf_clearance` is never replayed after failure.
+    pub fn clear_clearance(&mut self) {
+        self.clearance = None;
+    }
+
     pub fn clearance_snapshot(&self) -> Option<(String, String, i64)> {
         self.clearance
             .as_ref()
@@ -500,6 +506,17 @@ impl Ao3Client {
 
         let body = String::from_utf8_lossy(&bytes).into_owned();
         let latency_ms = elapsed_ms(started);
+
+        if self.clearance.is_some()
+            && crate::solver::is_cloudflare_challenge(
+                status,
+                &body,
+                server_header.as_deref(),
+                cf_ray.as_deref(),
+            )
+        {
+            self.clearance = None;
+        }
 
         if status == 429 {
             let cooldown_secs = retry_after

@@ -7,6 +7,8 @@
 //! clearance. If FlareSolverr is off or unreachable, reads fall back to the
 //! direct `Ao3Client`.
 
+use std::sync::Arc;
+
 use crate::client::Response;
 use crate::config::Ao3Config;
 use crate::diag::sanitize_path;
@@ -17,10 +19,58 @@ use crate::time::now_secs;
 
 use super::Ao3Service;
 
-/// Clearance lifetime (25 minutes) matching Cloudflare's typical `cf_clearance` window.
-const CLEARANCE_TTL_SECS: i64 = 25 * 60;
+/// Clearance lifetime (30 minutes) matching Cloudflare's typical `cf_clearance` window.
+const CLEARANCE_TTL_SECS: i64 = 30 * 60;
+
+/// Cached [`Solver`] bound to one FlareSolverr config, so its named browser
+/// session state survives across requests instead of being recreated each time.
+pub(super) struct CachedSolver {
+    url: String,
+    allow_remote: bool,
+    mode: SolverMode,
+    solver: Arc<Solver>,
+}
 
 impl Ao3Service {
+    pub(super) fn solver_client(&self, cfg: &Ao3Config) -> Result<Arc<Solver>> {
+        let url = cfg
+            .flaresolverr_url
+            .trim()
+            .trim_end_matches('/')
+            .to_string();
+        let allow_remote = cfg.flaresolverr_allow_remote;
+        let mode = SolverMode::parse_str(&cfg.flaresolverr_mode);
+        {
+            let cache = self.solver_cache.lock();
+            if let Some(cached) = cache.as_ref()
+                && cached.url == url
+                && cached.allow_remote == allow_remote
+                && cached.mode == mode
+            {
+                return Ok(Arc::clone(&cached.solver));
+            }
+        }
+        let solver = Arc::new(Solver::from_config(cfg)?);
+        *self.solver_cache.lock() = Some(CachedSolver {
+            url,
+            allow_remote,
+            mode,
+            solver: Arc::clone(&solver),
+        });
+        Ok(solver)
+    }
+
+    /// Resets the named FlareSolverr browser session (login, logout, or cookie
+    /// import) so no stale AO3 identity remains in the browser.
+    pub(crate) async fn reset_solver_session(&self, cfg: &Ao3Config) {
+        if !SolverMode::parse_str(&cfg.flaresolverr_mode).is_enabled() {
+            return;
+        }
+        if let Ok(solver) = self.solver_client(cfg) {
+            solver.reset_session().await;
+        }
+    }
+
     /// Ensures the account session has fresh Cloudflare clearance when
     /// FlareSolverr is enabled, so direct write POST/DELETEs don't get 403'd.
     pub(crate) async fn ensure_solver_clearance(&self, account_id: i64) {
@@ -35,7 +85,8 @@ impl Ao3Service {
                     && let Some((ua, cookie_hdr, expires_at)) =
                         self.anon_client.lock().await.clearance_snapshot()
                 {
-                    sess.client_mut().set_clearance(&ua, &cookie_hdr, expires_at);
+                    sess.client_mut()
+                        .set_clearance(&ua, &cookie_hdr, expires_at);
                 }
                 !sess.client().has_active_clearance()
             }
@@ -107,8 +158,14 @@ impl Ao3Service {
         }
 
         // FlareSolverr is the primary transport whenever enabled; only fall back
-        // to direct HTTP if FlareSolverr is unreachable or errors out.
+        // to direct HTTP if FlareSolverr is unreachable, throttled, errors out,
+        // or returns an edge challenge the direct clearance path may survive.
         if let Some(solved) = self.try_solve_get(account_id, path, &cfg).await {
+            if matches!(solved.status, 403 | 503)
+                && let Ok(direct) = self.fetch_get_direct(account_id, path).await
+            {
+                return Ok(direct);
+            }
             return Ok(solved);
         }
         self.fetch_get_direct(account_id, path).await
@@ -151,7 +208,7 @@ impl Ao3Service {
         } else {
             Vec::new()
         };
-        self.try_solve_get_with_cookies(account_id, path, &cookies, cfg)
+        self.try_solve_get_with_cookies(account_id, path, &cookies, cfg, false)
             .await
     }
 
@@ -161,8 +218,9 @@ impl Ao3Service {
         path: &str,
         cookies: &[(String, String)],
         cfg: &Ao3Config,
+        follow_up: bool,
     ) -> Option<Response> {
-        self.try_solve_request(account_id, "GET", path, None, cookies, cfg)
+        self.try_solve_request(account_id, path, None, cookies, cfg, follow_up)
             .await
             .map(|(resp, _)| resp)
     }
@@ -174,21 +232,23 @@ impl Ao3Service {
         post_data: &str,
         cookies: &[(String, String)],
         cfg: &Ao3Config,
+        follow_up: bool,
     ) -> Option<(Response, String)> {
-        self.try_solve_request(account_id, "POST", path, Some(post_data), cookies, cfg)
+        self.try_solve_request(account_id, path, Some(post_data), cookies, cfg, follow_up)
             .await
     }
 
     async fn try_solve_request(
         &self,
         account_id: Option<i64>,
-        method: &str,
         path: &str,
         post_data: Option<&str>,
         cookies: &[(String, String)],
         cfg: &Ao3Config,
+        follow_up: bool,
     ) -> Option<(Response, String)> {
-        let solver = match Solver::from_config(cfg) {
+        let method = if post_data.is_some() { "POST" } else { "GET" };
+        let solver = match self.solver_client(cfg) {
             Ok(s) => s,
             Err(err) => {
                 let mut gate = self.solver_gate.lock().await;
@@ -197,7 +257,26 @@ impl Ao3Service {
             }
         };
 
-        let url = format!("{}{}", cfg.normalized_base_url(), path);
+        {
+            let mut gate = self.solver_gate.lock().await;
+            let reservation = if follow_up {
+                gate.check_and_reserve_followup()
+            } else {
+                gate.check_and_reserve()
+            };
+            if reservation.is_err() {
+                tracing::debug!(
+                    method,
+                    path = %sanitize_path(path),
+                    "FlareSolverr gate throttled solve; using direct transport"
+                );
+                return None;
+            }
+        }
+
+        let base_url = cfg.normalized_base_url();
+        let host = base_host(&base_url);
+        let url = format!("{base_url}{path}");
         let outcome = {
             let _single_flight = self.solver_lock.lock().await;
             match post_data {
@@ -213,8 +292,12 @@ impl Ao3Service {
                     gate.record_success(None);
                 }
 
-                let cf_pairs: Vec<String> = outcome
+                let relevant_cookies: Vec<_> = outcome
                     .cookies
+                    .iter()
+                    .filter(|c| cookie_domain_matches(c.domain.as_deref(), &host))
+                    .collect();
+                let cf_pairs: Vec<String> = relevant_cookies
                     .iter()
                     .filter(|c| matches!(c.name.as_str(), "cf_clearance" | "__cf_bm" | "_cfuvid"))
                     .map(|c| format!("{}={}", c.name, c.value.expose()))
@@ -223,41 +306,58 @@ impl Ao3Service {
                 let trimmed_ua = outcome.user_agent.trim();
                 let clearance_ua = (!trimmed_ua.is_empty()).then_some(trimmed_ua);
                 let expires_at = now_secs().saturating_add(CLEARANCE_TTL_SECS);
+                let fresh_clearance = (!clearance_header.is_empty())
+                    .then_some(clearance_ua)
+                    .flatten();
 
                 if let Some(ua) = clearance_ua {
                     *self.solver_user_agent.write() = Some(ua.to_string());
-                    if !clearance_header.is_empty() || outcome.status < 400 {
-                        let mut anon = self.anon_client.lock().await;
-                        anon.set_clearance(ua, &clearance_header, expires_at);
-                    } else {
-                        let mut anon = self.anon_client.lock().await;
+                }
+                {
+                    let mut anon = self.anon_client.lock().await;
+                    match fresh_clearance {
+                        Some(ua) => anon.set_clearance(ua, &clearance_header, expires_at),
+                        None => anon.clear_clearance(),
+                    }
+                    if let Some(ua) = clearance_ua {
                         anon.set_solver_user_agent(ua);
                     }
-                    let sessions: Vec<_> = {
-                        let map = self.sessions.lock().await;
-                        map.values().cloned().collect()
-                    };
-                    for sess_arc in sessions {
-                        let mut sess = sess_arc.lock().await;
-                        if !clearance_header.is_empty() || outcome.status < 400 {
+                }
+                let sessions: Vec<_> = {
+                    let map = self.sessions.lock().await;
+                    map.values().cloned().collect()
+                };
+                for sess_arc in sessions {
+                    let mut sess = sess_arc.lock().await;
+                    match fresh_clearance {
+                        Some(ua) => {
                             sess.client_mut()
-                                .set_clearance(ua, &clearance_header, expires_at);
-                        } else {
-                            sess.client_mut().set_solver_user_agent(ua);
+                                .set_clearance(ua, &clearance_header, expires_at)
                         }
+                        None => sess.client_mut().clear_clearance(),
+                    }
+                    if let Some(ua) = clearance_ua {
+                        sess.client_mut().set_solver_user_agent(ua);
                     }
                 }
 
-                let set_cookies: Vec<String> = outcome
-                    .cookies
+                let set_cookies: Vec<String> = relevant_cookies
                     .iter()
-                    .map(|c| format!("{}={}; Path=/", c.name, c.value.expose()))
+                    .map(|c| {
+                        format!(
+                            "{}={}; Path={}",
+                            c.name,
+                            c.value.expose(),
+                            c.path.as_deref().unwrap_or("/")
+                        )
+                    })
                     .collect();
 
                 let solution_url = outcome.solution_url;
                 let redirected_to_auth = !path.starts_with(crate::consts::LOGIN_PATH)
                     && (solution_url.contains("/users/login")
-                        || solution_url.contains("/lost_cookie"));
+                        || solution_url.contains("/lost_cookie")
+                        || solution_url.contains("/auth_error"));
                 let resp = Response {
                     status: if redirected_to_auth {
                         302
@@ -281,26 +381,21 @@ impl Ao3Service {
                     && let Ok(sess_arc) = self.get_or_load_session(aid).await
                 {
                     let mut sess = sess_arc.lock().await;
-                    if let Some(ua) = clearance_ua
-                        && (!clearance_header.is_empty() || outcome.status < 400)
-                    {
-                        sess.client_mut()
-                            .set_clearance(ua, &clearance_header, expires_at);
-                    }
                     // Sync renewed AO3 session cookies returned by FlareSolverr back into the jar.
                     if method == "GET" && sess.state() != SessionState::LoggedOut {
                         let mut jar_updated = false;
-                        for c in &outcome.cookies {
+                        for c in &relevant_cookies {
                             if matches!(
                                 c.name.as_str(),
                                 crate::consts::SESSION_COOKIE
                                     | crate::consts::CREDENTIALS_COOKIE
                                     | crate::consts::REMEMBER_COOKIE
-                            ) && sess
-                                .client_mut()
-                                .jar_mut()
-                                .apply(&format!("{}={}; Path=/", c.name, c.value.expose()))
-                            {
+                            ) && sess.client_mut().jar_mut().apply(&format!(
+                                "{}={}; Path={}",
+                                c.name,
+                                c.value.expose(),
+                                c.path.as_deref().unwrap_or("/")
+                            )) {
                                 jar_updated = true;
                             }
                         }
@@ -328,94 +423,35 @@ impl Ao3Service {
     }
 }
 
+fn base_host(base_url: &str) -> String {
+    let rest = base_url
+        .split_once("://")
+        .map_or(base_url, |(_, rest)| rest);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    let host = authority
+        .rsplit_once(':')
+        .map_or(authority, |(host, _)| host);
+    host.to_ascii_lowercase()
+}
+
+fn cookie_domain_matches(domain: Option<&str>, host: &str) -> bool {
+    let Some(domain) = domain else {
+        return true;
+    };
+    let domain = domain.trim_start_matches('.').to_ascii_lowercase();
+    !domain.is_empty() && (host == domain || host.ends_with(&format!(".{domain}")))
+}
+
 fn is_expired_session_redirect(resp: &Response, requested_path: &str) -> bool {
     if requested_path.starts_with(crate::consts::LOGIN_PATH) {
         return false;
     }
     resp.is_redirect()
-        && (resp.location_contains("/users/login") || resp.location_contains("/lost_cookie"))
+        && (resp.location_contains("/users/login")
+            || resp.location_contains("/lost_cookie")
+            || resp.location_contains("/auth_error"))
 }
 
 #[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use crate::config::Ao3Config;
-    use crate::crypto::{PlaintextTestCipher, SecretString};
-    use crate::db::Ao3Db;
-
-    use super::*;
-
-    async fn spawn_mock_http(responses: Vec<String>) -> String {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            for resp in responses {
-                let Ok((mut stream, _)) = listener.accept().await else {
-                    break;
-                };
-                let mut buf = [0u8; 4096];
-                let _ = stream.read(&mut buf).await;
-                let _ = stream.write_all(resp.as_bytes()).await;
-                let _ = stream.shutdown().await;
-            }
-        });
-        format!("http://{addr}")
-    }
-
-    #[tokio::test]
-    async fn expired_cookie_auto_refreshes_token_and_retries_request() {
-        let token_a = r#"{"token":"tok-a"}"#;
-        let token_b = r#"{"token":"tok-b"}"#;
-        let token_json = r#"{"token":"csrf-auto-2"}"#;
-        let search_html = r#"<html><body><h2 class="heading">Search Results</h2></body></html>"#;
-
-        let base_url = spawn_mock_http(vec![
-            // 1-2. Initial login_password (GET /token_dispenser.json, POST /users/login)
-            format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", token_a.len(), token_a),
-            "HTTP/1.1 302 Found\r\nLocation: /users/alice\r\nSet-Cookie: _otwarchive_session=expired-sess; Path=/\r\nSet-Cookie: user_credentials=1; Path=/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
-            // 3. User searches -> AO3 rejects expired cookie with 302 /users/login
-            "HTTP/1.1 302 Found\r\nLocation: /users/login\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
-            // 4-6. Luthesca auto-refreshes token (GET /token_dispenser.json, POST /users/login, GET /token_dispenser.json)
-            format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", token_b.len(), token_b),
-            "HTTP/1.1 302 Found\r\nLocation: /users/alice\r\nSet-Cookie: _otwarchive_session=fresh-sess; Path=/\r\nSet-Cookie: user_credentials=1; Path=/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
-            format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", token_json.len(), token_json),
-            // 7. Luthesca auto-retries the search -> 200 OK
-            format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", search_html.len(), search_html),
-        ])
-        .await;
-
-        let db = Ao3Db::open_in_memory().await.unwrap();
-        let cfg = Ao3Config {
-            enabled: true,
-            base_url,
-            min_spacing_ms: 0,
-            ..Ao3Config::default()
-        };
-        let svc = Ao3Service::from_db(db, cfg, Arc::new(PlaintextTestCipher)).unwrap();
-
-        let status = svc
-            .login_password(7, "alice", SecretString::new("pw123"))
-            .await
-            .unwrap();
-        assert_eq!(status.state, SessionState::Active);
-        assert!(status.has_stored_credentials);
-
-        // User searches -> expired cookie -> auto-refresh -> auto-retry succeeds!
-        let resp = svc
-            .fetch_get(Some(7), "/works/search?work_search[query]=test")
-            .await
-            .unwrap();
-        assert_eq!(resp.status, 200);
-        assert!(resp.body.contains("Search Results"));
-
-        // Verify the refreshed session cookie was persisted to SQLite.
-        let sess_arc = svc.get_or_load_session(7).await.unwrap();
-        let sess = sess_arc.lock().await;
-        assert_eq!(
-            sess.client().jar().get("_otwarchive_session"),
-            Some("fresh-sess")
-        );
-    }
-}
+#[path = "solver_fetch_tests.rs"]
+mod tests;
