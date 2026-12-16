@@ -59,7 +59,9 @@ Reflowable local works (EPUB, FB2, MOBI, TXT, HTML, PDF reflow, etc.) and AO3 wo
     enable = true;
     host = "127.0.0.1";
     port = 5000;
-    extraArgs = [ "--load-only" "zh,en" ];
+    extraArgs = {
+      load-only = "zh,en";
+    };
   };
   ```
 - **Hardware & caching**: With only `zh,en` loaded, LibreTranslate uses ~0.6–1 GB RAM and runs at ~60–120 words/s on a 4-core AVX2 CPU (e.g. Intel Core i5-7600). Translated work titles, summaries, and chapter blocks are cached in `ao3.db` (`ao3_translation_cache`), so each block is only translated once.
