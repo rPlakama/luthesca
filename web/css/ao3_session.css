@@ -1,0 +1,422 @@
+/* ==========================================================================
+   Luthesca — AO3 Session guided connection card & Material 3 handoff dialog
+   --------------------------------------------------------------------------
+   Uses M3 system tokens only; strict CSP compliant (no inline styles).
+   ========================================================================== */
+
+.ao3-connect-card {
+  min-inline-size: 0;
+}
+
+.ao3-method-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+  gap: 12px;
+  min-inline-size: 0;
+}
+
+.ao3-method-grid--dialog {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.ao3-method-tile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  min-inline-size: 0;
+  min-block-size: 48px;
+  padding: 16px;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--md-sys-shape-lg);
+  background: var(--md-sys-color-surface-container-low);
+  color: var(--md-sys-color-on-surface);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+  transition: background-color var(--md-sys-motion-quick) var(--md-sys-motion-easing-quick),
+    border-color var(--md-sys-motion-quick) var(--md-sys-motion-easing-quick);
+}
+
+.ao3-method-tile:hover {
+  border-color: var(--md-sys-color-outline);
+  background: var(--md-sys-color-surface-container-high);
+}
+
+.ao3-method-tile:active {
+  background: var(--md-sys-color-surface-container-highest);
+}
+
+.ao3-method-tile[aria-pressed="true"] {
+  border-color: transparent;
+  background: var(--md-sys-color-secondary-container);
+  color: var(--md-sys-color-on-secondary-container);
+}
+
+.ao3-method-tile[aria-pressed="true"]:hover {
+  background: color-mix(in srgb,
+    var(--md-sys-color-on-secondary-container) var(--md-sys-state-hover-opacity),
+    var(--md-sys-color-secondary-container));
+}
+
+.ao3-method-tile__icon {
+  display: grid;
+  place-items: center;
+  inline-size: 40px;
+  block-size: 40px;
+  flex: none;
+  border-radius: var(--md-sys-shape-full);
+  background: var(--md-sys-color-surface-container-highest);
+  color: var(--md-sys-color-primary);
+}
+
+.ao3-method-tile__icon .md-icon {
+  inline-size: 22px;
+  block-size: 22px;
+}
+
+.ao3-method-tile[aria-pressed="true"] .ao3-method-tile__icon {
+  background: var(--md-sys-color-primary);
+  color: var(--md-sys-color-on-primary);
+}
+
+.ao3-method-tile__body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-inline-size: 0;
+}
+
+.ao3-method-tile__title {
+  color: inherit;
+  font: var(--md-sys-typescale-title-small);
+  letter-spacing: var(--md-sys-typescale-title-small-tracking);
+}
+
+.ao3-method-tile__desc {
+  color: var(--md-sys-color-on-surface-variant);
+  font: var(--md-sys-typescale-body-small);
+  line-height: 1.35;
+}
+
+.ao3-method-tile[aria-pressed="true"] .ao3-method-tile__desc {
+  color: inherit;
+}
+
+.ao3-method-tile__arrow {
+  position: absolute;
+  inset-block-start: 14px;
+  inset-inline-end: 14px;
+  inline-size: 18px;
+  block-size: 18px;
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.ao3-method-tile__check {
+  position: absolute;
+  inset-block-start: 14px;
+  inset-inline-end: 14px;
+  display: none;
+  inline-size: 18px;
+  block-size: 18px;
+  fill: currentColor;
+}
+
+.ao3-method-tile[aria-pressed="true"] .ao3-method-tile__check {
+  display: block;
+}
+
+.ao3-method-tile[aria-pressed="true"] .ao3-method-tile__arrow {
+  display: none;
+}
+
+.ao3-connect__foot {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  color: var(--md-sys-color-on-surface-variant);
+  font: var(--md-sys-typescale-body-small);
+  line-height: 1.4;
+}
+
+.ao3-connect__foot .md-icon {
+  inline-size: 18px;
+  block-size: 18px;
+  flex: none;
+  margin-block-start: 1px;
+}
+
+/* Guided connection dialog ------------------------------------------------- */
+dialog.dialog.ao3-connect-dialog {
+  inline-size: min(760px, calc(100vw - 32px));
+}
+
+.ao3-connect__form {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-block-size: 0;
+  overflow: hidden;
+}
+
+.ao3-connect-dialog .dialog__body {
+  min-block-size: 0;
+  gap: 16px;
+}
+
+.ao3-connect__header {
+  align-items: flex-start;
+  padding-block-end: 12px;
+}
+
+.ao3-connect__heading {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-inline-size: 0;
+}
+
+.ao3-connect__icon {
+  display: grid;
+  place-items: center;
+  inline-size: 44px;
+  block-size: 44px;
+  flex: none;
+  border-radius: var(--md-sys-shape-full);
+  background: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+}
+
+.ao3-connect__subtitle {
+  margin: 4px 0 0;
+  color: var(--md-sys-color-on-surface-variant);
+  font: var(--md-sys-typescale-body-small);
+  line-height: 1.4;
+}
+
+.ao3-connect__guide {
+  min-inline-size: 0;
+}
+
+.ao3-guide {
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--md-sys-shape-lg);
+  background: var(--md-sys-color-surface-container-low);
+}
+
+.ao3-guide__head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-inline-size: 0;
+}
+
+.ao3-guide__icon {
+  display: grid;
+  place-items: center;
+  inline-size: 32px;
+  block-size: 32px;
+  flex: none;
+  border-radius: var(--md-sys-shape-full);
+  background: var(--md-sys-color-surface-container-high);
+  color: var(--md-sys-color-primary);
+}
+
+.ao3-guide__icon .md-icon {
+  inline-size: 18px;
+  block-size: 18px;
+}
+
+.ao3-guide__title {
+  margin: 0;
+  color: var(--md-sys-color-on-surface);
+  font: var(--md-sys-typescale-title-small);
+  letter-spacing: var(--md-sys-typescale-title-small-tracking);
+}
+
+.ao3-guide__hint {
+  margin: 2px 0 0;
+  color: var(--md-sys-color-on-surface-variant);
+  font: var(--md-sys-typescale-body-small);
+  line-height: 1.4;
+}
+
+.ao3-guide__command-step {
+  gap: 8px;
+}
+
+.ao3-step-list {
+  counter-reset: ao3-step;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ao3-step-list li {
+  counter-increment: ao3-step;
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+  min-inline-size: 0;
+}
+
+.ao3-step-list li::before {
+  content: counter(ao3-step);
+  display: grid;
+  place-items: center;
+  inline-size: 24px;
+  block-size: 24px;
+  border-radius: var(--md-sys-shape-full);
+  background: var(--md-sys-color-secondary-container);
+  color: var(--md-sys-color-on-secondary-container);
+  font: var(--md-sys-typescale-label-small);
+  font-variant-numeric: tabular-nums;
+}
+
+.ao3-step-list__content {
+  min-inline-size: 0;
+  color: var(--md-sys-color-on-surface-variant);
+  font: var(--md-sys-typescale-body-medium);
+  line-height: 1.45;
+}
+
+.ao3-guide code,
+.ao3-guide kbd {
+  padding: 1px 6px;
+  border-radius: var(--md-sys-shape-xs);
+  background: var(--md-sys-color-surface-container-high);
+  color: var(--md-sys-color-on-surface);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.82em;
+  overflow-wrap: anywhere;
+}
+
+.ao3-guide__note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--md-sys-shape-md);
+  background: var(--md-sys-color-secondary-container);
+  color: var(--md-sys-color-on-secondary-container);
+  font: var(--md-sys-typescale-body-small);
+  line-height: 1.4;
+}
+
+.ao3-guide__note .md-icon {
+  inline-size: 18px;
+  block-size: 18px;
+  flex: none;
+  margin-block-start: 1px;
+}
+
+.ao3-command {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-inline-size: 0;
+  padding: 8px 8px 8px 12px;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--md-sys-shape-md);
+  background: var(--md-sys-color-surface-container-lowest);
+}
+
+.ao3-command .ao3-command__code {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--md-sys-color-on-surface);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.78rem;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ao3-command__copy {
+  flex: none;
+  padding-inline: 12px;
+}
+
+.ao3-file-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  min-inline-size: 0;
+}
+
+.ao3-file-name {
+  min-inline-size: 0;
+  color: var(--md-sys-color-on-surface-variant);
+  font: var(--md-sys-typescale-body-small);
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 700px) {
+  .ao3-method-grid--dialog {
+    grid-template-columns: 1fr;
+  }
+
+  .ao3-method-tile {
+    flex-direction: row;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 40px 12px 12px;
+  }
+
+  .ao3-method-tile__icon {
+    inline-size: 36px;
+    block-size: 36px;
+  }
+
+  .ao3-method-tile__body {
+    flex: 1 1 auto;
+  }
+
+  .ao3-method-tile__arrow,
+  .ao3-method-tile__check {
+    inset-block-start: 50%;
+    transform: translateY(-50%);
+  }
+}
+
+@media (max-width: 599.98px) {
+  .ao3-connect__header {
+    padding: 16px 16px 8px;
+  }
+
+  .ao3-connect-dialog .dialog__body {
+    padding-inline: 16px;
+  }
+
+  .ao3-connect-dialog .dialog__actions {
+    padding: 12px 16px 16px;
+  }
+
+  .ao3-command {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .ao3-command__copy {
+    align-self: flex-start;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ao3-method-tile {
+    transition: none;
+  }
+}

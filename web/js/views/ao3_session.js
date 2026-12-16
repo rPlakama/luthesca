@@ -12,7 +12,7 @@
 
 import { api } from "../api.js";
 import { badge, button, clear, errorState, formatTime, h, svg } from "./ui.js";
-import { importOrHandoffAo3Source } from "./ao3_session_handoff.js";
+import { openAo3ConnectDialog, renderAo3ConnectCard } from "./ao3_session_handoff.js";
 
 const ALLOWED_HTML_TAGS = new Set([
   "P", "BR", "EM", "I", "STRONG", "B", "U", "S", "DEL", "INS", "MARK",
@@ -541,184 +541,39 @@ export async function renderAo3Session(ctx) {
           }
         },
       });
-      statusCard.append(h("div", { class: "ao3-actions-row" }, pingBtn, tokenBtn, logoutBtn));
+      const connectBtn = button("Update connection", {
+        variant: "outlined",
+        icon: "account",
+        onClick: (event) => openAo3ConnectDialog(ctx, {
+          method: "curl",
+          onConnected: load,
+          errorText: ao3ErrorText,
+          opener: event.currentTarget,
+        }),
+      });
+      statusCard.append(h("div", { class: "ao3-actions-row" }, pingBtn, tokenBtn, connectBtn, logoutBtn));
+    } else {
+      statusCard.append(h("div", { class: "ao3-actions-row" },
+        button("Connect AO3 account", {
+          variant: "filled",
+          icon: "account",
+          onClick: (event) => openAo3ConnectDialog(ctx, {
+            method: "curl",
+            onConnected: load,
+            errorText: ao3ErrorText,
+            opener: event.currentTarget,
+          }),
+        }),
+      ));
     }
     content.append(statusCard);
 
-    // 2. Recommended: Cookie Import card
-    const cookieCard = h("section", { class: "settings-card", attrs: { "aria-label": "Import AO3 cookies" } });
-    cookieCard.append(
-      h("div", { class: "ao3-row-between" },
-        h("h2", { class: "settings-card__title", text: "Import AO3 cookies" }),
-        badge("Recommended", "ok"),
-      ),
-      h("p", {
-        class: "settings-card__subtitle",
-        text: "Paste a Netscape cookies.txt export, Cookie-Editor JSON export, raw Cookie header, or a DevTools Copy as cURL command from an already signed-in browser session. This avoids submitting your password and works reliably behind anti-bot checks.",
-      }),
-    );
-
-    const cookieGuide = h("details", { class: "ao3-cookie-guide", attrs: isSignedIn ? {} : { open: "" } },
-      h("summary", { class: "ao3-cookie-guide__summary", text: "How to get your AO3 cookies (step-by-step)" }),
-      h("div", { class: "ao3-cookie-guide__body stack" },
-        h("p", { class: "field__label", text: "Option 1 — Browser DevTools (no extension needed)" }),
-        h("ol", { class: "ao3-steps" },
-          h("li", {},
-            "Sign in to ",
-            h("code", { text: "archiveofourown.org" }),
-            " in your browser and check ",
-            h("strong", { text: "Remember Me" }),
-            ".",
-          ),
-          h("li", {},
-            "Open Developer Tools with ",
-            h("kbd", { text: "F12" }),
-            " (or ",
-            h("kbd", { text: "Ctrl+Shift+I" }),
-            " / ",
-            h("kbd", { text: "Cmd+Option+I" }),
-            ").",
-          ),
-          h("li", {},
-            "Switch to the ",
-            h("strong", { text: "Network" }),
-            " tab, reload the AO3 page (",
-            h("kbd", { text: "F5" }),
-            "), and click the top ",
-            h("code", { text: "archiveofourown.org" }),
-            " document request.",
-          ),
-          h("li", {},
-            "Scroll to ",
-            h("strong", { text: "Request Headers" }),
-            " and copy the entire ",
-            h("code", { text: "Cookie" }),
-            " header value (make sure it contains both ",
-            h("code", { text: "_otwarchive_session" }),
-            " and ",
-            h("code", { text: "user_credentials" }),
-            ").",
-          ),
-          h("li", {},
-            "Paste it into the ",
-            h("strong", { text: "Cookies text or Cookie header" }),
-            " box (or right-click the request and choose Copy → Copy as cURL and paste the command), then click ",
-            h("strong", { text: "Import cookies" }),
-            ".",
-          ),
-        ),
-        h("p", { class: "field__label", text: "Option 2 — Browser extension or Storage tab" }),
-        h("ul", { class: "ao3-steps" },
-          h("li", {},
-            h("strong", { text: "Cookie-Editor" }),
-            ": open the extension on ",
-            h("code", { text: "archiveofourown.org" }),
-            ", click ",
-            h("strong", { text: "Export → Header String" }),
-            " (or ",
-            h("strong", { text: "JSON" }),
-            "), and paste below.",
-          ),
-          h("li", {},
-            h("strong", { text: "Get cookies.txt LOCALLY" }),
-            ": export ",
-            h("code", { text: "cookies.txt" }),
-            " for ",
-            h("code", { text: "archiveofourown.org" }),
-            " and upload or paste it below.",
-          ),
-          h("li", {},
-            h("strong", { text: "Application / Storage tab" }),
-            ": under ",
-            h("strong", { text: "Cookies → https://archiveofourown.org" }),
-            ", copy ",
-            h("code", { text: "_otwarchive_session" }),
-            " and ",
-            h("code", { text: "user_credentials" }),
-            ", then paste as ",
-            h("code", { text: "_otwarchive_session=VALUE; user_credentials=1" }),
-            ".",
-          ),
-        ),
-      ),
-    );
-    cookieCard.append(cookieGuide);
-
-    const cookieUserInput = h("input", {
-      class: "text-field",
-      id: "ao3-cookies-user",
-      type: "text",
-      attrs: { placeholder: "Optional AO3 username (skips live lookup if rate-limited)", autocomplete: "username" },
+    // 2. Recommended: guided AO3 connection card
+    const connectCard = renderAo3ConnectCard(ctx, {
+      signedIn: isSignedIn,
+      onConnected: load,
+      errorText: ao3ErrorText,
     });
-    const cookieInput = h("textarea", {
-      class: "textarea-field ao3-mono",
-      id: "ao3-cookies-input",
-      attrs: {
-        rows: "6",
-        placeholder: "# Netscape HTTP Cookie File\n.archiveofourown.org\tTRUE\t/\tTRUE\t...\n\nor: _otwarchive_session=...; user_credentials=1\n\nor Copy as cURL: curl 'https://archiveofourown.org/' -H 'Cookie: ...'",
-        spellcheck: "false",
-      },
-    });
-    const fileInput = h("input", {
-      class: "ao3-file-input",
-      id: "ao3-cookies-file",
-      type: "file",
-      attrs: { accept: ".txt,.json,text/plain,application/json" },
-    });
-    fileInput.addEventListener("change", async () => {
-      const file = fileInput.files?.[0];
-      if (!file) return;
-      try {
-        cookieInput.value = await file.text();
-      } catch {
-        ctx.shell.notify("Could not read cookie file", { error: true });
-      }
-    });
-
-    const cookieError = h("p", { class: "form-error", attrs: { role: "alert" }, hidden: true });
-    const importBtn = button("Import cookies", { variant: "filled", icon: "upload", type: "submit" });
-    const cookieForm = h("form", { class: "stack", attrs: { novalidate: "" } },
-      h("div", { class: "field" },
-        h("label", { class: "field__label", attrs: { for: "ao3-cookies-user" }, text: "AO3 username (optional)" }),
-        cookieUserInput,
-      ),
-      h("div", { class: "field" },
-        h("label", { class: "field__label", attrs: { for: "ao3-cookies-file" }, text: "Load cookies.txt or JSON file (optional)" }),
-        fileInput,
-      ),
-      h("div", { class: "field" },
-        h("label", { class: "field__label", attrs: { for: "ao3-cookies-input" }, text: "Cookies text or Cookie header" }),
-        cookieInput,
-      ),
-      cookieError,
-      h("div", { class: "ao3-actions-row" }, importBtn),
-    );
-    cookieForm.addEventListener("submit", async (event) => {
-      event.preventDefault();
-      cookieError.hidden = true;
-      const raw = String(cookieInput.value ?? "").trim();
-      const usernameHint = String(cookieUserInput.value ?? "").trim();
-      if (!raw) {
-        cookieError.textContent = "Paste your AO3 cookies, Copy as cURL command, or handoff JSON first.";
-        cookieError.hidden = false;
-        cookieInput.focus();
-        return;
-      }
-      importBtn.disabled = true;
-      try {
-        const mode = await importOrHandoffAo3Source(raw, usernameHint);
-        cookieInput.value = "";
-        cookieUserInput.value = "";
-        ctx.shell.notify(mode === "handoff" ? "AO3 session handed off" : "AO3 cookies saved");
-        await load();
-      } catch (error) {
-        cookieError.textContent = ao3ErrorText(error);
-        cookieError.hidden = false;
-      } finally {
-        importBtn.disabled = false;
-      }
-    });
-    cookieCard.append(cookieForm);
 
     // 3. Password Login card
     const loginCard = h("section", { class: "settings-card", attrs: { "aria-label": "AO3 password login" } });
@@ -785,12 +640,12 @@ export async function renderAo3Session(ctx) {
 
     if (isSignedIn) {
       const switchWrap = h("details", { class: "settings-card" },
-        h("summary", { class: "settings-card__title", text: "Switch AO3 account or import cookies" }),
-        h("div", { class: "stack" }, loginCard, cookieCard),
+        h("summary", { class: "settings-card__title", text: "Switch AO3 account or update connection" }),
+        h("div", { class: "stack" }, loginCard, connectCard),
       );
       content.append(switchWrap);
     } else {
-      content.append(cookieCard, loginCard);
+      content.append(connectCard, loginCard);
     }
   }
 
