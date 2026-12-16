@@ -471,4 +471,132 @@ export function openTranslateSettingsDialog(ctx, { onSaved } = {}) {
   }
 }
 
+/**
+ * Opens an M3 Basic Dialog letting the user choose between translating the
+ * full work or just the first chapter in the background.
+ */
+export function openTranslateWorkDialog({ workTitle, chapterCount = 1, onChoose } = {}) {
+  const dialog = h("dialog", {
+    class: "dialog ao3-dialog",
+    attrs: { "aria-labelledby": "tr-scope-title" },
+  });
+  const close = () => {
+    if (dialog.open) dialog.close();
+    dialog.remove();
+  };
+  const count = Math.max(1, Number(chapterCount) || 1);
+  const countText = `${count} ${count === 1 ? "chapter" : "chapters"}`;
+
+  dialog.append(
+    h("div", { class: "dialog__header" },
+      h("h2", { class: "dialog__heading", id: "tr-scope-title", text: "Translate work" }),
+    ),
+    h("div", { class: "dialog__body stack" },
+      h("p", {
+        class: "muted",
+        text: `Choose how much of “${workTitle || "this work"}” (${countText}) to translate in the background. Title and summary are translated automatically.`,
+      }),
+    ),
+    h("div", { class: "dialog__actions" },
+      button("Cancel", { variant: "text", onClick: close }),
+      button("Just First Chapter", {
+        variant: "tonal",
+        icon: "book",
+        onClick: () => {
+          close();
+          onChoose?.("first_chapter");
+        },
+      }),
+      button("Full Work", {
+        variant: "filled",
+        icon: "translate",
+        onClick: () => {
+          close();
+          onChoose?.("full_work");
+        },
+      }),
+    ),
+  );
+  dialog.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    close();
+  });
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
+/**
+ * Shared split-button menu items for translating a work (used by both AO3
+ * work detail and local library work detail).
+ */
+export function buildTranslateMenuItems({
+  workTitle,
+  chapterCount = 1,
+  translatedChapters = [],
+  isTranslated = false,
+  isRunning = false,
+  onStartScope,
+  onCancel,
+  onSettings,
+} = {}) {
+  const items = [];
+  const total = Math.max(1, Number(chapterCount) || 1);
+  const doneCount = Array.isArray(translatedChapters) ? translatedChapters.length : 0;
+  const isFull = isTranslated && doneCount >= total;
+  const isPartial = isTranslated && doneCount < total;
+
+  if (isRunning) {
+    items.push({
+      value: "cancel-translate",
+      label: "Cancel translation",
+      icon: "close",
+      destructive: true,
+      onSelect: () => onCancel?.(),
+    });
+  } else if (!isTranslated) {
+    items.push({
+      value: "translate",
+      label: "Translate work…",
+      icon: "translate",
+      onSelect: () => openTranslateWorkDialog({
+        workTitle,
+        chapterCount: total,
+        onChoose: (scope) => onStartScope?.(scope),
+      }),
+    });
+  } else if (isPartial) {
+    const remaining = Math.max(1, total - doneCount);
+    items.push(
+      {
+        value: "translate-rest",
+        label: "Translate the rest",
+        icon: "translate",
+        trailing: `${remaining} left`,
+        onSelect: () => onStartScope?.("remaining"),
+      },
+      {
+        value: "retranslate-all",
+        label: "Re-translate all",
+        icon: "refresh",
+        onSelect: () => onStartScope?.("retranslate_all"),
+      },
+    );
+  } else if (isFull) {
+    items.push({
+      value: "retranslate-all",
+      label: "Re-translate all",
+      icon: "refresh",
+      onSelect: () => onStartScope?.("retranslate_all"),
+    });
+  }
+
+  items.push({
+    value: "translate-settings",
+    label: "Translation settings…",
+    icon: "settings",
+    onSelect: () => onSettings?.(),
+  });
+  return items;
+}
+
 export default openTranslateSettingsDialog;

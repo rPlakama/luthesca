@@ -147,23 +147,28 @@ pub async fn translate_work_metadata(
     summary_html: Option<&str>,
     source_lang_hint: Option<&str>,
     work_meta: Option<&WorkMetadataContext>,
+    force: bool,
 ) -> Result<(Option<String>, Option<String>)> {
     let engine_key = prefs.engine_key();
     let target_lang = prefs.target.bcp47;
     let nonce: String = format!("{:08x}", rand::rng().random::<u32>());
 
-    let existing_rows: Vec<(String, String)> = sqlx::query_as(
-        "SELECT block_hash, translated_html FROM ao3_translation_cache \
-         WHERE work_id = ? AND chapter_idx = ? AND target_lang = ? AND engine_key = ?",
-    )
-    .bind(work_id)
-    .bind(WORK_META_CHAPTER_IDX)
-    .bind(target_lang)
-    .bind(&engine_key)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| Ao3Error::Db(format!("query work meta translation cache: {e}")))?;
-    let mut cached: HashMap<String, String> = existing_rows.into_iter().collect();
+    let mut cached: HashMap<String, String> = if force {
+        HashMap::new()
+    } else {
+        let existing_rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT block_hash, translated_html FROM ao3_translation_cache \
+             WHERE work_id = ? AND chapter_idx = ? AND target_lang = ? AND engine_key = ?",
+        )
+        .bind(work_id)
+        .bind(WORK_META_CHAPTER_IDX)
+        .bind(target_lang)
+        .bind(&engine_key)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| Ao3Error::Db(format!("query work meta translation cache: {e}")))?;
+        existing_rows.into_iter().collect()
+    };
 
     let title_hash = title_cache_hash(title);
     let translated_title = if let Some(hit) = cached.get(&title_hash) {

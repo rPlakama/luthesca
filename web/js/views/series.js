@@ -16,7 +16,7 @@
 import { api, normalizeWorkTranslation } from "../api.js";
 import { createGeneratedCover } from "./generated_cover.js";
 import { renderSanitizedHtml } from "./ao3_session.js";
-import { openTranslateSettingsDialog } from "./ao3_translate.js";
+import { buildTranslateMenuItems, openTranslateSettingsDialog } from "./ao3_translate.js";
 import {
   badge,
   button,
@@ -134,11 +134,11 @@ export async function renderSeries(ctx) {
         ctx.features?.ao3TranslationEnabled
         && (work.renderPipeline !== "pages" || work.format === "pdf"),
       ),
-      async start(chapterIdx) {
+      async start(chapterIdx, scope = "first_chapter") {
         trState.job = { status: "running", pct: 0, completedChunks: 0, totalChunks: 0, chapterIdx };
         renderPage();
         try {
-          const res = await api.works.translate(work.id, { chapter_idx: chapterIdx });
+          const res = await api.works.translate(work.id, { chapter_idx: chapterIdx, scope });
           if (res?.translation) {
             work.translation = normalizeWorkTranslation(res.translation) ?? work.translation;
             trState.showTranslatedMeta = true;
@@ -372,28 +372,16 @@ function buildHero(work, ctx, trState) {
   }
   if (trState?.canTranslate) {
     if (menuItems.length > 0) menuItems.push({ divider: true });
-    if (isRunning) {
-      menuItems.push({
-        value: "cancel-translate",
-        label: "Cancel translation",
-        icon: "close",
-        destructive: true,
-        onSelect: () => void trState.cancel(),
-      });
-    } else {
-      menuItems.push({
-        value: "translate",
-        label: translated ? "Retranslate work" : "Translate work",
-        icon: "translate",
-        onSelect: () => void trState.start(startChapter),
-      });
-    }
-    menuItems.push({
-      value: "translate-settings",
-      label: "Translation settings…",
-      icon: "settings",
-      onSelect: () => openTranslateSettingsDialog(ctx, { onSaved: () => ctx.rerender?.() }),
-    });
+    menuItems.push(...buildTranslateMenuItems({
+      workTitle: work.title,
+      chapterCount: Math.max(chapterInfo.rows || 1, work.chapterCount || 1),
+      translatedChapters: work.translation?.translatedChapters ?? [],
+      isTranslated: translated,
+      isRunning,
+      onStartScope: (scope) => void trState.start(startChapter, scope),
+      onCancel: () => void trState.cancel(),
+      onSettings: () => openTranslateSettingsDialog(ctx, { onSaved: () => ctx.rerender?.() }),
+    }));
   }
   if (menuItems.length > 0) menuItems.push({ divider: true });
   menuItems.push(

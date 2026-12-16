@@ -6,7 +6,7 @@ use std::sync::Arc;
 use axum::Router;
 use axum::extract::{Extension, Json, Path, Query, State};
 use axum::routing::{get, post};
-use luthesca_ao3::{TranslationPrefsUpdate, TranslationPrefsView};
+use luthesca_ao3::{TranslateScope, TranslationPrefsUpdate, TranslationPrefsView};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -213,6 +213,7 @@ async fn cancel_active_translation(
 #[derive(Debug, Default, Deserialize)]
 struct TranslateWorkBody {
     chapter_idx: Option<usize>,
+    scope: Option<TranslateScope>,
 }
 
 async fn translate_work(
@@ -223,9 +224,10 @@ async fn translate_work(
 ) -> Result<Json<Value>, ApiError> {
     let svc = services.ao3.service().await?;
     let aid = services.ao3.ao3_account_id(&session.account.id);
-    let chapter_idx = body.and_then(|Json(b)| b.chapter_idx);
+    let parsed = body.map(|Json(b)| b).unwrap_or_default();
+    let scope = parsed.scope.unwrap_or(TranslateScope::FirstChapter);
     let (translation, progress) = svc
-        .translate_work(aid, &work_id, chapter_idx)
+        .translate_work(aid, &work_id, parsed.chapter_idx, scope)
         .await
         .map_err(|e| map_ao3_error("ao3 translate work", e))?;
     Ok(Json(json!({
@@ -330,19 +332,55 @@ async fn translate_local_work(
     let svc = services.ao3.service().await?;
     let aid = services.ao3.ao3_account_id(&session.account.id);
     let (title, summary, language) = load_local_work_meta(&state, &work_id).await?;
-    let requested_idx = body.and_then(|Json(b)| b.chapter_idx).unwrap_or(1).max(1);
+    let parsed = body.map(|Json(b)| b).unwrap_or_default();
+    let scope = parsed.scope.unwrap_or(TranslateScope::FirstChapter);
+    let requested_idx = parsed.chapter_idx.unwrap_or(1).max(1);
     let max_chapters = if is_pdf_reflow && work.chapter_count == 0 {
         work.page_count.max(1).div_ceil(15)
     } else {
         work.chapter_count.max(1)
     };
-    let clamped_idx = u32::try_from(requested_idx)
-        .unwrap_or(1)
-        .clamp(1, max_chapters);
-    let chapter_html = load_local_chapter_html(&state, &services, &work, clamped_idx)
-        .await
-        .ok();
     let cache_id = format!("local:{work_id}");
+    let cached_set: std::collections::HashSet<i64> = if scope == TranslateScope::Remaining {
+        svc.get_cached_work_translation(aid, &cache_id, &title, summary.as_deref())
+            .await
+            .ok()
+            .flatten()
+            .map(|c| c.translated_chapters.into_iter().collect())
+            .unwrap_or_default()
+    } else {
+        std::collections::HashSet::new()
+    };
+
+    let mut chapters: Vec<(i64, String)> = Vec::new();
+    match scope {
+        TranslateScope::FirstChapter => {
+            let clamped = u32::try_from(requested_idx)
+                .unwrap_or(1)
+                .clamp(1, max_chapters);
+            if let Ok(html) = load_local_chapter_html(&state, &services, &work, clamped).await {
+                chapters.push((i64::from(clamped), html));
+            }
+        }
+        TranslateScope::FullWork | TranslateScope::RetranslateAll => {
+            for idx in 1..=max_chapters {
+                if let Ok(html) = load_local_chapter_html(&state, &services, &work, idx).await {
+                    chapters.push((i64::from(idx), html));
+                }
+            }
+        }
+        TranslateScope::Remaining => {
+            for idx in 1..=max_chapters {
+                if !cached_set.contains(&i64::from(idx))
+                    && let Ok(html) = load_local_chapter_html(&state, &services, &work, idx).await
+                {
+                    chapters.push((i64::from(idx), html));
+                }
+            }
+        }
+    }
+
+    let force = scope == TranslateScope::RetranslateAll;
     let (translation, progress) = svc
         .translate_raw_work(
             aid,
@@ -350,8 +388,8 @@ async fn translate_local_work(
             &title,
             summary.as_deref(),
             language.as_deref(),
-            Some(clamped_idx as usize),
-            chapter_html,
+            chapters,
+            force,
         )
         .await
         .map_err(|e| map_ao3_error("local translate work", e))?;

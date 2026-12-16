@@ -37,6 +37,17 @@ pub enum TranslationJobState {
     Failed,
 }
 
+/// Requested scope for a work translation background task.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TranslateScope {
+    #[default]
+    FirstChapter,
+    FullWork,
+    Remaining,
+    RetranslateAll,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TranslationProgress {
     pub account_id: i64,
@@ -122,18 +133,18 @@ impl TranslationRunner {
             pool,
             account_id,
             work_id,
-            chapter_idx,
             None,
-            Some(source_html),
+            vec![(chapter_idx, source_html)],
             source_lang_hint,
             work_meta,
             prefs,
             allow_remote,
+            false,
         )
     }
 
     /// Starts a non-blocking background job that translates work metadata
-    /// (title + summary) and optionally a chapter body.
+    /// (title + summary) and one or more chapters in sequence.
     #[allow(clippy::too_many_arguments, reason = "explicit work job inputs")]
     pub fn start_work_job(
         &self,
@@ -142,24 +153,24 @@ impl TranslationRunner {
         work_id: String,
         title: String,
         summary_html: Option<String>,
-        chapter_idx: i64,
-        chapter_html: Option<String>,
+        chapters: Vec<(i64, String)>,
         source_lang_hint: Option<String>,
         work_meta: Option<WorkMetadataContext>,
         prefs: ResolvedTranslationPrefs,
         allow_remote: bool,
+        force: bool,
     ) -> Result<TranslationProgress> {
         self.spawn_job(
             pool,
             account_id,
             work_id,
-            chapter_idx,
             Some((title, summary_html)),
-            chapter_html,
+            chapters,
             source_lang_hint,
             work_meta,
             prefs,
             allow_remote,
+            force,
         )
     }
 
@@ -169,25 +180,31 @@ impl TranslationRunner {
         pool: SqlitePool,
         account_id: i64,
         work_id: String,
-        chapter_idx: i64,
         meta_to_translate: Option<(String, Option<String>)>,
-        source_html: Option<String>,
+        chapters: Vec<(i64, String)>,
         source_lang_hint: Option<String>,
         work_meta: Option<WorkMetadataContext>,
         prefs: ResolvedTranslationPrefs,
         allow_remote: bool,
+        force: bool,
     ) -> Result<TranslationProgress> {
-        if let Some(ref html) = source_html
-            && html.chars().count() > consts::TRANSLATION_MAX_CHAPTER_CHARS
-        {
-            return Err(Ao3Error::Validation(format!(
-                "chapter exceeds maximum translation size ({} chars)",
-                consts::TRANSLATION_MAX_CHAPTER_CHARS
-            )));
+        let mut chapter_blocks: Vec<(i64, Vec<String>)> = Vec::with_capacity(chapters.len());
+        let mut total_blocks = 0usize;
+        for (ch_idx, ch_html) in chapters {
+            if ch_html.chars().count() > consts::TRANSLATION_MAX_CHAPTER_CHARS {
+                return Err(Ao3Error::Validation(format!(
+                    "chapter {ch_idx} exceeds maximum translation size ({} chars)",
+                    consts::TRANSLATION_MAX_CHAPTER_CHARS
+                )));
+            }
+            let blocks = html::blocks(&ch_html);
+            total_blocks += blocks.len();
+            chapter_blocks.push((ch_idx, blocks));
         }
+
         let engine = TranslationEngine::from_prefs(&prefs, allow_remote)?;
-        let raw_blocks = source_html.as_deref().map(html::blocks).unwrap_or_default();
-        let total_blocks = raw_blocks.len();
+        let first_chapter_idx = chapter_blocks.first().map(|(idx, _)| *idx).unwrap_or(1);
+        let chapter_count = chapter_blocks.len();
         let action_name = if meta_to_translate.is_some() {
             "translate_work"
         } else {
@@ -198,7 +215,7 @@ impl TranslationRunner {
         let initial = TranslationProgress {
             account_id,
             work_id: work_id.clone(),
-            chapter_idx,
+            chapter_idx: first_chapter_idx,
             target_lang: prefs.target.bcp47.to_string(),
             state: TranslationJobState::Running,
             done_blocks: 0,
@@ -239,46 +256,69 @@ impl TranslationRunner {
                         summary.as_deref(),
                         source_lang_hint.as_deref(),
                         work_meta.as_ref(),
+                        force,
                     )
                     .await?;
                 }
-                if !raw_blocks.is_empty() {
-                    run_chapter_translation(
-                        &pool,
-                        &engine,
-                        &prefs,
-                        &work_id,
-                        chapter_idx,
-                        &raw_blocks,
-                        source_lang_hint.as_deref(),
-                        work_meta.as_ref(),
-                        &cancel,
-                        |done| {
-                            let mut map = jobs_ref.lock();
-                            if let Some(job) = map.get_mut(&account_id) {
-                                job.progress.done_blocks = done;
-                                job.progress.updated_at = now_secs();
-                                let _ = tx.send(job.progress.clone());
-                            }
-                        },
-                    )
-                    .await?;
+                let mut completed_before = 0usize;
+                for (ch_idx, raw_blocks) in &chapter_blocks {
+                    if cancel.load(Ordering::SeqCst) {
+                        return Err(Ao3Error::TranslationCancelled);
+                    }
+                    {
+                        let mut map = jobs_ref.lock();
+                        if let Some(job) = map.get_mut(&account_id) {
+                            job.progress.chapter_idx = *ch_idx;
+                            job.progress.updated_at = now_secs();
+                            let _ = tx.send(job.progress.clone());
+                        }
+                    }
+                    if !raw_blocks.is_empty() {
+                        run_chapter_translation(
+                            &pool,
+                            &engine,
+                            &prefs,
+                            &work_id,
+                            *ch_idx,
+                            raw_blocks,
+                            source_lang_hint.as_deref(),
+                            work_meta.as_ref(),
+                            force,
+                            &cancel,
+                            |done| {
+                                let mut map = jobs_ref.lock();
+                                if let Some(job) = map.get_mut(&account_id) {
+                                    job.progress.chapter_idx = *ch_idx;
+                                    job.progress.done_blocks = completed_before + done;
+                                    job.progress.updated_at = now_secs();
+                                    let _ = tx.send(job.progress.clone());
+                                }
+                            },
+                        )
+                        .await?;
+                        completed_before += raw_blocks.len();
+                    }
                 }
                 Ok(())
             }
             .await;
 
+            let scope_summary = if chapter_count > 1 {
+                format!("{chapter_count} chapters")
+            } else {
+                format!("Ch. {first_chapter_idx}")
+            };
             let (audit_status, audit_detail) = match &outcome {
                 Ok(()) => (
                     "done",
                     format!(
-                        "{} · Ch. {} ({} blocks)",
-                        prefs.target.bcp47, chapter_idx, total_blocks
+                        "{} · {} ({} blocks)",
+                        prefs.target.bcp47, scope_summary, total_blocks
                     ),
                 ),
                 Err(Ao3Error::TranslationCancelled) => (
                     "cancelled",
-                    format!("{} · Ch. {} cancelled", prefs.target.bcp47, chapter_idx),
+                    format!("{} · {} cancelled", prefs.target.bcp47, scope_summary),
                 ),
                 Err(err) => ("failed", err.to_string()),
             };
@@ -373,6 +413,7 @@ async fn run_chapter_translation<F>(
     raw_blocks: &[String],
     source_lang_hint: Option<&str>,
     work_meta: Option<&WorkMetadataContext>,
+    force: bool,
     cancel: &AtomicBool,
     mut on_progress: F,
 ) -> Result<()>
@@ -383,20 +424,23 @@ where
     let target_lang = prefs.target.bcp47;
     let nonce: String = format!("{:08x}", rand::rng().random::<u32>());
 
-    // Load already-cached block hashes so we skip work already done.
-    let existing_rows: Vec<(String,)> = sqlx::query_as(
-        "SELECT block_hash FROM ao3_translation_cache \
-         WHERE work_id = ? AND chapter_idx = ? AND target_lang = ? AND engine_key = ?",
-    )
-    .bind(work_id)
-    .bind(chapter_idx)
-    .bind(target_lang)
-    .bind(&engine_key)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| Ao3Error::Db(format!("query translation cache: {e}")))?;
-    let existing: std::collections::HashSet<String> =
-        existing_rows.into_iter().map(|(h,)| h).collect();
+    // Load already-cached block hashes unless force-retranslating.
+    let existing: std::collections::HashSet<String> = if force {
+        std::collections::HashSet::new()
+    } else {
+        let existing_rows: Vec<(String,)> = sqlx::query_as(
+            "SELECT block_hash FROM ao3_translation_cache \
+             WHERE work_id = ? AND chapter_idx = ? AND target_lang = ? AND engine_key = ?",
+        )
+        .bind(work_id)
+        .bind(chapter_idx)
+        .bind(target_lang)
+        .bind(&engine_key)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| Ao3Error::Db(format!("query translation cache: {e}")))?;
+        existing_rows.into_iter().map(|(h,)| h).collect()
+    };
 
     let mut todo_indices = Vec::new();
     let mut done_count = 0usize;

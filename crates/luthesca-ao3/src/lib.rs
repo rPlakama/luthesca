@@ -58,7 +58,9 @@ pub use session::{SessionPingResult, SessionState, SessionStatus, SessionTokenRe
 pub use session_store::{SessionCookie, SessionStore, StoredSession};
 pub use solver::{Solver, SolverDiagnostics, SolverMode, SolverStatus, validate_solver_url};
 pub use translate::engine::{TranslationProbe, probe_translation_engine};
-pub use translate::jobs::{TranslationJobState, TranslationProgress, WorkTranslation};
+pub use translate::jobs::{
+    TranslateScope, TranslationJobState, TranslationProgress, WorkTranslation,
+};
 pub use translate::prefs::{TranslationPrefsUpdate, TranslationPrefsView};
 pub use writes::{AuditEntry, CommentOutcome, KudosOutcome, SubscribeOutcome};
 pub use writes_author::{ChapterSave, PostMode, PostedWork, SavedChapter};

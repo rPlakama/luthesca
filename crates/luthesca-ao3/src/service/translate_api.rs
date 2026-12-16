@@ -5,7 +5,7 @@ use tokio::sync::broadcast;
 use crate::error::{Ao3Error, Result};
 use crate::translate::audit::list_translation_audit;
 use crate::translate::jobs::{
-    TranslationProgress, WorkTranslation, load_cached_chapter_translation,
+    TranslateScope, TranslationProgress, WorkTranslation, load_cached_chapter_translation,
     load_cached_work_translation,
 };
 use crate::translate::prefs::{
@@ -143,12 +143,13 @@ impl Ao3Service {
     }
 
     /// Starts a non-blocking background translation task for an AO3 work's
-    /// metadata (title + summary) and `chapter_idx` (defaults to chapter 1).
+    /// metadata (title + summary) and selected chapter scope.
     pub async fn translate_work(
         &self,
         account_id: i64,
         work_id: &str,
         chapter_idx: Option<usize>,
+        scope: TranslateScope,
     ) -> Result<(Option<WorkTranslation>, Option<TranslationProgress>)> {
         let cfg = self.ensure_enabled()?;
         if !cfg.translation_enabled {
@@ -163,35 +164,6 @@ impl Ao3Service {
         )
         .await?;
 
-        let work_meta = WorkMetadataContext {
-            title: work.title.clone(),
-            fandoms: work.fandoms.clone(),
-            characters: work.characters.clone(),
-            relationships: work.relationships.clone(),
-        };
-
-        let target_chapter = chapter_idx.unwrap_or(1).max(1);
-        let chapter = work
-            .chapters
-            .iter()
-            .find(|c| c.index == target_chapter)
-            .or_else(|| work.chapters.first());
-        let resolved_idx = chapter.map(|c| c.index).unwrap_or(1);
-
-        let progress = self.translation.start_work_job(
-            self.db.pool().clone(),
-            account_id,
-            work.ao3_id.clone(),
-            work.title.clone(),
-            work.summary.clone(),
-            i64::try_from(resolved_idx).unwrap_or(1),
-            chapter.map(|c| c.body_html.clone()),
-            work.language.clone(),
-            Some(work_meta),
-            prefs.clone(),
-            cfg.translation_allow_remote,
-        )?;
-
         let cached = load_cached_work_translation(
             self.db.pool(),
             &work.ao3_id,
@@ -201,6 +173,57 @@ impl Ao3Service {
             &prefs.engine_key(),
         )
         .await?;
+
+        let work_meta = WorkMetadataContext {
+            title: work.title.clone(),
+            fandoms: work.fandoms.clone(),
+            characters: work.characters.clone(),
+            relationships: work.relationships.clone(),
+        };
+
+        let cached_set: std::collections::HashSet<i64> = cached
+            .as_ref()
+            .map(|c| c.translated_chapters.iter().copied().collect())
+            .unwrap_or_default();
+
+        let target_chapter = chapter_idx.unwrap_or(1).max(1);
+        let chapters: Vec<(i64, String)> = match scope {
+            TranslateScope::FirstChapter => work
+                .chapters
+                .iter()
+                .find(|c| c.index == target_chapter)
+                .or_else(|| work.chapters.first())
+                .map(|c| vec![(i64::try_from(c.index).unwrap_or(1), c.body_html.clone())])
+                .unwrap_or_default(),
+            TranslateScope::FullWork | TranslateScope::RetranslateAll => work
+                .chapters
+                .iter()
+                .map(|c| (i64::try_from(c.index).unwrap_or(1), c.body_html.clone()))
+                .collect(),
+            TranslateScope::Remaining => work
+                .chapters
+                .iter()
+                .filter_map(|c| {
+                    let idx = i64::try_from(c.index).unwrap_or(1);
+                    (!cached_set.contains(&idx)).then(|| (idx, c.body_html.clone()))
+                })
+                .collect(),
+        };
+
+        let force = scope == TranslateScope::RetranslateAll;
+        let progress = self.translation.start_work_job(
+            self.db.pool().clone(),
+            account_id,
+            work.ao3_id.clone(),
+            work.title.clone(),
+            work.summary.clone(),
+            chapters,
+            work.language.clone(),
+            Some(work_meta),
+            prefs,
+            cfg.translation_allow_remote,
+            force,
+        )?;
 
         Ok((cached, Some(progress)))
     }
@@ -277,7 +300,7 @@ impl Ao3Service {
     }
 
     /// Starts a non-blocking background translation task for an arbitrary local
-    /// or external work's metadata (title + summary) and optional chapter body.
+    /// or external work's metadata (title + summary) and selected chapters.
     #[allow(clippy::too_many_arguments, reason = "explicit raw work inputs")]
     pub async fn translate_raw_work(
         &self,
@@ -286,8 +309,8 @@ impl Ao3Service {
         title: &str,
         summary_html: Option<&str>,
         language: Option<&str>,
-        chapter_idx: Option<usize>,
-        chapter_html: Option<String>,
+        chapters: Vec<(i64, String)>,
+        force: bool,
     ) -> Result<(Option<WorkTranslation>, Option<TranslationProgress>)> {
         let cfg = self.config();
         if !cfg.translation_enabled {
@@ -307,21 +330,6 @@ impl Ao3Service {
             relationships: Vec::new(),
         };
 
-        let idx = chapter_idx.unwrap_or(1).max(1);
-        let progress = self.translation.start_work_job(
-            self.db.pool().clone(),
-            account_id,
-            cache_work_id.to_string(),
-            title.to_string(),
-            summary_html.map(str::to_string),
-            i64::try_from(idx).unwrap_or(1),
-            chapter_html,
-            language.map(str::to_string),
-            Some(work_meta),
-            prefs.clone(),
-            cfg.translation_allow_remote,
-        )?;
-
         let cached = load_cached_work_translation(
             self.db.pool(),
             cache_work_id,
@@ -331,6 +339,20 @@ impl Ao3Service {
             &prefs.engine_key(),
         )
         .await?;
+
+        let progress = self.translation.start_work_job(
+            self.db.pool().clone(),
+            account_id,
+            cache_work_id.to_string(),
+            title.to_string(),
+            summary_html.map(str::to_string),
+            chapters,
+            language.map(str::to_string),
+            Some(work_meta),
+            prefs,
+            cfg.translation_allow_remote,
+            force,
+        )?;
 
         Ok((cached, Some(progress)))
     }
