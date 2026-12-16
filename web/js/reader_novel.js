@@ -336,7 +336,7 @@ class NovelReader {
       });
       this.resizeObserver.observe(this.stage);
     }
-    this.listen(this.prose, "load", () => { if (this.phase === "ready") this.scheduleRelayout(); }, { capture: true });
+    this.listen(this.prose, "load", () => { if (this.phase === "ready" || this.phase === "restoring") this.scheduleRelayout(); }, { capture: true });
     this.listen(window, "pageshow", (event) => { if (event.persisted && this.phase === "ready") this.scheduleRelayout(); });
     this.listen(document, "keydown", (event) => this.onKeyDown(event));
     this.listen(document, "keydown", (event) => {
@@ -445,7 +445,7 @@ class NovelReader {
     this.phase = "layout";
     await this.whenFontsReady();
     if (this.isStaleLoad(seq)) return;
-    await waitForImages(this.prose, 250);
+    await waitForImages(this.prose, 1200);
     if (this.isStaleLoad(seq)) return;
     await this.measure();
   }

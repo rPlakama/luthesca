@@ -198,11 +198,11 @@ function renderReaderProse(reader) {
     const start = units.get(block.html_start) ?? 0;
     const end = Math.max(start, units.get(block.html_end) ?? html.length);
     if (start > cursor) {
-      const gap = gapNode(html.slice(cursor, start));
+      const gap = gapNode(html.slice(cursor, start), reader);
       if (gap) fragment.append(gap);
     }
     const wrapper = element("div", { class: "novel-block", dataset: { blockIdx: block.block_idx, blockTag: block.tag }, html: html.slice(start, end) });
-    decorateIllustrationBlock(wrapper);
+    decorateIllustrationBlock(wrapper, reader);
     fragment.append(wrapper);
     reader.wrappers.push(wrapper);
     reader.blockNodes[block.block_idx] = wrapper;
@@ -210,11 +210,11 @@ function renderReaderProse(reader) {
     cursor = Math.max(cursor, end);
   }
   if (cursor < html.length) {
-    const gap = gapNode(html.slice(cursor));
+    const gap = gapNode(html.slice(cursor), reader);
     if (gap) fragment.append(gap);
   }
   if (reader.wrappers.length === 0) {
-    const fallback = gapNode(html);
+    const fallback = gapNode(html, reader);
     if (fallback) fragment.append(fallback);
   }
   node.append(fragment);
@@ -222,32 +222,154 @@ function renderReaderProse(reader) {
 }
 
 /** Only emits a gap node when the slice has visible text or replaced elements. */
-function gapNode(html) {
+function gapNode(html, reader) {
   if (!html || !html.trim()) return null;
   const wrapper = element("div", { class: "novel-block novel-block--gap", html });
   const hasText = Boolean(wrapper.textContent && wrapper.textContent.trim());
   const hasMedia = typeof wrapper.querySelector === "function"
     && wrapper.querySelector("img, svg, hr, video, iframe, table, pre, figure") !== null;
-  if (hasMedia) decorateIllustrationBlock(wrapper);
+  if (hasMedia) decorateIllustrationBlock(wrapper, reader);
   return (hasText || hasMedia) ? wrapper : null;
+}
+
+const ORNAMENT_MAX_HEIGHT = 120;
+const ORNAMENT_MAX_WIDTH = 120;
+
+function isSmallOrnamentImg(img) {
+  const nw = Number(img?.naturalWidth) || 0;
+  const nh = Number(img?.naturalHeight) || 0;
+  if (nw > 0 && nh > 0) return nh < ORNAMENT_MAX_HEIGHT || (nw < ORNAMENT_MAX_WIDTH && nh < 180);
+  const aw = Number.parseInt(img?.getAttribute?.("width") ?? "", 10);
+  const ah = Number.parseInt(img?.getAttribute?.("height") ?? "", 10);
+  if (Number.isFinite(aw) && Number.isFinite(ah) && aw > 0 && ah > 0) {
+    return ah < ORNAMENT_MAX_HEIGHT || (aw < ORNAMENT_MAX_WIDTH && ah < 180);
+  }
+  return false;
+}
+
+function retryImageUrl(raw) {
+  if (!raw) return raw;
+  try {
+    const url = new URL(raw, window.location?.href ?? "http://localhost");
+    url.searchParams.set("_retry", String(Date.now()));
+    return raw.startsWith("/") ? `${url.pathname}${url.search}${url.hash}` : url.href;
+  } catch {
+    return `${raw}${raw.includes("?") ? "&" : "?"}_retry=${Date.now()}`;
+  }
+}
+
+function renderIllustrationFallback(wrapper, state, imgs, reader, onRetry) {
+  let box = wrapper.querySelector(":scope > .novel-illustration-fallback");
+  if (state === "loaded" || state === "demoted") {
+    box?.remove();
+    return;
+  }
+  if (!box) {
+    box = element("div", { class: "novel-illustration-fallback", attrs: { role: "status" } });
+    wrapper.append(box);
+  }
+  clearNode(box);
+  const offline = reader?.opts?.isOnline ? !reader.opts.isOnline() : (typeof navigator !== "undefined" && navigator.onLine === false);
+  const label = state === "loading"
+    ? "Loading illustration…"
+    : (offline ? "Image unavailable offline" : "Image unavailable");
+  box.append(element("p", { class: "novel-illustration-fallback__label", text: label }));
+  const alt = imgs.map((el) => (el.getAttribute?.("alt") ?? "").trim()).find(Boolean) ?? "";
+  if (alt) box.append(element("p", { class: "novel-illustration-fallback__alt", text: alt }));
+  if (state === "error") {
+    const retry = element("button", {
+      class: "novel-illustration-fallback__retry",
+      text: "Retry",
+      attrs: { type: "button" },
+    });
+    retry.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      onRetry();
+    });
+    box.append(retry);
+  }
 }
 
 /**
  * Marks illustration-only blocks (EPUB/AO3 color inserts, figures, SVG cover
- * wrappers) so paginated mode dedicates a full manga-style page to each image.
+ * wrappers) so paginated mode reserves a dedicated full page for each image,
+ * with loading/offline fallback UI and automatic small-ornament demotion.
  */
-function decorateIllustrationBlock(wrapper) {
+function decorateIllustrationBlock(wrapper, reader) {
   if (!wrapper || typeof wrapper.querySelectorAll !== "function") return;
-  const media = wrapper.querySelectorAll("img, svg image");
-  if (media.length === 0) return;
-  for (const img of wrapper.querySelectorAll("img")) {
+  const imgs = [...wrapper.querySelectorAll("img")];
+  const svgImages = wrapper.querySelectorAll("svg image");
+  if (imgs.length === 0 && svgImages.length === 0) return;
+  for (const img of imgs) {
     img.loading = "eager";
     img.decoding = "async";
   }
   const textLen = (wrapper.textContent ?? "").trim().length;
-  if (textLen <= 120) {
-    wrapper.classList.add("novel-block--illustration");
+  if (textLen > 120) return;
+  if (imgs.length > 0 && svgImages.length === 0 && imgs.every(isSmallOrnamentImg)) return;
+
+  wrapper.classList.add("novel-block--illustration");
+  if (imgs.length === 0) return;
+
+  const scheduleRelayout = () => {
+    if (!reader || reader.disposed) return;
+    if (reader.phase === "ready" || reader.phase === "restoring") reader.scheduleRelayout();
+  };
+
+  const retryAll = () => {
+    wrapper.dataset.imgState = "loading";
+    renderIllustrationFallback(wrapper, "loading", imgs, reader, retryAll);
+    for (const img of imgs) {
+      const orig = img.dataset.origSrc || img.getAttribute("src") || img.src;
+      if (!orig) continue;
+      img.dataset.origSrc = orig;
+      img.src = retryImageUrl(orig);
+    }
+  };
+
+  const syncState = (fromEvent = false) => {
+    if (reader?.disposed) return;
+    const anyFailed = imgs.some((el) => el.complete && el.naturalWidth === 0);
+    const allLoaded = imgs.every((el) => el.complete && el.naturalWidth > 0);
+    if (allLoaded) {
+      if (svgImages.length === 0 && imgs.every(isSmallOrnamentImg)) {
+        wrapper.classList.remove("novel-block--illustration");
+        delete wrapper.dataset.imgState;
+        renderIllustrationFallback(wrapper, "demoted", imgs, reader, retryAll);
+        if (fromEvent) scheduleRelayout();
+        return;
+      }
+      wrapper.dataset.imgState = "loaded";
+      renderIllustrationFallback(wrapper, "loaded", imgs, reader, retryAll);
+      if (fromEvent) scheduleRelayout();
+      return;
+    }
+    if (anyFailed) {
+      wrapper.dataset.imgState = "error";
+      renderIllustrationFallback(wrapper, "error", imgs, reader, retryAll);
+      return;
+    }
+    wrapper.dataset.imgState = "loading";
+    renderIllustrationFallback(wrapper, "loading", imgs, reader, retryAll);
+  };
+
+  for (const img of imgs) {
+    img.addEventListener("load", () => syncState(true));
+    img.addEventListener("error", () => syncState(true));
   }
+  syncState(false);
+}
+
+function blockProseText(node) {
+  if (!node) return "";
+  const fallback = node.querySelector?.(":scope > .novel-illustration-fallback");
+  if (!fallback) return node.textContent ?? "";
+  let out = "";
+  for (const child of node.childNodes) {
+    if (child !== fallback) out += child.textContent ?? "";
+  }
+  return out;
 }
 
 function syncFallbackText(reader) {
@@ -255,7 +377,7 @@ function syncFallbackText(reader) {
   let cumulative = 0;
   let total = 0;
   for (const block of reader.chapter.blocks) {
-    const text = block.node?.textContent ?? "";
+    const text = blockProseText(block.node);
     block.text = text;
     block.text_bytes = encoder.encode(text).length;
     block.chars = [...text].length;

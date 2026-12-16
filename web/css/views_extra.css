@@ -147,35 +147,111 @@ button.manga-reader__counter:hover {
 }
 
 /* --- Novel Reader Full-Page Illustrations (Manga-style) --- */
-.novel-reader[data-mode="paginated"] .novel-block--illustration,
-.novel-reader[data-mode="paginated"] .novel-prose figure:has(img),
-.novel-reader[data-mode="paginated"] .novel-prose p:has(> img:only-child),
-.novel-reader[data-mode="paginated"] .novel-prose div:has(> img:only-child),
-.novel-reader[data-mode="paginated"] .novel-prose svg:has(image) {
+.novel-reader[data-mode="paginated"] .novel-block--illustration {
+  position: relative;
   break-before: column;
   break-after: column;
   break-inside: avoid;
   page-break-before: always;
   page-break-after: always;
+  display: grid;
+  place-items: center;
+  align-content: center;
+  justify-items: center;
+  gap: 8px;
+  block-size: calc(var(--novel-col-height, 100%) - 2px);
+  max-block-size: calc(var(--novel-col-height, 100%) - 2px);
+  inline-size: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  contain: layout style;
+}
+.novel-reader[data-mode="paginated"] .novel-block--illustration > :is(figure, p, div):not(.novel-illustration-fallback) {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  block-size: calc(var(--novel-col-height, 100%) - 4px);
+  gap: 6px;
   inline-size: 100%;
+  max-block-size: 100%;
+  min-block-size: 0;
   margin: 0;
   padding: 0;
+  break-before: auto;
+  break-after: auto;
+  break-inside: avoid;
 }
 .novel-reader[data-mode="paginated"] .novel-block--illustration img,
-.novel-reader[data-mode="paginated"] .novel-prose img,
-.novel-reader[data-mode="paginated"] .novel-prose svg:has(image) {
+.novel-reader[data-mode="paginated"] .novel-block--illustration svg:has(image) {
   display: block;
   max-inline-size: 100%;
-  max-block-size: calc(var(--novel-col-height, 80dvh) - 16px);
+  max-block-size: calc(var(--novel-col-height, 80dvh) - 24px);
   inline-size: auto;
   block-size: auto;
   object-fit: contain;
   margin-inline: auto;
+}
+.novel-reader[data-mode="paginated"] .novel-prose img {
+  max-inline-size: 100%;
+  max-block-size: calc(var(--novel-col-height, 80dvh) - 24px);
+  block-size: auto;
+  object-fit: contain;
+}
+.novel-block--illustration[data-img-state="loading"] img,
+.novel-block--illustration[data-img-state="error"] img {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+.novel-illustration-fallback {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  inline-size: min(320px, 88%);
+  min-block-size: 180px;
+  padding: 20px;
+  border-radius: var(--md-sys-shape-md, 12px);
+  border: 1px dashed var(--reading-border, var(--md-sys-color-outline-variant, #49454f));
+  background: color-mix(in srgb, var(--reading-fg, #e6e0e9) 5%, transparent);
+  color: var(--reading-muted, var(--md-sys-color-on-surface-variant, #cac4d0));
+  text-align: center;
+  font-family: var(--md-sys-typescale-font-family, system-ui, sans-serif);
+}
+.novel-illustration-fallback__label {
+  margin: 0;
+  font: var(--md-sys-typescale-body-medium, 400 14px/20px system-ui, sans-serif);
+}
+.novel-illustration-fallback__alt {
+  margin: 0;
+  font: var(--md-sys-typescale-body-small, 400 12px/16px system-ui, sans-serif);
+  opacity: 0.8;
+  max-inline-size: 100%;
+  overflow-wrap: anywhere;
+}
+.novel-illustration-fallback__retry {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-block-size: 48px;
+  padding: 0 20px;
+  border: 0;
+  border-radius: var(--md-sys-shape-full, 9999px);
+  background: var(--md-sys-color-secondary-container, #4a4458);
+  color: var(--md-sys-color-on-secondary-container, #e8def8);
+  font: var(--md-sys-typescale-label-large, 500 14px/20px system-ui, sans-serif);
+  cursor: pointer;
+}
+.novel-reader[data-mode="continuous"] .novel-block--illustration {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  margin-block: 1.5rem;
 }
 .novel-reader[data-mode="continuous"] .novel-prose img,
 .novel-reader[data-mode="continuous"] .novel-prose svg:has(image) {

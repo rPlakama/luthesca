@@ -73,7 +73,7 @@ export function attachNovelLinkHandlers(reader) {
     if (!target) return;
 
     const img = target.closest("img");
-    if (img && !target.closest("a")) {
+    if (img && !target.closest("a") && img.complete && img.naturalWidth > 0) {
       event.preventDefault();
       openLightbox(img);
       return;

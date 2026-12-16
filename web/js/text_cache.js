@@ -10,7 +10,7 @@
  * evictions, clearAll() for the Settings "Clear Text Cache" action.
  */
 export const TEXT_CACHE_DB_NAME = 'luthesca_text_cache';
-export const TEXT_CACHE_DB_VERSION = 1;
+export const TEXT_CACHE_DB_VERSION = 2;
 export const TEXT_CACHE_MAX_BYTES = 50 * 1024 * 1024; // ui.client_text_cache_mib = 50
 export const TEXT_CACHE_RENDER_PIPELINE = 'text';
 const S = { chapters: 'chapters', tocs: 'tocs', metadata: 'metadata', progress: 'progress_queue' };
@@ -30,8 +30,9 @@ const FIXED_PAGE_FORMATS = new Set([
 ]);
 const BINARY_KEY_RE =
   /^(?:blob|bytes|base64|data_?url|data_?uri|array_?buffer|image_?bytes|cover_?bytes|page_?bytes|raw_?bytes|image_?blob|cover_?blob)$/i;
-const MEDIA_BLOCK_RE = /<(picture|video|audio|iframe|object|embed)\b[\s\S]*?<\/\1>/gi;
-const MEDIA_TAG_RE = /<(?:img|source|track|input)\b[^>]*>/gi;
+const MEDIA_BLOCK_RE = /<(video|audio|iframe|object|embed)\b[\s\S]*?<\/\1>/gi;
+const MEDIA_TAG_RE = /<(?:source|track|input)\b[^>]*>/gi;
+const IMG_TAG_RE = /<img\b[^>]*>/gi;
 const URL_ATTR_RE = /\b(?:src|srcset|poster|data-src|background|href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi;
 const CSS_URL_RE = /url\(\s*(['"]?)([^'")]*)\1\s*\)/gi;
 const ACCEPT = 'text/html, application/xhtml+xml, application/json;q=0.9, text/plain;q=0.8';
@@ -144,7 +145,8 @@ function normalizeBody(body) {
   throw new TypeError('TextCache: chapter body must be a string');
 }
 function scrubBody(body) {
-  let out = body.replace(MEDIA_BLOCK_RE, '').replace(MEDIA_TAG_RE, '');
+  let out = body.replace(MEDIA_BLOCK_RE, '').replace(MEDIA_TAG_RE, '')
+    .replace(IMG_TAG_RE, (tag) => (containsForbidden(tag) ? '' : tag));
   out = out.replace(URL_ATTR_RE, (match, dq, sq, bare) => (containsForbidden(dq ?? sq ?? bare ?? '') ? '' : match));
   out = out.replace(CSS_URL_RE, (match, quote, value) => (containsForbidden(value) ? '' : match));
   if (containsForbidden(out)) {
@@ -223,9 +225,11 @@ const requestPromise = (request) =>
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error ?? new TextCacheError('IndexedDB request failed'));
   });
-function upgradeDatabase(db) {
+function upgradeDatabase(db, oldVersion = 0, tx = null) {
   if (!db.objectStoreNames.contains(S.chapters)) {
     db.createObjectStore(S.chapters, { keyPath: ['account_id', 'work_id', 'chapter_idx'] });
+  } else if (oldVersion > 0 && oldVersion < 2 && tx) {
+    tx.objectStore(S.chapters).clear();
   }
   if (!db.objectStoreNames.contains(S.tocs)) db.createObjectStore(S.tocs, { keyPath: ['account_id', 'work_id'] });
   if (!db.objectStoreNames.contains(S.metadata)) {
@@ -338,7 +342,7 @@ export class TextCache {
       try { request = this._idb.open(this._dbName, TEXT_CACHE_DB_VERSION); } catch (error) {
         reject(new TextCacheUnavailableError('IndexedDB open() threw', { cause: error })); return;
       }
-      request.onupgradeneeded = () => upgradeDatabase(request.result);
+      request.onupgradeneeded = (event) => upgradeDatabase(request.result, event.oldVersion, request.transaction);
       request.onblocked = () => reject(new TextCacheUnavailableError('IndexedDB open blocked by another connection'));
       request.onerror = () => reject(new TextCacheUnavailableError('IndexedDB open failed', { cause: request.error }));
       request.onsuccess = () => {

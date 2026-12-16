@@ -249,7 +249,7 @@ const SCENARIOS = [
       eq(typeof mod.TextCache, 'function', 'TextCache class exported');
       eq(typeof mod.default, 'function', 'default export is TextCache');
       eq(mod.TEXT_CACHE_MAX_BYTES, 50 * 1024 * 1024, 'exported default cap is 50 MiB');
-      eq(mod.TEXT_CACHE_DB_VERSION, 1, 'IndexedDB schema version');
+      eq(mod.TEXT_CACHE_DB_VERSION, 2, 'IndexedDB schema version');
       eq(typeof mod.TextCachePolicyError, 'function', 'policy error exported');
       const cache = new mod.TextCache({ dbName: ctx.dbName, autoReplay: false, autoPrefetch: 0 });
       eq(cache.maxBytes, 50 * 1024 * 1024, 'default maxBytes = 50 MiB');
@@ -323,13 +323,17 @@ const SCENARIOS = [
       }));
       await cache.putChapter({
         accountId, workId, chapterIdx: 11,
-        body: '<p>safe text</p><img src="/api/v1/works/7/pages/3">' +
+        body: '<p>safe text</p><img src="/api/v1/works/7/resources/images/insert.jpg" alt="insert">' +
+          '<img src="/api/v1/works/7/pages/3">' +
+          '<img src="data:image/png;base64,AAAA">' +
+          '<img src="blob:http://localhost/123">' +
           '<a href="/api/v1/works/7/cover">cover link</a>' +
           '<video src="/api/v1/works/7/pages/4"></video>',
       });
       const stored = await cache.peekChapter({ accountId, workId, chapterIdx: 11 });
       assert(stored && stored.body.includes('safe text'), 'chapter text preserved');
-      assert(!/\/pages\/|\/cover/.test(stored.body), 'media references scrubbed from stored chapter body');
+      assert(stored.body.includes('/api/v1/works/7/resources/images/insert.jpg'), 'safe EPUB resource <img> preserved');
+      assert(!/\/pages\/|\/cover|data:image|blob:/.test(stored.body), 'forbidden media references scrubbed from stored chapter body');
       await cache.putWorkMetadata({
         accountId, workId,
         metadata: {
