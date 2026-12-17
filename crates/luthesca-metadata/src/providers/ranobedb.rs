@@ -299,6 +299,7 @@ fn convert_series(s: RdbSeries) -> MetadataCandidate {
         tags,
         status,
         release_year,
+        chapter_count: None,
         cover_url,
         format_hint: Some("novel".to_owned()),
         external_ids: vec![ExternalId {

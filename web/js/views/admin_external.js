@@ -12,6 +12,7 @@ import { admin } from "../api.js";
 import { badge, button, clear, errorState, formatCount, formatTime, h } from "./ui.js";
 import { TRANSLATION_ENGINES, getEngineSpec } from "./ao3_translate.js";
 import { renderAdminMetadata } from "./admin_metadata.js";
+import { renderAdminMetadataReview } from "./admin_metadata_review.js";
 
 const ENGINE_OPTIONS = [
   { value: "none", label: "None (user-configured only)" },
@@ -126,8 +127,23 @@ function textField({ id, label, value, type = "text", placeholder = "", hint = "
   return { wrapper, input };
 }
 
-export async function renderAdminExternal({ panel, ctx, addDisposer }) {
+export async function renderAdminExternal({ panel, section = "translations", ctx, addDisposer }) {
   clear(panel);
+  if (section === "metadata") {
+    const host = h("div", { class: "meta-admin-host" });
+    panel.append(host);
+    await renderAdminMetadata({ host, ctx, addDisposer });
+    if (ctx.debug) ctx.debug.patch("admin", { tab: "external", section });
+    return;
+  }
+  if (section === "metadata_review") {
+    const host = h("div", { class: "meta-admin-host" });
+    panel.append(host);
+    await renderAdminMetadataReview({ host, ctx });
+    if (ctx.debug) ctx.debug.patch("admin", { tab: "external", section });
+    return;
+  }
+
   panel.append(h("p", { class: "muted", text: "Loading external integration settings…" }));
 
   let payload;
@@ -139,7 +155,7 @@ export async function renderAdminExternal({ panel, ctx, addDisposer }) {
     panel.append(errorState({
       title: "Could not load external settings",
       text: errorText(error),
-      onRetry: () => renderAdminExternal({ panel, ctx, addDisposer }),
+      onRetry: () => renderAdminExternal({ panel, section, ctx, addDisposer }),
     }));
     return;
   }
@@ -276,6 +292,13 @@ export async function renderAdminExternal({ panel, ctx, addDisposer }) {
     writesSwitch.row,
     upstreamGrid,
     cacheImagesSwitch.row,
+  );
+
+  // 1b. FlareSolverr Card
+  const solverCard = h("section", { class: "settings-card", attrs: { "aria-label": "FlareSolverr" } });
+  solverCard.append(
+    h("h2", { class: "settings-card__title", text: "FlareSolverr" }),
+    h("p", { class: "settings-card__subtitle", text: "Optional local Cloudflare solver used by AO3 requests." }),
     solverEnabledSwitch.row,
     solverPortField.wrapper,
     solverPingRow,
@@ -414,7 +437,13 @@ export async function renderAdminExternal({ panel, ctx, addDisposer }) {
   const saveButton = button("Save settings", { variant: "filled", icon: "check", type: "submit" });
   const saveActions = h("div", { class: "page-actions" }, saveButton);
 
-  form.append(ao3Card, trCard, errorBox, saveActions);
+  if (section === "ao3") {
+    form.append(ao3Card, errorBox, saveActions);
+  } else if (section === "flaresolverr") {
+    form.append(solverCard, errorBox, saveActions);
+  } else {
+    form.append(trCard, errorBox, saveActions);
+  }
 
   // 3. AO3 Diagnostics Card
   const diagCard = h("section", { class: "settings-card", attrs: { "aria-label": "AO3 diagnostics" } });
@@ -571,10 +600,12 @@ export async function renderAdminExternal({ panel, ctx, addDisposer }) {
   });
 
   renderDiagnostics();
-  const metadataHost = h("div", { class: "meta-admin-host" });
-  panel.append(metadataHost, form, diagCard);
-  void renderAdminMetadata({ host: metadataHost, ctx, addDisposer });
-  if (ctx.debug) ctx.debug.patch("admin", { tab: "external", ao3Enabled: cfg.enabled });
+  if (section === "ao3") {
+    panel.append(form, diagCard);
+  } else {
+    panel.append(form);
+  }
+  if (ctx.debug) ctx.debug.patch("admin", { tab: "external", section, ao3Enabled: cfg.enabled });
 }
 
 export default renderAdminExternal;

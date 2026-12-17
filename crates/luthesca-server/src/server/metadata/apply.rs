@@ -297,6 +297,18 @@ pub(crate) async fn apply_candidate(
         .await;
     }
 
+    // 4. Clear any pending/needs_review match job for this target.
+    let _ = sqlx::query(
+        "UPDATE metadata_match_jobs \
+         SET state = 'done', candidates_json = NULL, last_error = NULL, updated_at = ?1 \
+         WHERE target_kind = ?2 AND target_id = ?3",
+    )
+    .bind(now)
+    .bind(target_kind.as_str())
+    .bind(target_id)
+    .execute(&mut *tx)
+    .await;
+
     tx.commit().await?;
     runtime.databases.bump_write_epoch();
     Ok(outcome)

@@ -257,6 +257,26 @@ export const admin = {
     previewImageUrl(provider, url) {
       return `/api/v1/admin/metadata/preview-image?provider=${encodeURIComponent(String(provider))}&url=${encodeURIComponent(String(url))}`;
     },
+    review: {
+      list(options = {}) {
+        return requestData("/admin/metadata/review", options);
+      },
+      get(targetKind, targetId, { minConfidence = null, ...options } = {}) {
+        const qs = minConfidence !== null && minConfidence !== undefined
+          ? `?min_confidence=${encodeURIComponent(String(minConfidence))}`
+          : "";
+        return requestData(
+          `/admin/metadata/review/${encodeURIComponent(String(targetKind))}/${encodeURIComponent(String(targetId))}${qs}`,
+          options,
+        );
+      },
+      dismiss(targetKind, targetId, { lock = false, ...options } = {}) {
+        return requestData(
+          `/admin/metadata/review/${encodeURIComponent(String(targetKind))}/${encodeURIComponent(String(targetId))}/dismiss`,
+          { ...options, method: "POST", body: { lock: Boolean(lock) } },
+        );
+      },
+    },
   },
   libraries: adminLibraries,
 };

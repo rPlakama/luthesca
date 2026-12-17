@@ -195,6 +195,7 @@ struct MdAttributes {
     links: Option<HashMap<String, String>>,
     status: Option<String>,
     year: Option<i32>,
+    last_chapter: Option<String>,
     publication_demographic: Option<String>,
     #[serde(default)]
     tags: Vec<MdTag>,
@@ -362,6 +363,13 @@ fn convert_manga(m: MdManga) -> MetadataCandidate {
         tags,
         status,
         release_year: m.attributes.year,
+        chapter_count: m
+            .attributes
+            .last_chapter
+            .as_deref()
+            .and_then(|raw| raw.trim().parse::<f64>().ok())
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .map(|v| v.floor() as u32),
         cover_url,
         format_hint: Some("manga".to_owned()),
         external_ids,

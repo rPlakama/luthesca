@@ -181,6 +181,7 @@ struct MuRecord {
     #[serde(default)]
     authors: Vec<MuAuthor>,
     completed: Option<bool>,
+    latest_chapter: Option<u32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -287,6 +288,7 @@ fn convert_record(r: MuRecord) -> MetadataCandidate {
         tags,
         status,
         release_year,
+        chapter_count: r.latest_chapter,
         cover_url,
         format_hint,
         external_ids: vec![ExternalId {

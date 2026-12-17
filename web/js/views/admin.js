@@ -15,7 +15,7 @@
  */
 
 import { admin, libraries as librariesApi } from "../api.js";
-import { badge, button, clear, errorState, formatBytes, formatCount, formatDuration, formatTime, h, svg } from "./ui.js";
+import { badge, button, clear, errorState, formatBytes, formatCount, formatDuration, formatTime, h, splitButtonMenu, svg } from "./ui.js";
 import { renderAdminLibraries } from "./admin_libraries.js";
 import { renderAdminExternal } from "./admin_external.js";
 
@@ -23,7 +23,14 @@ const TABS = [
   { id: "accounts", label: "Accounts", icon: "account" },
   { id: "libraries", label: "Libraries & Scanner", icon: "library" },
   { id: "system", label: "System & Batch Queue", icon: "database" },
-  { id: "external", label: "External", icon: "archive" },
+];
+
+const EXTERNAL_SECTIONS = [
+  { id: "translations", label: "Translations", icon: "translate" },
+  { id: "ao3", label: "AO3", icon: "archive" },
+  { id: "flaresolverr", label: "FlareSolverr", icon: "refresh" },
+  { id: "metadata", label: "Metadata", icon: "search" },
+  { id: "metadata_review", label: "Metadata review", icon: "check" },
 ];
 
 export async function renderAdmin(ctx) {
@@ -75,7 +82,49 @@ export async function renderAdmin(ctx) {
   ctx.root.append(view);
   ctx.setTitle("Admin console");
 
-  const state = { tab: "accounts", scanUnsubscribe: null, diagnosticsTimer: 0 };
+  const state = { tab: "accounts", externalSection: "translations", scanUnsubscribe: null, diagnosticsTimer: 0 };
+
+  // External split-button tab: main click opens Translations by default;
+  // dropdown switches between Translations, AO3, FlareSolverr, Metadata, and Metadata review.
+  const externalPanel = h("section", {
+    class: "admin-panel",
+    id: "admin-panel-external",
+    attrs: { role: "tabpanel", "aria-labelledby": "admin-tab-external", tabindex: "0" },
+  });
+  externalPanel.hidden = true;
+  panelById.set("external", externalPanel);
+  panels.append(externalPanel);
+
+  let externalSplit = null;
+  const selectExternal = (sectionId, { focus = false } = {}) => {
+    state.externalSection = EXTERNAL_SECTIONS.some((s) => s.id === sectionId) ? sectionId : "translations";
+    return selectTab("external", { focus });
+  };
+  externalSplit = splitButtonMenu({
+    id: "admin-external-menu",
+    variant: "outlined",
+    size: "s",
+    className: "admin-tab-split",
+    groupLabel: "External sections",
+    triggerLabel: "Choose external section",
+    mainLabel: "External",
+    mainIcon: "archive",
+    onMainClick: () => selectExternal("translations"),
+    items: EXTERNAL_SECTIONS.map((sec) => ({
+      value: sec.id,
+      label: sec.label,
+      icon: sec.icon,
+      active: sec.id === state.externalSection,
+      onSelect: () => selectExternal(sec.id),
+    })),
+  });
+  externalSplit.mainBtn.id = "admin-tab-external";
+  externalSplit.mainBtn.dataset.adminTab = "external";
+  externalSplit.mainBtn.setAttribute("role", "tab");
+  externalSplit.mainBtn.setAttribute("aria-selected", "false");
+  externalSplit.mainBtn.setAttribute("aria-controls", "admin-panel-external");
+  externalSplit.mainBtn.tabIndex = -1;
+  tabs.append(externalSplit.owner);
   const disposers = [];
   let tabDisposers = [];
   const addDisposer = (fn) => { if (typeof fn === "function") disposers.push(fn); };
@@ -101,17 +150,33 @@ export async function renderAdmin(ctx) {
       tabButton.tabIndex = selected ? 0 : -1;
       if (selected && focus) tabButton.focus();
     }
+    if (externalSplit) {
+      const extActive = id === "external";
+      externalSplit.split.classList.toggle("is-selected", extActive);
+      const sec = EXTERNAL_SECTIONS.find((s) => s.id === state.externalSection);
+      const labelEl = externalSplit.mainBtn.querySelector(".split-button__label");
+      if (labelEl) labelEl.textContent = extActive && sec ? `External: ${sec.label}` : "External";
+      for (const item of externalSplit.menu.querySelectorAll(".menu-item")) {
+        item.classList.toggle("is-active", item.dataset.value === state.externalSection);
+      }
+    }
     if (id === "accounts") loadAccounts(panelById.get("accounts"));
     else if (id === "libraries") {
       await renderAdminLibraries({ panel: panelById.get("libraries"), ctx, addDisposer: addTabDisposer });
     } else if (id === "external") {
-      await renderAdminExternal({ panel: panelById.get("external"), ctx, addDisposer: addTabDisposer });
+      await renderAdminExternal({
+        panel: panelById.get("external"),
+        section: state.externalSection,
+        ctx,
+        addDisposer: addTabDisposer,
+      });
     } else loadSystem(panelById.get("system"));
   }
 
   const onTabsClick = (event) => {
     const tabButton = event.target instanceof Element ? event.target.closest("[data-admin-tab]") : null;
     if (!tabButton || !tabs.contains(tabButton)) return;
+    if (tabButton.dataset.adminTab === "external") return;
     selectTab(tabButton.dataset.adminTab);
   };
 

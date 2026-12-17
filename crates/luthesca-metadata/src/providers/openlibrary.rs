@@ -203,6 +203,7 @@ impl MetadataProvider for OpenlibraryProvider {
                 .publish_date
                 .as_deref()
                 .and_then(extract_four_digit_year),
+            chapter_count: None,
             cover_url: edition_cover.map(|id| format!("{COVER_BASE}/{id}-L.jpg?default=false")),
             format_hint: Some("book".to_owned()),
             external_ids: vec![ExternalId {
@@ -318,6 +319,7 @@ fn convert_doc(doc: OlSearchDoc) -> MetadataCandidate {
             .collect(),
         status: None,
         release_year: doc.first_publish_year,
+        chapter_count: None,
         cover_url: doc
             .cover_i
             .map(|cid| format!("{COVER_BASE}/{cid}-L.jpg?default=false")),
@@ -361,6 +363,7 @@ fn convert_work_detail(
             .first_publish_date
             .as_deref()
             .and_then(extract_four_digit_year),
+        chapter_count: None,
         cover_url: cover_id.map(|cid| format!("{COVER_BASE}/{cid}-L.jpg?default=false")),
         format_hint: Some("book".to_owned()),
         external_ids: vec![ExternalId {

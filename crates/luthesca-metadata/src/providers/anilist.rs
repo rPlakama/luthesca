@@ -25,6 +25,7 @@ query ($search: String, $formats: [MediaFormat]) {
       siteUrl
       format
       status
+      chapters
       startDate { year }
       title { romaji english native }
       synonyms
@@ -51,6 +52,7 @@ query ($id: Int) {
     siteUrl
     format
     status
+    chapters
     startDate { year }
     title { romaji english native }
     synonyms
@@ -239,6 +241,7 @@ struct AlMedia {
     site_url: Option<String>,
     format: Option<String>,
     status: Option<String>,
+    chapters: Option<u32>,
     start_date: Option<AlDate>,
     title: Option<AlTitle>,
     #[serde(default)]
@@ -412,6 +415,7 @@ fn convert_media(m: AlMedia) -> MetadataCandidate {
         tags,
         status,
         release_year: m.start_date.and_then(|d| d.year),
+        chapter_count: m.chapters,
         cover_url,
         format_hint,
         external_ids,

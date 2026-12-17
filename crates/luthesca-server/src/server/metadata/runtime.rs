@@ -44,6 +44,8 @@ pub struct MetadataConfig {
     pub enabled_providers: Vec<ProviderId>,
     /// Minimum confidence (`0.50..=1.0`) for automatic matching.
     pub auto_match_threshold: f64,
+    /// Minimum confidence (`0.0..=1.0`) shown in the manual metadata review pop-up.
+    pub review_min_threshold: f64,
     /// Days to wait before retrying an unmatched item automatically.
     pub retry_cooldown_days: u32,
     /// Default field fetch/overwrite policy.
@@ -63,6 +65,7 @@ impl Default for MetadataConfig {
                 ProviderId::Openlibrary,
             ],
             auto_match_threshold: DEFAULT_AUTO_MATCH_THRESHOLD,
+            review_min_threshold: 0.40,
             retry_cooldown_days: 14,
             default_policy: MatchPolicy::default(),
         }
@@ -83,6 +86,7 @@ pub struct MetadataConfigView {
     pub contact: String,
     pub enabled_providers: Vec<ProviderId>,
     pub auto_match_threshold: f64,
+    pub review_min_threshold: f64,
     pub retry_cooldown_days: u32,
     pub default_policy: MatchPolicy,
     pub has_hardcover_api_key: bool,
@@ -95,6 +99,7 @@ pub struct MetadataConfigPatch {
     pub contact: Option<String>,
     pub enabled_providers: Option<Vec<ProviderId>>,
     pub auto_match_threshold: Option<f64>,
+    pub review_min_threshold: Option<f64>,
     pub retry_cooldown_days: Option<u32>,
     pub default_policy: Option<MatchPolicy>,
     pub hardcover_api_key: Option<String>,
@@ -237,6 +242,7 @@ impl MetadataRuntime {
             contact: cfg.contact,
             enabled_providers: cfg.enabled_providers,
             auto_match_threshold: cfg.auto_match_threshold,
+            review_min_threshold: cfg.review_min_threshold,
             retry_cooldown_days: cfg.retry_cooldown_days,
             default_policy: cfg.default_policy,
             has_hardcover_api_key: has_hc,
@@ -276,6 +282,19 @@ impl MetadataRuntime {
                     ));
                 }
                 cfg.auto_match_threshold = threshold;
+            }
+            if let Some(min_threshold) = patch.review_min_threshold {
+                if !min_threshold.is_finite() || !(0.0..=1.0).contains(&min_threshold) {
+                    return Err(ApiError::BadRequest(
+                        "review_min_threshold must be between 0.0 and 1.0",
+                    ));
+                }
+                if min_threshold > cfg.auto_match_threshold {
+                    return Err(ApiError::BadRequest(
+                        "review_min_threshold cannot exceed auto_match_threshold",
+                    ));
+                }
+                cfg.review_min_threshold = min_threshold;
             }
             if let Some(days) = patch.retry_cooldown_days {
                 cfg.retry_cooldown_days = days.clamp(1, 365);

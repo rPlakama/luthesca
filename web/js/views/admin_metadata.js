@@ -159,6 +159,21 @@ export async function renderAdminMetadata({ host, ctx, addDisposer }) {
     clearHcRow,
   );
 
+  // Review minimum confidence threshold (default 40%)
+  const initialReviewPct = Math.round((Number(cfg.review_min_threshold ?? 0.4) || 0.4) * 100);
+  const reviewMinInput = h("input", {
+    class: "text-field",
+    id: "meta-review-min-pct",
+    type: "number",
+    attrs: { min: "0", max: "100", step: "1" },
+  });
+  reviewMinInput.value = String(Math.max(0, Math.min(100, initialReviewPct)));
+  const reviewMinField = h("div", { class: "field" },
+    h("label", { class: "field__label", attrs: { for: "meta-review-min-pct" }, text: "Review minimum match (%)" }),
+    reviewMinInput,
+    h("p", { class: "field__hint", text: "Minimum confidence shown in Metadata review (default 40%, cannot exceed auto-match threshold)." }),
+  );
+
   // Default policy switches
   const policy = cfg.default_policy ?? {};
   const overwriteCoverSwitch = switchRow({
@@ -248,10 +263,18 @@ export async function renderAdminMetadata({ host, ctx, addDisposer }) {
     for (const [id, cb] of providerCheckboxes) {
       if (cb.checked) enabledProviders.push(id);
     }
+    const reviewMinPct = Number(reviewMinInput.value);
+    if (!Number.isFinite(reviewMinPct) || reviewMinPct < 0 || reviewMinPct > 100) {
+      errorBox.textContent = "Review minimum match must be between 0 and 100%.";
+      errorBox.hidden = false;
+      reviewMinInput.focus();
+      return;
+    }
     const patch = {
       enabled: enabledSwitch.input.checked,
       contact: String(contactInput.value ?? "").trim(),
       enabled_providers: enabledProviders,
+      review_min_threshold: reviewMinPct / 100,
       default_policy: {
         ...policy,
         fetch_cover: true,
@@ -301,6 +324,7 @@ export async function renderAdminMetadata({ host, ctx, addDisposer }) {
     h("h3", { class: "section__title", text: "Providers" }),
     providerList,
     hcField,
+    reviewMinField,
     h("h3", { class: "section__title", text: "Default field policy" }),
     overwriteCoverSwitch.row,
     overwriteSummarySwitch.row,

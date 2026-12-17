@@ -455,3 +455,78 @@ button.manga-reader__counter:hover {
 .series-hero__genres {
   margin-top: var(--space-2, 8px);
 }
+
+.meta-review-dialog {
+  width: min(780px, 94vw);
+}
+
+.meta-review__toolbar {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2, 8px);
+  margin-bottom: var(--space-2, 8px);
+}
+
+.meta-review-list,
+.meta-review-queue {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2, 8px);
+}
+
+.meta-review-row {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) 72px 56px 56px auto;
+  align-items: center;
+  gap: var(--space-3, 12px);
+  padding: var(--space-2, 8px) var(--space-3, 12px);
+  border-radius: var(--radius-md, 12px);
+  background: var(--md-sys-color-surface-container-low);
+  border: 1px solid var(--md-sys-color-outline-variant);
+}
+
+.meta-review-queue-row {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) auto auto auto;
+  align-items: center;
+  gap: var(--space-3, 12px);
+  padding: var(--space-2, 8px) var(--space-3, 12px);
+  border-radius: var(--radius-md, 12px);
+  background: var(--md-sys-color-surface-container-low);
+  border: 1px solid var(--md-sys-color-outline-variant);
+}
+
+.meta-review-row__cover {
+  width: 44px;
+  height: 62px;
+  object-fit: cover;
+  border-radius: var(--radius-xs, 6px);
+  background: var(--md-sys-color-surface-container-highest);
+}
+
+.meta-review-row__title-cell {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.meta-review-row__title {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.meta-review-row__chapters,
+.meta-review-row__year {
+  font-size: 0.875rem;
+  color: var(--md-sys-color-on-surface-variant);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 640px) {
+  .meta-review-row,
+  .meta-review-queue-row {
+    grid-template-columns: 40px minmax(0, 1fr) auto;
+  }
+}

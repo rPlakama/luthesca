@@ -423,9 +423,18 @@ async fn process_job(runtime: &MetadataRuntime, job: &ClaimedJob) -> bool {
                 }
             }
         }
-        MatchDecision::NeedsReview(_) => {
+        MatchDecision::NeedsReview(mut candidates) => {
+            candidates.sort_by(|a, b| {
+                b.confidence
+                    .partial_cmp(&a.confidence)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            candidates.retain(|c| c.confidence.is_finite() && c.confidence >= 0.10);
+            candidates.truncate(25);
+            let snapshot = serde_json::to_string(&candidates).ok();
             mark_target_unmatched(runtime, job, "needs_review", now, now + cooldown_ms).await;
-            finish_job(runtime, &job.id, "needs_review", None).await;
+            finish_job_with_candidates(runtime, &job.id, "needs_review", None, snapshot.as_deref())
+                .await;
             emit_progress(runtime, job, &title, "needs_review", None).await;
             false
         }
@@ -559,11 +568,24 @@ async fn mark_target_unmatched(
 }
 
 async fn finish_job(runtime: &MetadataRuntime, job_id: &str, state: &str, error: Option<&str>) {
+    finish_job_with_candidates(runtime, job_id, state, error, None).await;
+}
+
+async fn finish_job_with_candidates(
+    runtime: &MetadataRuntime,
+    job_id: &str,
+    state: &str,
+    error: Option<&str>,
+    candidates_json: Option<&str>,
+) {
     let _ = sqlx::query(
-        "UPDATE metadata_match_jobs SET state = ?1, last_error = ?2, updated_at = ?3 WHERE id = ?4",
+        "UPDATE metadata_match_jobs \
+         SET state = ?1, last_error = ?2, candidates_json = ?3, updated_at = ?4 \
+         WHERE id = ?5",
     )
     .bind(state)
     .bind(error)
+    .bind(candidates_json)
     .bind(now_ms())
     .bind(job_id)
     .execute(&runtime.databases.library_write)

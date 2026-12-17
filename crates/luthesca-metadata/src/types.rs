@@ -263,6 +263,9 @@ pub struct MetadataCandidate {
     pub status: Option<PublicationStatus>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub release_year: Option<i32>,
+    /// Total or latest known chapter count from the provider, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chapter_count: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cover_url: Option<String>,
     /// Format hint from provider (`manga`, `novel`, `one_shot`, `book`, ...).

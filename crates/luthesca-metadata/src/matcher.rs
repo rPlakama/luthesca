@@ -587,6 +587,7 @@ mod tests {
             tags: vec![],
             status: None,
             release_year: Some(2012),
+            chapter_count: None,
             cover_url: None,
             format_hint: Some("novel".to_owned()),
             external_ids: vec![],

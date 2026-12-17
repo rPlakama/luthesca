@@ -4,6 +4,7 @@
 //! the CSRF/Origin/`Sec-Fetch-Site` middleware and the [`Admin`] extractor.
 
 pub mod apply;
+mod review;
 pub mod runtime;
 pub mod worker;
 
@@ -54,6 +55,18 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/admin/metadata/apply", post(apply_manual_match))
         .route("/api/v1/admin/metadata/locks", patch(update_locks))
         .route("/api/v1/admin/metadata/preview-image", get(preview_image))
+        .route(
+            "/api/v1/admin/metadata/review",
+            get(review::list_review_items),
+        )
+        .route(
+            "/api/v1/admin/metadata/review/{target_kind}/{target_id}",
+            get(review::get_review_candidates),
+        )
+        .route(
+            "/api/v1/admin/metadata/review/{target_kind}/{target_id}/dismiss",
+            post(review::dismiss_review_item),
+        )
 }
 
 #[derive(Debug, Serialize)]

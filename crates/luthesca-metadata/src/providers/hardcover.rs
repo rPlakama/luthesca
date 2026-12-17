@@ -305,6 +305,7 @@ fn convert_search_doc(doc: &serde_json::Value) -> Option<MetadataCandidate> {
         tags,
         status: None,
         release_year,
+        chapter_count: None,
         cover_url,
         format_hint: Some("book".to_owned()),
         external_ids: vec![ExternalId {
@@ -359,6 +360,7 @@ fn convert_book(b: HcBook) -> MetadataCandidate {
         tags,
         status: None,
         release_year: b.release_year,
+        chapter_count: None,
         cover_url: b.image.and_then(|i| i.url),
         format_hint: Some("book".to_owned()),
         external_ids: vec![ExternalId {
