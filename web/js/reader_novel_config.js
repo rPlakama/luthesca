@@ -315,6 +315,7 @@ export function normalizeOptions(options) {
     onChapter: typeof options.onChapter === "function" ? options.onChapter : null,
     onPrefs: typeof options.onPrefs === "function" ? options.onPrefs : null,
     onBack: typeof options.onBack === "function" ? options.onBack : null,
+    onFetchImage: typeof options.onFetchImage === "function" ? options.onFetchImage : null,
     isOnline: typeof options.isOnline === "function" ? options.isOnline : () => (typeof navigator === "undefined" ? true : navigator.onLine !== false),
   };
 }

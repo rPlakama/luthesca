@@ -270,10 +270,11 @@ function renderIllustrationFallback(wrapper, state, imgs, reader, onRetry) {
   }
   clearNode(box);
   const offline = reader?.opts?.isOnline ? !reader.opts.isOnline() : (typeof navigator !== "undefined" && navigator.onLine === false);
+  const isExternalSrc = (src) => /^https?:\/\//i.test(src) || src.startsWith("//");
   const canManualFetch = typeof reader?.opts?.onFetchImage === "function"
     && imgs.some((el) => {
       const src = el.dataset?.origSrc || el.getAttribute?.("src") || "";
-      return /^https?:\/\//i.test(src);
+      return isExternalSrc(src);
     });
   const label = state === "loading"
     ? (canManualFetch ? "Fetching image…" : "Loading illustration…")
@@ -333,9 +334,10 @@ function decorateIllustrationBlock(wrapper, reader) {
       const orig = img.dataset.origSrc || img.getAttribute("src") || img.src;
       if (!orig) continue;
       img.dataset.origSrc = orig;
-      if (fetchHook && /^https?:\/\//i.test(orig)) {
+      if (fetchHook && (/^https?:\/\//i.test(orig) || orig.startsWith("//"))) {
         try {
-          const cachedUrl = await fetchHook(orig);
+          const fetchUrl = orig.startsWith("//") ? `https:${orig}` : orig;
+          const cachedUrl = await fetchHook(fetchUrl);
           if (cachedUrl) {
             img.dataset.origSrc = cachedUrl;
             img.src = cachedUrl;
