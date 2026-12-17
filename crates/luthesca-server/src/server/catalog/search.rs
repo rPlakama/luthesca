@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::AssertSqlSafe;
 
 use super::keyset::{SERIES_ORDER_KEY_SQL, page_limit};
+use super::search_tags::{TagFilter, resolve_tag_filter, search_works_by_tags_only};
 use super::{cover_url, push_placeholders, readable_library_ids};
 use crate::server::auth::Authenticated;
 use crate::server::services::{Services, decode, decode_opt};
@@ -84,29 +85,29 @@ pub(super) struct SearchResponseView {
 
 #[derive(Debug, Serialize)]
 pub(super) struct SearchHitView {
-    kind: &'static str,
-    work_id: String,
-    library_id: String,
-    media_type: String,
-    title: String,
-    author: Option<String>,
-    series_title: Option<String>,
-    tags_text: Option<String>,
-    score: u32,
-    cover_id: Option<String>,
-    cover_url: Option<String>,
+    pub(super) kind: &'static str,
+    pub(super) work_id: String,
+    pub(super) library_id: String,
+    pub(super) media_type: String,
+    pub(super) title: String,
+    pub(super) author: Option<String>,
+    pub(super) series_title: Option<String>,
+    pub(super) tags_text: Option<String>,
+    pub(super) score: u32,
+    pub(super) cover_id: Option<String>,
+    pub(super) cover_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    series_id: Option<String>,
+    pub(super) series_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    work_count: Option<i64>,
+    pub(super) work_count: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    ao3_work_id: Option<String>,
+    pub(super) ao3_work_id: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    fandoms: Vec<String>,
+    pub(super) fandoms: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    rating: Option<String>,
+    pub(super) rating: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    word_count: Option<u64>,
+    pub(super) word_count: Option<u64>,
 }
 
 /// `GET /api/v1/search`: hybrid `nucleo` + FTS5 query, ACL-filtered.
@@ -145,95 +146,131 @@ pub(super) async fn search_works(
         return Ok(Json(response));
     }
 
-    let prepared = crate::search::PreparedQuery::new(trimmed);
+    let parsed = crate::search::parse_search_query(trimmed);
+    let has_tags = parsed.has_tags();
+    let prepared = crate::search::PreparedQuery::new(&parsed.text);
+    if !has_tags && prepared.is_empty() {
+        return Ok(Json(response));
+    }
+    let tag_filter = if has_tags {
+        Some(resolve_tag_filter(&state, &allowed_ids, &parsed).await?)
+    } else {
+        None
+    };
     let mut combined: Vec<SearchHitView> = Vec::new();
 
-    if scopes.series && !allowed_ids.is_empty() && !prepared.is_empty() {
-        let series_hits = search_series(&state, &allowed_ids, &prepared, limit).await?;
+    if scopes.series
+        && !allowed_ids.is_empty()
+        && (!prepared.is_empty() || has_tags)
+        && !tag_filter.as_ref().is_some_and(|f| f.impossible)
+    {
+        let query_opt = (!prepared.is_empty()).then_some(&prepared);
+        let series_hits =
+            search_series(&state, &allowed_ids, query_opt, tag_filter.as_ref(), limit).await?;
         combined.extend(series_hits);
     }
 
-    if scopes.works && !allowed.is_empty() {
-        // Review A5: ranking happens before ACL filtering, so an account that can
-        // only see a subset of the enabled libraries must over-fetch up to the
-        // bounded search window to avoid under-filling the requested page. The
-        // result is truncated back to `limit` after filtering.
-        let total_libraries: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM library_roots")
-            .fetch_one(&state.databases.library_read)
-            .await
-            .map_err(|error| ApiError::database("count libraries", error))?;
-        let fetch_limit = if i64::try_from(allowed.len()).unwrap_or(i64::MAX) < total_libraries {
-            crate::search::MAX_SEARCH_LIMIT
+    if scopes.works && !allowed.is_empty() && !tag_filter.as_ref().is_some_and(|f| f.impossible) {
+        if prepared.is_empty() {
+            if let Some(filter) = tag_filter.as_ref() {
+                combined
+                    .extend(search_works_by_tags_only(&state, &allowed_ids, filter, limit).await?);
+            }
         } else {
-            limit
-        };
-        let catalog = services
-            .catalog_snapshot(
-                &state.databases,
-                u64::from(state.config.search.nucleo_budget_mib),
+            // Review A5: ranking happens before ACL/tag filtering, so an account
+            // that can only see a subset of libraries (or when tag filters are
+            // active) must over-fetch up to the bounded search window.
+            let total_libraries: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM library_roots")
+                .fetch_one(&state.databases.library_read)
+                .await
+                .map_err(|error| ApiError::database("count libraries", error))?;
+            let fetch_limit =
+                if has_tags || i64::try_from(allowed.len()).unwrap_or(i64::MAX) < total_libraries {
+                    crate::search::MAX_SEARCH_LIMIT
+                } else {
+                    limit
+                };
+            let catalog = services
+                .catalog_snapshot(
+                    &state.databases,
+                    u64::from(state.config.search.nucleo_budget_mib),
+                )
+                .await;
+            let found = crate::search::search(
+                &state.databases.search,
+                catalog.as_deref(),
+                &parsed.text,
+                fetch_limit,
+                engine,
             )
-            .await;
-        let found = crate::search::search(
-            &state.databases.search,
-            catalog.as_deref(),
-            trimmed,
-            fetch_limit,
-            engine,
-        )
-        .await
-        .map_err(|error| {
-            tracing::error!(%error, "hybrid search failed");
-            ApiError::Internal
-        })?;
-        response.nucleo_used = found.nucleo_used;
-        response.fts_used = found.fts_used;
-        response.catalog_truncated = found.catalog_truncated;
+            .await
+            .map_err(|error| {
+                tracing::error!(%error, "hybrid search failed");
+                ApiError::Internal
+            })?;
+            response.nucleo_used = found.nucleo_used;
+            response.fts_used = found.fts_used;
+            response.catalog_truncated = found.catalog_truncated;
 
-        let mut work_hits = Vec::with_capacity(found.hits.len());
-        let mut ids = Vec::with_capacity(found.hits.len());
-        for hit in found.hits {
-            if work_hits.len() as i64 >= limit {
-                break;
+            let mut work_hits = Vec::with_capacity(found.hits.len());
+            let mut ids = Vec::with_capacity(found.hits.len());
+            for hit in found.hits {
+                if work_hits.len() as i64 >= limit {
+                    break;
+                }
+                if !allowed.contains(&hit.row.library_id) {
+                    continue;
+                }
+                if tag_filter
+                    .as_ref()
+                    .is_some_and(|f| !f.matches_work(&hit.row.work_id))
+                {
+                    continue;
+                }
+                ids.push(hit.row.work_id.clone());
+                work_hits.push(SearchHitView {
+                    kind: "work",
+                    cover_url: cover_url(&hit.row.work_id, None),
+                    work_id: hit.row.work_id,
+                    library_id: hit.row.library_id,
+                    media_type: hit.row.media_type,
+                    title: hit.row.title,
+                    author: hit.row.author,
+                    series_title: hit.row.series_title,
+                    tags_text: hit.row.tags_text,
+                    score: hit.score,
+                    cover_id: None,
+                    series_id: None,
+                    work_count: None,
+                    ao3_work_id: None,
+                    fandoms: Vec::new(),
+                    rating: None,
+                    word_count: None,
+                });
             }
-            if !allowed.contains(&hit.row.library_id) {
-                continue;
+            let covers = load_cover_ids(&state, &ids).await?;
+            for hit in &mut work_hits {
+                if let Some(cover_id) = covers.get(&hit.work_id) {
+                    hit.cover_id = Some(cover_id.clone());
+                    hit.cover_url = cover_url(&hit.work_id, Some(cover_id));
+                }
             }
-            ids.push(hit.row.work_id.clone());
-            work_hits.push(SearchHitView {
-                kind: "work",
-                cover_url: cover_url(&hit.row.work_id, None),
-                work_id: hit.row.work_id,
-                library_id: hit.row.library_id,
-                media_type: hit.row.media_type,
-                title: hit.row.title,
-                author: hit.row.author,
-                series_title: hit.row.series_title,
-                tags_text: hit.row.tags_text,
-                score: hit.score,
-                cover_id: None,
-                series_id: None,
-                work_count: None,
-                ao3_work_id: None,
-                fandoms: Vec::new(),
-                rating: None,
-                word_count: None,
-            });
+            combined.extend(work_hits);
         }
-        let covers = load_cover_ids(&state, &ids).await?;
-        for hit in &mut work_hits {
-            if let Some(cover_id) = covers.get(&hit.work_id) {
-                hit.cover_id = Some(cover_id.clone());
-                hit.cover_url = cover_url(&hit.work_id, Some(cover_id));
-            }
-        }
-        combined.extend(work_hits);
     }
 
     if scopes.ao3
+        && !prepared.is_empty()
         && let Ok(svc) = services.ao3.service().await
-        && let Ok(ao3_hits) = svc.search_cached_fts(trimmed, limit).await
+        && let Ok(ao3_hits) = svc.search_cached_fts(&parsed.text, limit).await
     {
         for w in ao3_hits {
+            if tag_filter
+                .as_ref()
+                .is_some_and(|f| !f.matches_ao3_fandoms(&w.fandoms))
+            {
+                continue;
+            }
             let author = if w.authors.is_empty() {
                 None
             } else {
@@ -296,7 +333,8 @@ fn kind_rank(kind: &str) -> u8 {
 async fn search_series(
     state: &AppState,
     allowed_ids: &[String],
-    prepared: &crate::search::PreparedQuery,
+    prepared: Option<&crate::search::PreparedQuery>,
+    tag_filter: Option<&TagFilter>,
     limit: i64,
 ) -> Result<Vec<SearchHitView>, ApiError> {
     let mut in_list = String::new();
@@ -329,19 +367,28 @@ async fn search_series(
 
     let mut matched = Vec::new();
     for row in rows {
+        let id: String = decode(&row, "id")?;
+        if tag_filter.is_some_and(|f| !f.matches_series(&id)) {
+            continue;
+        }
         let title: String = decode(&row, "title")?;
         let author: Option<String> = decode_opt(&row, "author")?;
-        let Some(score) = crate::search::score_text_fields(
-            prepared,
-            &[(title.as_str(), 100), (author.as_deref().unwrap_or(""), 80)],
-        ) else {
-            continue;
+        let score = if let Some(prepared) = prepared {
+            let Some(score) = crate::search::score_text_fields(
+                prepared,
+                &[(title.as_str(), 100), (author.as_deref().unwrap_or(""), 80)],
+            ) else {
+                continue;
+            };
+            score
+        } else {
+            100
         };
         let lower_title = title.to_lowercase();
         matched.push(ScoredSeries {
             score,
             lower_title,
-            id: decode(&row, "id")?,
+            id,
             library_id: decode(&row, "library_id")?,
             media_type: decode(&row, "media_type")?,
             title,

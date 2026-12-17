@@ -28,6 +28,7 @@ mod catalog;
 mod engine;
 mod fts;
 pub(crate) mod fuzzy;
+mod query;
 mod response;
 
 pub use catalog::{CatalogBuilder, CatalogHandle, FuzzyCatalog, SearchHit, WorkSearchRow};
@@ -40,6 +41,7 @@ pub use fts::{
     search_revision, write_library_revision, write_search_revision,
 };
 pub use fuzzy::{PreparedQuery, score_text_fields};
+pub use query::{ParsedSearchQuery, normalize_tag_key, parse_search_query};
 pub use response::{SearchResponse, search};
 
 #[cfg(test)]

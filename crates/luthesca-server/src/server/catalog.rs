@@ -38,6 +38,7 @@ use super::{ApiError, AppState};
 mod detail;
 pub(crate) mod keyset;
 mod search;
+mod search_tags;
 pub(crate) mod series;
 
 use keyset::{
