@@ -12,7 +12,7 @@
 //! [`Sort::SeriesList`] / [`Sort::SeriesWorks`] orderings carry the cursor kind
 //! (`series_list` / `series_works`), so a cursor minted for one page can never
 //! be replayed against another. The detail works page reuses
-//! [`LIST_SELECT`](super::LIST_SELECT) + [`build_summaries`](super::build_summaries),
+//! [`list_select`](super::list_select) + [`build_summaries`](super::build_summaries),
 //! keeping the work projection, tag batching and progress mapping in one place.
 
 use axum::Router;
@@ -25,9 +25,10 @@ use sqlx::AssertSqlSafe;
 use sqlx::sqlite::SqliteRow;
 
 use super::keyset::{
-    Cursor, Sort, apply_binds, decode_cursor, encode_cursor, key_arity, keyset_clause, page_limit,
+    Cursor, SERIES_ORDER_KEY_SQL, Sort, apply_binds, decode_cursor, encode_cursor, key_arity,
+    keyset_clause, page_limit,
 };
-use super::{LIST_SELECT, WorkSummary, build_summaries, push_placeholders, readable_library_ids};
+use super::{WorkSummary, build_summaries, list_select, push_placeholders, readable_library_ids};
 use crate::server::auth::Authenticated;
 use crate::server::services::{decode, decode_opt};
 use crate::server::{ApiError, AppState};
@@ -209,7 +210,7 @@ async fn list_series(
     let (keyset_sql, keyset_binds) = keyset_clause(Sort::SeriesList, cursor.as_ref());
     sql.push_str(&keyset_sql);
     sql.push(' ');
-    sql.push_str(Sort::SeriesList.order_by());
+    sql.push_str(&Sort::SeriesList.order_by());
     sql.push_str(" LIMIT ?");
 
     let statement = sqlx::query(AssertSqlSafe(sql));
@@ -240,7 +241,7 @@ async fn list_series(
 }
 
 /// `GET /api/v1/series/{id}`: series hero + the first page of its works,
-/// ordered by `series_order` (NULLs last) and then title.
+/// ordered by the canonical series sort key (`rank|primary|secondary|kind|natural-title`).
 async fn series_detail(
     State(state): State<AppState>,
     Authenticated(session): Authenticated,
@@ -273,14 +274,14 @@ async fn series_detail(
     }
 
     // First (and subsequent) page of works, scoped to the readable libraries.
-    let mut works_sql = String::from(LIST_SELECT);
+    let mut works_sql = list_select();
     works_sql.push_str(" WHERE w.series_id = ? AND w.library_id IN (");
     push_placeholders(&mut works_sql, allowed.len());
     works_sql.push(')');
     let (keyset_sql, keyset_binds) = keyset_clause(Sort::SeriesWorks, cursor.as_ref());
     works_sql.push_str(&keyset_sql);
     works_sql.push(' ');
-    works_sql.push_str(Sort::SeriesWorks.order_by());
+    works_sql.push_str(&Sort::SeriesWorks.order_by());
     works_sql.push_str(" LIMIT ?");
 
     let statement = sqlx::query(AssertSqlSafe(works_sql)).bind(&account.id);
@@ -338,14 +339,13 @@ async fn resolve_series_continue_work(
     }
 
     // 1. In-progress work in this series (most recently updated first).
-    let mut in_progress_sql = String::from(LIST_SELECT);
+    let mut in_progress_sql = list_select();
     in_progress_sql.push_str(" WHERE w.series_id = ? AND w.library_id IN (");
     push_placeholders(&mut in_progress_sql, allowed.len());
-    in_progress_sql.push_str(
+    in_progress_sql.push_str(&format!(
         ") AND p.account_id IS NOT NULL AND p.completed = 0 \
-         ORDER BY p.updated_at DESC, COALESCE(w.series_order, 1e18) ASC, \
-         w.sort_title ASC, w.id ASC LIMIT 1",
-    );
+         ORDER BY p.updated_at DESC, {SERIES_ORDER_KEY_SQL} ASC, w.id ASC LIMIT 1"
+    ));
     let statement = sqlx::query(AssertSqlSafe(in_progress_sql))
         .bind(account_id)
         .bind(series_id);
@@ -359,16 +359,16 @@ async fn resolve_series_continue_work(
     }
 
     // 2. Latest completed work in series order → find the next unread work after it.
-    let mut latest_done_sql = String::from(
-        "SELECT w.id, w.sort_title, COALESCE(w.series_order, 1e18) AS ord \
+    let mut latest_done_sql = format!(
+        "SELECT w.id, {SERIES_ORDER_KEY_SQL} AS series_key \
          FROM works w \
          JOIN reading_progress p ON p.work_id = w.id AND p.account_id = ? \
-         WHERE w.series_id = ? AND w.library_id IN (",
+         WHERE w.series_id = ? AND w.library_id IN ("
     );
     push_placeholders(&mut latest_done_sql, allowed.len());
     latest_done_sql.push_str(
         ") AND p.completed = 1 \
-         ORDER BY ord DESC, w.sort_title DESC, w.id DESC LIMIT 1",
+         ORDER BY series_key DESC, w.id DESC LIMIT 1",
     );
     let statement = sqlx::query(AssertSqlSafe(latest_done_sql))
         .bind(account_id)
@@ -382,57 +382,40 @@ async fn resolve_series_continue_work(
         return Ok(None);
     };
     let done_id: String = decode(&row, "id")?;
-    let done_sort_title: String = decode(&row, "sort_title")?;
-    let done_order: f64 = decode(&row, "ord")?;
-    next_unread_work_after(
-        state,
-        account_id,
-        allowed,
-        series_id,
-        done_order,
-        &done_sort_title,
-        &done_id,
-    )
-    .await
+    let done_key: String = decode(&row, "series_key")?;
+    next_unread_work_after(state, account_id, allowed, series_id, &done_key, &done_id).await
 }
 
 /// Finds the first unread (or in-progress) visible work in `series_id` that
-/// strictly follows `(after_order, after_sort_title, after_id)` in canonical
-/// series order. Shared by `GET /api/v1/series/{id}` and
-/// `GET /api/v1/history/continue`.
+/// strictly follows `(after_key, after_id)` in canonical series order. Shared
+/// by `GET /api/v1/series/{id}` and `GET /api/v1/history/continue`.
 pub(crate) async fn next_unread_work_after(
     state: &AppState,
     account_id: &str,
     allowed: &[String],
     series_id: &str,
-    after_order: f64,
-    after_sort_title: &str,
+    after_key: &str,
     after_id: &str,
 ) -> Result<Option<WorkSummary>, ApiError> {
     if allowed.is_empty() {
         return Ok(None);
     }
-    let mut sql = String::from(LIST_SELECT);
+    let mut sql = list_select();
     sql.push_str(" WHERE w.series_id = ? AND w.library_id IN (");
     push_placeholders(&mut sql, allowed.len());
-    sql.push_str(
+    sql.push_str(&format!(
         ") AND (p.completed IS NULL OR p.completed = 0) \
-         AND (COALESCE(w.series_order, 1e18) > ? \
-              OR (COALESCE(w.series_order, 1e18) = ? AND w.sort_title > ?) \
-              OR (COALESCE(w.series_order, 1e18) = ? AND w.sort_title = ? AND w.id > ?)) \
-         ORDER BY COALESCE(w.series_order, 1e18) ASC, w.sort_title ASC, w.id ASC \
-         LIMIT 1",
-    );
+         AND ({SERIES_ORDER_KEY_SQL} > ? \
+              OR ({SERIES_ORDER_KEY_SQL} = ? AND w.id > ?)) \
+         ORDER BY {SERIES_ORDER_KEY_SQL} ASC, w.id ASC LIMIT 1"
+    ));
     let statement = sqlx::query(AssertSqlSafe(sql))
         .bind(account_id)
         .bind(series_id);
     let statement = bind_library_sets(statement, allowed, 1);
     let rows = statement
-        .bind(after_order)
-        .bind(after_order)
-        .bind(after_sort_title)
-        .bind(after_order)
-        .bind(after_sort_title)
+        .bind(after_key)
+        .bind(after_key)
         .bind(after_id)
         .fetch_all(&state.databases.library_read)
         .await
@@ -458,7 +441,7 @@ fn series_select(allowed_count: usize) -> String {
            AS work_count, \
          (SELECT w.id FROM works w WHERE w.series_id = s.id AND w.library_id IN ({in_list}) \
             AND w.cover_id IS NOT NULL \
-            ORDER BY COALESCE(w.series_order, 1e18) ASC, w.sort_title ASC, w.id ASC LIMIT 1) \
+            ORDER BY {SERIES_ORDER_KEY_SQL} ASC, w.id ASC LIMIT 1) \
            AS cover_work_id, \
          (SELECT GROUP_CONCAT(DISTINCT w.media_type) FROM works w \
             WHERE w.series_id = s.id AND w.library_id IN ({in_list})) AS media_types, \
@@ -525,15 +508,13 @@ fn series_cursor(row: &SqliteRow) -> Result<String, ApiError> {
     )))
 }
 
-/// Next-page cursor for a series' works page
-/// (`series_order` COALESCEd to the NULLs-last sentinel, `sort_title`, id).
+/// Next-page cursor for a series' works page (canonical key + id).
 fn series_works_cursor(row: &SqliteRow) -> Result<String, ApiError> {
     let id: String = decode(row, "id")?;
-    let sort_title: String = decode(row, "sort_title")?;
-    let position = decode_opt::<f64>(row, "series_order")?.unwrap_or(1e18);
+    let key: String = decode(row, "series_canonical_key")?;
     Ok(encode_cursor(&Cursor::new(
         Sort::SeriesWorks,
-        vec![Value::from(position), Value::String(sort_title)],
+        vec![Value::String(key)],
         id,
     )))
 }

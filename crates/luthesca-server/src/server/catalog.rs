@@ -36,12 +36,13 @@ use super::services::{decode, decode_opt, parse_pipeline};
 use super::{ApiError, AppState};
 
 mod detail;
-mod keyset;
+pub(crate) mod keyset;
 mod search;
 pub(crate) mod series;
 
 use keyset::{
-    Bind, Sort, apply_binds, decode_cursor, encode_cursor, key_arity, keyset_clause, page_limit,
+    Bind, SERIES_ORDER_KEY_SQL, Sort, apply_binds, decode_cursor, encode_cursor, key_arity,
+    keyset_clause, page_limit,
 };
 
 /// Bind parameters per `IN (...)` chunk (shared SQLite budget from `db.rs`).
@@ -337,6 +338,11 @@ pub(crate) struct WorkSummary {
     series_id: Option<String>,
     series_title: Option<String>,
     series_order: Option<f64>,
+    series_order_kind: Option<String>,
+    series_volume: Option<f64>,
+    series_chapter: Option<f64>,
+    series_sub: Option<f64>,
+    series_order_source: Option<String>,
     media_type: String,
     format: String,
     render_pipeline: String,
@@ -374,16 +380,23 @@ pub(crate) struct ProgressView {
     pub updated_at: i64,
 }
 
-const LIST_SELECT: &str = "SELECT w.id, w.library_id, w.series_id, w.series_order, \
-     w.media_type, w.format, w.render_pipeline, w.title, w.sort_title, w.author, w.summary, \
-     w.language, w.page_count, w.chapter_count, w.cover_id, w.added_at, w.updated_at, \
-     s.title AS series_title, p.chapter_idx AS p_chapter_idx, p.page_idx AS p_page_idx, \
-     p.block_idx AS p_block_idx, p.char_offset AS p_char_offset, p.pct AS p_pct, \
-     p.total_pct AS p_total_pct, p.completed AS p_completed, p.finished_at AS p_finished_at, \
-     p.updated_at AS p_updated_at \
-     FROM works w \
-     LEFT JOIN series s ON s.id = w.series_id \
-     LEFT JOIN reading_progress p ON p.work_id = w.id AND p.account_id = ?";
+/// Shared work projection; appends the canonical series key under the
+/// `series_canonical_key` alias so cursors and tie-breaks use one expression.
+pub(crate) fn list_select() -> String {
+    format!(
+        "SELECT w.id, w.library_id, w.series_id, w.series_order, w.series_kind, \
+         w.series_volume, w.series_chapter, w.series_sub, w.series_order_source, \
+         w.media_type, w.format, w.render_pipeline, w.title, w.sort_title, w.author, w.summary, \
+         w.language, w.page_count, w.chapter_count, w.cover_id, w.added_at, w.updated_at, \
+         s.title AS series_title, p.chapter_idx AS p_chapter_idx, p.page_idx AS p_page_idx, \
+         p.block_idx AS p_block_idx, p.char_offset AS p_char_offset, p.pct AS p_pct, \
+         p.total_pct AS p_total_pct, p.completed AS p_completed, p.finished_at AS p_finished_at, \
+         p.updated_at AS p_updated_at, {SERIES_ORDER_KEY_SQL} AS series_canonical_key \
+         FROM works w \
+         LEFT JOIN series s ON s.id = w.series_id \
+         LEFT JOIN reading_progress p ON p.work_id = w.id AND p.account_id = ?"
+    )
+}
 
 /// `GET /api/v1/works`: keyset-paginated, filtered catalog list.
 async fn list_works(
@@ -427,7 +440,7 @@ async fn list_works(
         }));
     }
 
-    let mut sql = String::from(LIST_SELECT);
+    let mut sql = list_select();
     sql.push_str(" WHERE w.library_id IN (");
     push_placeholders(&mut sql, allowed.len());
     sql.push(')');
@@ -458,7 +471,7 @@ async fn list_works(
     let (keyset_sql, keyset_binds) = keyset_clause(sort, cursor.as_ref());
     sql.push_str(&keyset_sql);
     sql.push(' ');
-    sql.push_str(sort.order_by());
+    sql.push_str(&sort.order_by());
     sql.push_str(" LIMIT ?");
 
     let mut statement = sqlx::query(AssertSqlSafe(sql)).bind(&account.id);
@@ -505,13 +518,10 @@ fn list_cursor(sort: Sort, row: &SqliteRow) -> Result<String, ApiError> {
         ),
         Sort::Series => {
             let title: Option<String> = decode_opt(row, "series_title")?;
-            let order: Option<f64> = decode_opt(row, "series_order")?;
+            let key: String = decode(row, "series_canonical_key")?;
             keyset::Cursor::new(
                 sort,
-                vec![
-                    Value::String(title.unwrap_or_default()),
-                    Value::from(order.unwrap_or(1e18)),
-                ],
+                vec![Value::String(title.unwrap_or_default()), Value::String(key)],
                 id,
             )
         }
@@ -544,6 +554,11 @@ pub(crate) async fn build_summaries(
             series_id: decode_opt(row, "series_id")?,
             series_title: decode_opt(row, "series_title")?,
             series_order: decode_opt(row, "series_order")?,
+            series_order_kind: decode_opt(row, "series_kind")?,
+            series_volume: decode_opt(row, "series_volume")?,
+            series_chapter: decode_opt(row, "series_chapter")?,
+            series_sub: decode_opt(row, "series_sub")?,
+            series_order_source: decode_opt(row, "series_order_source")?,
             media_type: decode(row, "media_type")?,
             format: decode(row, "format")?,
             render_pipeline: decode(row, "render_pipeline")?,

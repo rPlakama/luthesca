@@ -12,6 +12,7 @@ use sqlx::sqlite::SqlitePool;
 use super::super::write::{CatalogSnapshot, LibraryRow};
 use super::{RootOwner, root_owner_for};
 use crate::scanner::fallbacks;
+use crate::scanner::series_order::{self, SeriesOrderInput, SeriesOrderSource};
 
 /// An existing catalogued sibling loaded from SQLite so incremental scans
 /// preserve the §5.1 folder-majority series title for newly added untagged files.
@@ -26,6 +27,9 @@ pub(super) struct SiblingSeries {
 
 /// Current EPUB TOC chapter-grouping schema version persisted in `meta`.
 const EPUB_TOC_SCHEMA_REV: &str = "2";
+
+/// Current explicit-`cNNN(.M)` series-order backfill revision persisted in `meta`.
+const SERIES_ORDER_SCHEMA_REV: &str = "2";
 
 /// Returns true when existing EPUBs need a one-time re-inspect to rebuild
 /// TOC-grouped chapter rows after a parser upgrade.
@@ -51,7 +55,9 @@ pub(super) async fn finish_epub_reparse(
     media: &SqlitePool,
     full_scan: bool,
 ) {
-    let _ = sqlx::query("DELETE FROM chapter_cache").execute(media).await;
+    let _ = sqlx::query("DELETE FROM chapter_cache")
+        .execute(media)
+        .await;
     if full_scan {
         let _ = sqlx::query(
             "INSERT INTO meta (key, value) VALUES ('epub_toc_schema_rev', ?1) \
@@ -61,6 +67,79 @@ pub(super) async fn finish_epub_reparse(
         .execute(scan_write)
         .await;
     }
+}
+
+/// Returns true when existing series works need the one-time ordering backfill.
+pub(super) async fn needs_series_order_backfill(pool: &SqlitePool) -> bool {
+    sqlx::query_scalar::<_, String>("SELECT value FROM meta WHERE key = 'series_order_schema_rev'")
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        .as_deref()
+        != Some(SERIES_ORDER_SCHEMA_REV)
+}
+
+/// Backfills structured series-position evidence and canonical sort keys for
+/// existing series works without touching files.
+///
+/// Unchanged files are skipped by the scan stat gate, so parser/schema
+/// improvements alone would leave old `series_order` values and NULL sort keys
+/// in place. This pass reads only stored title/path/order columns and rewrites
+/// every series row so ordering queries can rely on `series_sort_key`.
+pub(super) async fn backfill_series_orders(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+    let rows = sqlx::query(
+        "SELECT id, media_type, title, fs_path, series_order FROM works \
+         WHERE series_id IS NOT NULL AND media_type IN ('manga', 'novel')",
+    )
+    .fetch_all(pool)
+    .await?;
+    let mut updates = Vec::with_capacity(rows.len());
+    for row in rows {
+        let id: String = row.try_get("id")?;
+        let media_type: String = row.try_get("media_type")?;
+        let title: String = row.try_get("title")?;
+        let fs_path: String = row.try_get("fs_path")?;
+        let current: Option<f64> = row.try_get("series_order")?;
+        let resolved = series_order::resolve_legacy_order(&media_type, &title, &fs_path, current);
+        updates.push((
+            id,
+            resolved.order,
+            resolved.volume,
+            resolved.chapter,
+            resolved.sub,
+            resolved.kind_str().to_owned(),
+            resolved.source_str().map(str::to_owned),
+            resolved.sort_key,
+        ));
+    }
+    let mut transaction = pool.begin().await?;
+    for (id, order, volume, chapter, sub, kind, source, sort_key) in updates {
+        sqlx::query(
+            "UPDATE works SET series_order = ?1, series_volume = ?2, series_chapter = ?3, \
+             series_sub = ?4, series_kind = ?5, series_order_source = ?6, \
+             series_sort_key = ?7 WHERE id = ?8",
+        )
+        .bind(order)
+        .bind(volume)
+        .bind(chapter)
+        .bind(sub)
+        .bind(kind)
+        .bind(source)
+        .bind(sort_key)
+        .bind(id)
+        .execute(&mut *transaction)
+        .await?;
+    }
+    sqlx::query(
+        "INSERT INTO meta (key, value) VALUES ('series_order_schema_rev', ?1) \
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    )
+    .bind(SERIES_ORDER_SCHEMA_REV)
+    .execute(&mut *transaction)
+    .await?;
+    transaction.commit().await?;
+    Ok(())
 }
 
 /// Canonicalizes every configured path across **all** enabled libraries so
@@ -236,12 +315,32 @@ pub(super) fn resolve_series(prepared: &mut [super::PreparedFile], siblings: &[S
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
-        work.series_order = fallbacks::resolve_series_order(
-            &work.media_type,
-            work.inspected.series_order,
-            series_title.is_some(),
-            &filename,
-        );
+        let resolved = series_order::resolve_series_order(&SeriesOrderInput {
+            media_type: &work.media_type,
+            has_series: series_title.is_some(),
+            title: &work.title,
+            filename: &filename,
+            declared_number: work
+                .inspected
+                .series_number
+                .or_else(|| {
+                    work.inspected
+                        .series_volume
+                        .is_none()
+                        .then_some(work.inspected.series_order)
+                        .flatten()
+                })
+                .map(f64::from),
+            declared_volume: work.inspected.series_volume.map(f64::from),
+            declared_source: SeriesOrderSource::Metadata,
+        });
+        work.series_order = resolved.order;
+        work.series_volume = resolved.volume;
+        work.series_chapter = resolved.chapter;
+        work.series_sub = resolved.sub;
+        work.series_kind = Some(resolved.kind_str().to_owned());
+        work.series_order_source = resolved.source_str().map(str::to_owned);
+        work.series_sort_key = Some(resolved.sort_key);
         work.series_title = series_title;
     }
 }
@@ -266,4 +365,58 @@ fn escape_like(raw: &str) -> String {
         out.push(ch);
     }
     out
+}
+
+/// Stage 3c for one file: persists the prepared work row.
+pub(super) async fn commit_prepared(
+    state: &crate::server::AppState,
+    prepared: super::PreparedFile,
+) -> super::FileOutcome {
+    let fs_path = prepared.path.to_string_lossy().into_owned();
+    let now = crate::server::services::now_ms();
+    let work = super::super::write::WorkWrite {
+        id: prepared.work_id,
+        library_id: prepared.library_id,
+        series_id: prepared.series_id,
+        series_order: prepared.series_order,
+        series_volume: prepared.series_volume,
+        series_chapter: prepared.series_chapter,
+        series_sub: prepared.series_sub,
+        series_kind: prepared.series_kind,
+        series_order_source: prepared.series_order_source,
+        series_sort_key: prepared.series_sort_key,
+        media_type: prepared.media_type,
+        format: prepared.inspected.format_id.to_owned(),
+        pipeline: prepared.inspected.pipeline,
+        title: prepared.title,
+        sort_title: prepared.sort_title,
+        author: prepared.inspected.author,
+        summary: prepared.inspected.summary,
+        language: prepared.inspected.language,
+        fs_path: fs_path.clone(),
+        fingerprint: prepared.fingerprint,
+        cover_id: prepared.cover_id,
+        page_count: prepared.inspected.page_count,
+        chapter_count: prepared.inspected.chapter_count,
+        chapters: prepared.inspected.chapters,
+        tags: prepared.inspected.tags,
+        isbn: prepared.inspected.isbn,
+        external_urls: prepared.inspected.external_urls,
+        added_at: now,
+        updated_at: now,
+    };
+    match super::super::write::write_work(&state.databases.scan_write, &work).await {
+        Ok(()) => super::FileOutcome {
+            updated: true,
+            catalogued_path: Some(fs_path),
+            error: None,
+            warnings: prepared.warnings,
+        },
+        Err(error) => super::FileOutcome {
+            updated: false,
+            catalogued_path: None,
+            error: Some(super::bounded(&format!("{error:#}"))),
+            warnings: prepared.warnings,
+        },
+    }
 }

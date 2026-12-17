@@ -37,6 +37,11 @@ struct WorkDetail {
     series_id: Option<String>,
     series_title: Option<String>,
     series_order: Option<f64>,
+    series_order_kind: Option<String>,
+    series_volume: Option<f64>,
+    series_chapter: Option<f64>,
+    series_sub: Option<f64>,
+    series_order_source: Option<String>,
     media_type: String,
     format: String,
     render_pipeline: String,
@@ -105,7 +110,9 @@ pub(super) async fn work_detail(
     let account = &session.account;
     let row = if account.role.is_admin() {
         sqlx::query(
-            "SELECT w.id, w.library_id, w.series_id, w.series_order, w.media_type, w.format, \
+            "SELECT w.id, w.library_id, w.series_id, w.series_order, w.series_kind, \
+             w.series_volume, w.series_chapter, w.series_sub, w.series_order_source, \
+             w.media_type, w.format, \
              w.render_pipeline, w.title, w.author, w.summary, w.language, w.release_year, w.isbn, \
              w.metadata_locked, w.locked_fields_json, w.match_status, w.match_provider, \
              w.fs_size, w.page_count, \
@@ -121,7 +128,9 @@ pub(super) async fn work_detail(
         .await
     } else {
         sqlx::query(
-            "SELECT w.id, w.library_id, w.series_id, w.series_order, w.media_type, w.format, \
+            "SELECT w.id, w.library_id, w.series_id, w.series_order, w.series_kind, \
+             w.series_volume, w.series_chapter, w.series_sub, w.series_order_source, \
+             w.media_type, w.format, \
              w.render_pipeline, w.title, w.author, w.summary, w.language, w.release_year, w.isbn, \
              w.metadata_locked, w.locked_fields_json, w.match_status, w.match_provider, \
              w.fs_size, w.page_count, \
@@ -180,6 +189,11 @@ pub(super) async fn work_detail(
             series_id: decode_opt(&row, "series_id")?,
             series_title: decode_opt(&row, "series_title")?,
             series_order: decode_opt(&row, "series_order")?,
+            series_order_kind: decode_opt(&row, "series_kind")?,
+            series_volume: decode_opt(&row, "series_volume")?,
+            series_chapter: decode_opt(&row, "series_chapter")?,
+            series_sub: decode_opt(&row, "series_sub")?,
+            series_order_source: decode_opt(&row, "series_order_source")?,
             media_type: decode(&row, "media_type")?,
             format,
             render_pipeline,

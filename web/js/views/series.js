@@ -538,10 +538,11 @@ function chapterSummary(work) {
   return { rows: total, raw, delta: raw > rows && rows > 0 && raw !== total };
 }
 
-/** 2 → "2", 13.5 → "13.5"; f64 noise and the 1e18 sort sentinel are dropped. */
+/** 2 → "2", 13.5 → "13.5"; null/zero, f64 noise and the 1e18 sort sentinel are dropped. */
 function formatSeriesOrder(value) {
+  if (value === null || value === undefined || value === "") return null;
   const order = Number(value);
-  if (!Number.isFinite(order) || Math.abs(order) >= 1e6) return null;
+  if (!Number.isFinite(order) || order === 0 || Math.abs(order) >= 1e6) return null;
   return String(Number(order.toFixed(2)));
 }
 

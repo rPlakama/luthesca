@@ -86,7 +86,8 @@ impl AccountSession {
     ) -> Result<Response> {
         let token = self.ensure_csrf_token().await?;
         let response = self.send_write_once(method, path, fields, &token).await?;
-        let is_csrf_rejected = (response.is_redirect() && response.location_contains("/auth_error"))
+        let is_csrf_rejected = (response.is_redirect()
+            && response.location_contains("/auth_error"))
             || is_json_auth_error(&response);
         if is_csrf_rejected {
             self.csrf = None;

@@ -18,6 +18,7 @@ use sqlx::AssertSqlSafe;
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
 
 use crate::server::auth::Authenticated;
+use crate::server::catalog::keyset::SERIES_ORDER_KEY_SQL;
 use crate::server::catalog::{
     ProgressView, WorkSummary, build_summaries, cover_url, decode_progress, push_placeholders,
     readable_library_ids, series::next_unread_work_after,
@@ -80,6 +81,11 @@ struct HistoryWorkView {
     series_id: Option<String>,
     series_title: Option<String>,
     series_order: Option<f64>,
+    series_order_kind: Option<String>,
+    series_volume: Option<f64>,
+    series_chapter: Option<f64>,
+    series_sub: Option<f64>,
+    series_order_source: Option<String>,
     media_type: String,
     format: String,
     render_pipeline: String,
@@ -179,7 +185,9 @@ async fn list_history(
             ") \
              ) \
              SELECT l.id, l.work_id, l.chapter_idx, l.opened_at, \
-                    w.library_id, w.series_id, w.series_order, w.media_type, w.format, \
+                    w.library_id, w.series_id, w.series_order, w.series_kind, \
+                    w.series_volume, w.series_chapter, w.series_sub, w.series_order_source, \
+                    w.media_type, w.format, \
                     w.render_pipeline, w.title, w.author, w.page_count, w.chapter_count, \
                     w.cover_id, w.added_at, w.updated_at, s.title AS series_title, \
                     p.chapter_idx AS p_chapter_idx, p.page_idx AS p_page_idx, \
@@ -237,6 +245,11 @@ async fn list_history(
                     series_id: None,
                     series_title: None,
                     series_order: None,
+                    series_order_kind: None,
+                    series_volume: None,
+                    series_chapter: None,
+                    series_sub: None,
+                    series_order_source: None,
                     media_type: "novel".to_owned(),
                     format: "html".to_owned(),
                     render_pipeline: "text".to_owned(),
@@ -316,25 +329,27 @@ async fn list_continue_reading(
              WHERE rh.account_id = ? AND w.library_id IN (",
     );
     push_placeholders(&mut sql, allowed.len());
-    sql.push_str(
+    sql.push_str(&format!(
         ") \
          ) \
-         SELECT w.id, w.library_id, w.series_id, w.series_order, \
+         SELECT w.id, w.library_id, w.series_id, w.series_order, w.series_kind, \
+                w.series_volume, w.series_chapter, w.series_sub, w.series_order_source, \
                 w.media_type, w.format, w.render_pipeline, w.title, w.sort_title, w.author, \
                 w.summary, w.language, w.page_count, w.chapter_count, w.cover_id, w.added_at, \
                 w.updated_at, s.title AS series_title, \
                 p.chapter_idx AS p_chapter_idx, p.page_idx AS p_page_idx, \
                 p.block_idx AS p_block_idx, p.char_offset AS p_char_offset, \
                 p.pct AS p_pct, p.total_pct AS p_total_pct, p.completed AS p_completed, \
-                p.finished_at AS p_finished_at, p.updated_at AS p_updated_at \
+                p.finished_at AS p_finished_at, p.updated_at AS p_updated_at, \
+                {SERIES_ORDER_KEY_SQL} AS series_canonical_key \
          FROM latest l \
          JOIN works w ON w.id = l.work_id \
          LEFT JOIN series s ON s.id = w.series_id \
          LEFT JOIN reading_progress p ON p.work_id = w.id AND p.account_id = ? \
          WHERE l.rn = 1 \
          ORDER BY l.opened_at DESC, l.id DESC \
-         LIMIT ?",
-    );
+         LIMIT ?"
+    ));
 
     let mut statement = sqlx::query(AssertSqlSafe(sql)).bind(&session.account.id);
     for library_id in &allowed {
@@ -348,21 +363,19 @@ async fn list_continue_reading(
         .map_err(|error| ApiError::database("list continue reading", error))?;
 
     // Extract ordering keys before handing rows to `build_summaries`.
-    let mut keys: Vec<(String, String, Option<String>, f64, bool)> = Vec::with_capacity(rows.len());
+    let mut keys: Vec<(String, String, Option<String>, bool)> = Vec::with_capacity(rows.len());
     for row in &rows {
         let id: String = decode(row, "id")?;
-        let sort_title: String = decode(row, "sort_title")?;
         let series_id: Option<String> = decode_opt(row, "series_id")?;
-        let series_order: f64 = decode_opt::<f64>(row, "series_order")?.unwrap_or(1e18);
+        let canonical_key: String = decode(row, "series_canonical_key")?;
         let completed = decode_opt::<i64>(row, "p_completed")?.is_some_and(|v| v != 0);
-        keys.push((id, sort_title, series_id, series_order, completed));
+        keys.push((id, canonical_key, series_id, completed));
     }
     let summaries = build_summaries(&state, rows).await?;
 
     let cap = usize::try_from(limit).unwrap_or(12);
     let mut works = Vec::with_capacity(cap.min(summaries.len()));
-    for (summary, (work_id, sort_title, series_id, series_order, completed)) in
-        summaries.into_iter().zip(keys)
+    for (summary, (work_id, canonical_key, series_id, completed)) in summaries.into_iter().zip(keys)
     {
         if works.len() >= cap {
             break;
@@ -375,8 +388,7 @@ async fn list_continue_reading(
                 &session.account.id,
                 &allowed,
                 &series_id,
-                series_order,
-                &sort_title,
+                &canonical_key,
                 &work_id,
             )
             .await?
@@ -459,6 +471,11 @@ fn entry_from_row(row: &SqliteRow) -> Result<HistoryEntryView, ApiError> {
         series_id: decode_opt(row, "series_id")?,
         series_title: decode_opt(row, "series_title")?,
         series_order: decode_opt(row, "series_order")?,
+        series_order_kind: decode_opt(row, "series_kind")?,
+        series_volume: decode_opt(row, "series_volume")?,
+        series_chapter: decode_opt(row, "series_chapter")?,
+        series_sub: decode_opt(row, "series_sub")?,
+        series_order_source: decode_opt(row, "series_order_source")?,
         media_type: decode(row, "media_type")?,
         format: decode(row, "format")?,
         render_pipeline: decode(row, "render_pipeline")?,

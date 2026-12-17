@@ -298,7 +298,10 @@ impl AccountSession {
             .ao3_login
             .as_deref()
             .filter(|s| !s.trim().is_empty())
-            .or_else(|| self.has_stored_credentials().then_some(self.ao3_username.as_str()));
+            .or_else(|| {
+                self.has_stored_credentials()
+                    .then_some(self.ao3_username.as_str())
+            });
         sqlx::query(
             "INSERT INTO ao3_sessions \
              (account_id, ao3_username, cookie_jar_enc, pseuds_json, state, updated_at, verified_at, ao3_login, password_enc) \
@@ -344,10 +347,11 @@ impl AccountSession {
             return Ok(self.state);
         }
 
-        let (username, discovered_csrf) = match username_hint.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(u) => (u.to_string(), None),
-            None => self.discover_username_from_jar(&jar).await?,
-        };
+        let (username, discovered_csrf) =
+            match username_hint.map(str::trim).filter(|s| !s.is_empty()) {
+                Some(u) => (u.to_string(), None),
+                None => self.discover_username_from_jar(&jar).await?,
+            };
         self.ao3_username = username;
         self.sync_user_agent();
         self.client.set_jar(jar);
@@ -1383,7 +1387,10 @@ mod tests {
             format!("Luthesca-ao3/{}/alice", env!("CARGO_PKG_VERSION"))
         );
         assert!(sess.has_stored_credentials());
-        assert_eq!(sess.client().jar().get("_otwarchive_session"), Some("sess-v1"));
+        assert_eq!(
+            sess.client().jar().get("_otwarchive_session"),
+            Some("sess-v1")
+        );
         sess.save_to_db(db.pool(), &cipher).await.unwrap();
 
         // Reload from SQLite and verify stored credentials survive restart.
@@ -1532,10 +1539,7 @@ mod tests {
             ),
             None
         );
-        assert_eq!(
-            redirect_target("éééé", "https://archiveofourown.org"),
-            None
-        );
+        assert_eq!(redirect_target("éééé", "https://archiveofourown.org"), None);
         assert_eq!(
             redirect_target(
                 "http://archiveofourown.org/users/login",
@@ -1712,8 +1716,7 @@ mod tests {
 
     #[tokio::test]
     async fn remember_user_token_recovers_session_and_json_422_retries_csrf() {
-        let subs_html =
-            r#"<html><head><meta name="csrf-token" content="csrf-from-remember"></head><body></body></html>"#;
+        let subs_html = r#"<html><head><meta name="csrf-token" content="csrf-from-remember"></head><body></body></html>"#;
         let auth_err_json = r#"{"errors":{"auth_error":"Your current session has expired"}}"#;
         let fresh_tok = r#"{"token":"csrf-retried"}"#;
         let kudos_ok = r#"{"ok":true}"#;

@@ -14,11 +14,14 @@
 //!   insensitive), that majority spelling is the folder's canonical fallback
 //!   title. Otherwise the cleaned folder name is used.
 //! * [`filename_series_order`] — the §5.2 filename parser: `Vol./Volume N`,
-//!   `vNN`, `Chapter/Capítulo/Ch./Cap. N`, decimal suffixes (`8_5`) and a bare
-//!   trailing number (chapter-numbered web novels). `[Caps. A-B]` ranges are
-//!   evidence only and never become an order.
+//!   `vNN`, `Chapter/Capítulo/Ch./Cap. N`, leading scanlation-style `cNNN`
+//!   chapter markers (`c003.1`), decimal suffixes (`8_5`) and a bare trailing
+//!   number (chapter-numbered web novels). `[Caps. A-B]` ranges are evidence
+//!   only and never become an order.
 //! * [`resolve_series_titles`] / [`resolve_series_order`] — the per-work
-//!   precedence rules: **metadata always wins**; fallbacks fill gaps only, and
+//!   precedence rules: metadata wins, except that an explicit `cNNN(.M)`
+//!   chapter marker in the title/filename outranks a collapsed container
+//!   order (which may be a volume number); fallbacks fill gaps only, and
 //!   books/articles never get an invented series.
 //!
 //! Everything here is pure and synchronous so the scan pipeline can resolve a
@@ -142,7 +145,7 @@ fn release_tail_start(text: &str) -> Option<usize> {
 /// Removes balanced `[...]`/`(...)` groups, leaving one space per group so
 /// adjacent tokens never fuse (`Title[tag]01` → `Title 01`). Unbalanced
 /// brackets cannot panic: an unclosed group simply runs to the end.
-fn strip_bracket_groups(text: &str) -> String {
+pub(crate) fn strip_bracket_groups(text: &str) -> String {
     let mut output = String::with_capacity(text.len());
     let mut square = 0_u32;
     let mut round = 0_u32;
@@ -171,7 +174,7 @@ fn strip_bracket_groups(text: &str) -> String {
 }
 
 /// Collapses every whitespace run to one ASCII space and trims the result.
-fn collapse_whitespace(text: &str) -> String {
+pub(crate) fn collapse_whitespace(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -305,12 +308,50 @@ pub fn resolve_series_titles(inputs: &[SeriesInput<'_>]) -> Vec<Option<String>> 
 // §5.2 — filename-derived series order
 // ---------------------------------------------------------------------------
 
+/// Leading scanlation-style chapter marker: `cNNN`, `cNNN.M` or `cNNN_M`.
+///
+/// The marker must be at the start of the text (leading whitespace ignored)
+/// and followed by a non-alphanumeric boundary, so `C3PO` is never parsed as a
+/// chapter. Returns the numeric chapter (including the decimal suffix).
+pub(crate) fn leading_c_chapter_order(text: &str) -> Option<f64> {
+    let trimmed = text.trim_start();
+    let (_, first) = trimmed.char_indices().next()?;
+    if !first.eq_ignore_ascii_case(&'c') {
+        return None;
+    }
+    let rest = trimmed.get(first.len_utf8()..)?;
+    let digits = rest.chars().take_while(|ch| ch.is_ascii_digit()).count();
+    if digits == 0 || digits > 4 {
+        return None;
+    }
+    let mut end = digits;
+    let after = rest.get(digits..)?;
+    if let Some(separator) = after.chars().next()
+        && matches!(separator, '.' | '_')
+    {
+        let fraction_text = after.get(separator.len_utf8()..)?;
+        let fraction_digits = fraction_text
+            .chars()
+            .take_while(|ch| ch.is_ascii_digit())
+            .count();
+        if (1..=2).contains(&fraction_digits) {
+            end += separator.len_utf8() + fraction_digits;
+        }
+    }
+    let tail = rest.get(end..)?;
+    if tail.chars().next().is_some_and(char::is_alphanumeric) {
+        return None;
+    }
+    parse_number(rest.get(..end)?, &['.', '_'])
+}
+
 /// Parses a filename-derived series order, first match wins (§5.2).
 ///
 /// Accepted forms (case-insensitive):
 ///
 /// | pattern | example | kind |
 /// |---|---|---|
+/// | leading `cNNN` / `cNNN.M` chapter marker | `c003.1 - Volume 1 Extras.cbz` | chapter |
 /// | `vol`/`volume`/`vol.` + N (decimal `_`/`.` suffix) | `Trigun Maximum - Volume 01 .cbr` | volume |
 /// | `vNN` (1–3 digits) | `Blood on the Tracks v01 …` | volume |
 /// | `chapter`/`capítulo`/`ch.`/`cap.` + N (decimal `.` suffix) | `unofficial_Ch. 13.5` | chapter |
@@ -322,6 +363,9 @@ pub fn resolve_series_titles(inputs: &[SeriesInput<'_>]) -> Vec<Option<String>> 
 pub fn filename_series_order(filename: &str) -> Option<(f64, SeriesOrderKind)> {
     let base = filename.rsplit(['/', '\\']).next().unwrap_or(filename);
     let name = strip_media_extension(base).to_lowercase();
+    if let Some(order) = leading_c_chapter_order(&name) {
+        return Some((order, SeriesOrderKind::Chapter));
+    }
     if let Some(order) = volume_keyword_order(&name) {
         return Some((order, SeriesOrderKind::Volume));
     }
@@ -337,8 +381,18 @@ pub fn filename_series_order(filename: &str) -> Option<(f64, SeriesOrderKind)> {
     None
 }
 
-/// Resolves one work's series order (§5.2): container metadata wins, otherwise
-/// a manga/novel work that belongs to a series falls back to its filename.
+/// Explicit scanlation-style `cNNN(.M)` chapter marker in the title or
+/// filename, if either carries one.
+#[must_use]
+pub fn explicit_c_chapter_order(filename: &str, title: &str) -> Option<f64> {
+    let base = filename.rsplit(['/', '\\']).next().unwrap_or(filename);
+    leading_c_chapter_order(title).or_else(|| leading_c_chapter_order(base))
+}
+
+/// Resolves one work's series order (§5.2): an explicit `cNNN(.M)` chapter
+/// marker in the title or filename is the strongest signal (container adapters
+/// may collapse a `Volume` into `declared`), otherwise container metadata wins
+/// and a manga/novel work that belongs to a series falls back to its filename.
 ///
 /// A declared order is preserved even without a series (the scan writer keeps
 /// existing container behaviour); filename fallbacks never invent a number for
@@ -349,18 +403,23 @@ pub fn resolve_series_order(
     declared: Option<f32>,
     has_series: bool,
     filename: &str,
+    title: &str,
 ) -> Option<f64> {
+    let series_work = has_series && is_series_media_type(media_type);
+    if series_work && let Some(order) = explicit_c_chapter_order(filename, title) {
+        return Some(order);
+    }
     if let Some(order) = declared {
         return Some(f64::from(order));
     }
-    if !has_series || !is_series_media_type(media_type) {
+    if !series_work {
         return None;
     }
     filename_series_order(filename).map(|(order, _kind)| order)
 }
 
 /// Strips a trailing known media extension (`Chapter 001.cbz` → `Chapter 001`).
-fn strip_media_extension(name: &str) -> &str {
+pub(crate) fn strip_media_extension(name: &str) -> &str {
     let Some((stem, extension)) = name.rsplit_once('.') else {
         return name;
     };

@@ -13,7 +13,7 @@ use axum::response::Json;
 use serde::{Deserialize, Serialize};
 use sqlx::AssertSqlSafe;
 
-use super::keyset::page_limit;
+use super::keyset::{SERIES_ORDER_KEY_SQL, page_limit};
 use super::{cover_url, push_placeholders, readable_library_ids};
 use crate::server::auth::Authenticated;
 use crate::server::services::{Services, decode, decode_opt};
@@ -409,7 +409,7 @@ async fn load_series_hit_meta(
             "SELECT w.series_id, w.id, w.cover_id \
              FROM works w \
              WHERE w.series_id IN ({ser_in}) AND w.library_id IN ({lib_in}) \
-             ORDER BY w.series_id ASC, COALESCE(w.series_order, 1e18) ASC, w.sort_title ASC, w.id ASC"
+             ORDER BY w.series_id ASC, {SERIES_ORDER_KEY_SQL} ASC, w.id ASC"
         );
         let mut q = sqlx::query(AssertSqlSafe(sql));
         for sid in chunk {

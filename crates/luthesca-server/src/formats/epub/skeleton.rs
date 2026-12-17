@@ -194,8 +194,7 @@ fn read_skeleton_chapter(
         let extra_source = decode_text(&extra_bytes);
         let extra_rewritten =
             super::rewrite::rewrite_epub_html(&extra_source, extra_href, &spine_map);
-        let extra_ch =
-            chapter_from_html_source(&extra_rewritten, None, Some(extra_href.clone()))?;
+        let extra_ch = chapter_from_html_source(&extra_rewritten, None, Some(extra_href.clone()))?;
         if !extra_ch.html.is_empty() {
             if !chapter.html.is_empty() {
                 chapter.html.push('\n');

@@ -264,8 +264,9 @@ impl FuzzyEntry {
     fn new(row: WorkSearchRow) -> Self {
         let raw_cols = row.columns();
         let normalized: [NormalizedField; 4] = raw_cols.map(|(text, _)| NormalizedField::new(text));
-        let columns: [nucleo::Utf32String; 4] =
-            normalized.each_ref().map(|field| nucleo::Utf32String::from(field.lower.as_str()));
+        let columns: [nucleo::Utf32String; 4] = normalized
+            .each_ref()
+            .map(|field| nucleo::Utf32String::from(field.lower.as_str()));
         let lower_title = row.title.to_lowercase();
         // Budget = entry body + every owned string (ids, display strings,
         // haystacks, normalized tokens, sort key). Haystacks are charged at

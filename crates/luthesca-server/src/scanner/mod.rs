@@ -33,6 +33,7 @@
 pub mod covers;
 pub mod fallbacks;
 pub mod fd;
+pub mod series_order;
 
 pub use fd::{
     AbortedRoot, ArchiveClassification, ArchiveContainer, DiscoveredFile, EmptyRootGuard,

@@ -211,6 +211,8 @@ async fn execute(
     }
 
     let reparse_epubs = helpers::needs_epub_reparse(&state.databases.library_read).await;
+    let backfill_series_orders =
+        helpers::needs_series_order_backfill(&state.databases.library_read).await;
     let inputs = snapshot.into_scan_inputs(|path, work| {
         if reparse_epubs && helpers::is_epub_path(path) {
             return false;
@@ -316,7 +318,7 @@ async fn execute(
     let write_results: Vec<FileOutcome> =
         futures_util::stream::iter(prepared.into_iter().map(|work| {
             let state = state.clone();
-            async move { commit_prepared(&state, work).await }
+            async move { helpers::commit_prepared(&state, work).await }
         }))
         .buffer_unordered(workers)
         .collect()
@@ -399,6 +401,12 @@ async fn execute(
         }
     }
 
+    if backfill_series_orders
+        && let Err(error) = helpers::backfill_series_orders(&state.databases.scan_write).await
+    {
+        errors += 1;
+        tracing::error!(%error, "failed to backfill series orders");
+    }
     if reparse_epubs {
         helpers::finish_epub_reparse(
             &state.databases.scan_write,
@@ -535,6 +543,18 @@ struct PreparedFile {
     series_title: Option<String>,
     /// Resolved series order (metadata, else filename fallback).
     series_order: Option<f64>,
+    /// Structured volume evidence.
+    series_volume: Option<f64>,
+    /// Structured chapter evidence.
+    series_chapter: Option<f64>,
+    /// Fractional sub-chapter evidence (`c003.1` → `0.1`).
+    series_sub: Option<f64>,
+    /// Structured order kind (`chapter`/`volume`/`extra`/…).
+    series_kind: Option<String>,
+    /// Provenance of `series_order` (`metadata`/`title`/`filename`/…).
+    series_order_source: Option<String>,
+    /// Canonical lexicographic series sort key.
+    series_sort_key: Option<String>,
 }
 
 /// Stage 3a for one file: inspect the container and run the cover pipeline.
@@ -656,6 +676,12 @@ async fn prepare_file(
         series_id: None,
         series_title: None,
         series_order: None,
+        series_volume: None,
+        series_chapter: None,
+        series_sub: None,
+        series_kind: None,
+        series_order_source: None,
+        series_sort_key: None,
     })
 }
 
@@ -731,51 +757,6 @@ async fn assign_series_ids(state: &AppState, prepared: &mut [PreparedFile]) -> V
         work.series_id = ids.get(&(work.library_id.clone(), series_title)).cloned();
     }
     warnings
-}
-
-/// Stage 3c for one file: persists the prepared work row.
-async fn commit_prepared(state: &AppState, prepared: PreparedFile) -> FileOutcome {
-    let fs_path = prepared.path.to_string_lossy().into_owned();
-    let now = crate::server::services::now_ms();
-    let work = write::WorkWrite {
-        id: prepared.work_id,
-        library_id: prepared.library_id,
-        series_id: prepared.series_id,
-        series_order: prepared.series_order,
-        media_type: prepared.media_type,
-        format: prepared.inspected.format_id.to_owned(),
-        pipeline: prepared.inspected.pipeline,
-        title: prepared.title,
-        sort_title: prepared.sort_title,
-        author: prepared.inspected.author,
-        summary: prepared.inspected.summary,
-        language: prepared.inspected.language,
-        fs_path: fs_path.clone(),
-        fingerprint: prepared.fingerprint,
-        cover_id: prepared.cover_id,
-        page_count: prepared.inspected.page_count,
-        chapter_count: prepared.inspected.chapter_count,
-        chapters: prepared.inspected.chapters,
-        tags: prepared.inspected.tags,
-        isbn: prepared.inspected.isbn,
-        external_urls: prepared.inspected.external_urls,
-        added_at: now,
-        updated_at: now,
-    };
-    match write::write_work(&state.databases.scan_write, &work).await {
-        Ok(()) => FileOutcome {
-            updated: true,
-            catalogued_path: Some(fs_path),
-            error: None,
-            warnings: prepared.warnings,
-        },
-        Err(error) => FileOutcome {
-            updated: false,
-            catalogued_path: None,
-            error: Some(bounded(&format!("{error:#}"))),
-            warnings: prepared.warnings,
-        },
-    }
 }
 
 /// Publishes a non-fatal scan warning on the SSE bus.

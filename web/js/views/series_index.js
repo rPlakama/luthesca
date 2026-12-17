@@ -27,10 +27,11 @@ import {
 
 const PAGE_SIZE = 60;
 
-/** F3/F4 helper: `2 → "2"`, `13.5 → "13.5"`; drops f64 noise/sentinels. */
+/** F3/F4 helper: `2 → "2"`, `13.5 → "13.5"`; drops null/zero, f64 noise/sentinels. */
 function formatOrder(value) {
+  if (value === null || value === undefined || value === "") return null;
   const order = Number(value);
-  if (!Number.isFinite(order) || Math.abs(order) >= 1e6) return null;
+  if (!Number.isFinite(order) || order === 0 || Math.abs(order) >= 1e6) return null;
   return String(Number(order.toFixed(2)));
 }
 

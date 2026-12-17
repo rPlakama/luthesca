@@ -537,9 +537,12 @@ async fn series_detail_resolves_continue_work_across_pages() {
     }
 
     // No progress yet → continue_work is null (UI offers Start reading on works[0]).
-    let fresh = call(&app, get("/api/v1/series/s-cont?limit=1", Some(&admin.cookie)))
-        .await
-        .json();
+    let fresh = call(
+        &app,
+        get("/api/v1/series/s-cont?limit=1", Some(&admin.cookie)),
+    )
+    .await
+    .json();
     assert!(fresh["continue_work"].is_null());
 
     // Mark Chapter 001 complete → continue_work resolves Chapter 002 even though limit=1 only returned Chapter 001!
@@ -556,9 +559,12 @@ async fn series_detail_resolves_continue_work_across_pages() {
     .await;
     assert_eq!(put.status, StatusCode::OK);
 
-    let after_one = call(&app, get("/api/v1/series/s-cont?limit=1", Some(&admin.cookie)))
-        .await
-        .json();
+    let after_one = call(
+        &app,
+        get("/api/v1/series/s-cont?limit=1", Some(&admin.cookie)),
+    )
+    .await
+    .json();
     assert_eq!(after_one["continue_work"]["id"], "c-2");
 
     // Start Chapter 002 mid-way → continue_work stays on Chapter 002 (in-progress).
@@ -574,9 +580,12 @@ async fn series_detail_resolves_continue_work_across_pages() {
     )
     .await;
     assert_eq!(put2.status, StatusCode::OK);
-    let mid_two = call(&app, get("/api/v1/series/s-cont?limit=1", Some(&admin.cookie)))
-        .await
-        .json();
+    let mid_two = call(
+        &app,
+        get("/api/v1/series/s-cont?limit=1", Some(&admin.cookie)),
+    )
+    .await
+    .json();
     assert_eq!(mid_two["continue_work"]["id"], "c-2");
 
     // Complete Chapter 002 and Chapter 003 → no more chapters available, continue_work is null.
@@ -594,8 +603,11 @@ async fn series_detail_resolves_continue_work_across_pages() {
         .await;
         assert_eq!(done.status, StatusCode::OK);
     }
-    let finished = call(&app, get("/api/v1/series/s-cont?limit=1", Some(&admin.cookie)))
-        .await
-        .json();
+    let finished = call(
+        &app,
+        get("/api/v1/series/s-cont?limit=1", Some(&admin.cookie)),
+    )
+    .await
+    .json();
     assert!(finished["continue_work"].is_null());
 }

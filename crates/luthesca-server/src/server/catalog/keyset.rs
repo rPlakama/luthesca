@@ -20,6 +20,18 @@ pub(crate) const PAGE_LIMIT: i64 = 500;
 /// Default page size when `?limit=` is absent.
 pub(crate) const DEFAULT_LIMIT: i64 = 50;
 
+/// Canonical series ordering key with a legacy fallback for rows that have not
+/// been scanned/backfilled yet (fixtures and freshly migrated databases).
+///
+/// Precomputed keys are `rank|primary|secondary|kind|natural-title`; legacy
+/// rows derive the same shape from `series_order` (rank 0 numbered, rank 2
+/// unnumbered) and `sort_title`.
+pub(crate) const SERIES_ORDER_KEY_SQL: &str = "COALESCE(w.series_sort_key, \
+     CASE WHEN w.series_order IS NOT NULL THEN '0|' || printf('%012d', \
+       CAST(ROUND(CASE WHEN w.series_order < 0 THEN 0 ELSE w.series_order END * 10000) \
+       AS INTEGER)) || '|000000000000|0|' || w.sort_title \
+     ELSE '2|000000000000|000000000000|4|' || w.sort_title END)";
+
 /// The `?sort=` orderings of the catalog list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Sort {
@@ -68,18 +80,17 @@ impl Sort {
     }
 
     /// The `ORDER BY` clause (always ends with a unique tie-break).
-    pub(crate) fn order_by(self) -> &'static str {
+    pub(crate) fn order_by(self) -> String {
         match self {
-            Self::Title => "ORDER BY w.sort_title ASC, w.id ASC",
-            Self::Added => "ORDER BY w.added_at DESC, w.id DESC",
-            Self::Updated => "ORDER BY w.updated_at DESC, w.id DESC",
+            Self::Title => "ORDER BY w.sort_title ASC, w.id ASC".to_owned(),
+            Self::Added => "ORDER BY w.added_at DESC, w.id DESC".to_owned(),
+            Self::Updated => "ORDER BY w.updated_at DESC, w.id DESC".to_owned(),
             Self::Series => {
-                "ORDER BY COALESCE(s.title, '') ASC, \
-                 COALESCE(w.series_order, 1e18) ASC, w.id ASC"
+                format!("ORDER BY COALESCE(s.title, '') ASC, {SERIES_ORDER_KEY_SQL} ASC, w.id ASC")
             }
-            Self::SeriesList => "ORDER BY s.sort_title ASC, s.id ASC",
+            Self::SeriesList => "ORDER BY s.sort_title ASC, s.id ASC".to_owned(),
             Self::SeriesWorks => {
-                "ORDER BY COALESCE(w.series_order, 1e18) ASC, w.sort_title ASC, w.id ASC"
+                format!("ORDER BY {SERIES_ORDER_KEY_SQL} ASC, w.id ASC")
             }
         }
     }
@@ -92,8 +103,6 @@ pub(crate) enum Bind {
     Text(String),
     /// Integer sort key.
     Int(i64),
-    /// Floating-point series position.
-    Float(f64),
 }
 
 /// The position of the last row of a page.
@@ -168,18 +177,9 @@ pub(crate) fn decode_cursor(
         Sort::Title | Sort::SeriesList => key.first().is_some_and(Value::is_string),
         Sort::Added | Sort::Updated => key.first().and_then(Value::as_i64).is_some(),
         Sort::Series => {
-            key.first().is_some_and(Value::is_string)
-                && key
-                    .get(1)
-                    .and_then(Value::as_f64)
-                    .is_some_and(f64::is_finite)
+            key.first().is_some_and(Value::is_string) && key.get(1).is_some_and(Value::is_string)
         }
-        Sort::SeriesWorks => {
-            key.first()
-                .and_then(Value::as_f64)
-                .is_some_and(f64::is_finite)
-                && key.get(1).is_some_and(Value::is_string)
-        }
+        Sort::SeriesWorks => key.first().is_some_and(Value::is_string),
     };
     if !valid_types {
         return Err(ApiError::BadRequest("invalid cursor"));
@@ -200,8 +200,8 @@ pub(crate) fn decode_cursor(
 pub(crate) fn key_arity(sort: Sort) -> usize {
     match sort {
         Sort::Title | Sort::Added | Sort::Updated => 1,
-        Sort::Series | Sort::SeriesWorks => 2,
-        Sort::SeriesList => 1,
+        Sort::Series => 2,
+        Sort::SeriesList | Sort::SeriesWorks => 1,
     }
 }
 
@@ -248,25 +248,23 @@ pub(crate) fn keyset_clause(sort: Sort, cursor: Option<&Cursor>) -> (String, Vec
             )
         }
         Sort::Series => {
-            let (Some(Value::String(title)), Some(position), Some(id)) =
+            let (Some(Value::String(title)), Some(Value::String(key)), Some(id)) =
                 (cursor.key.first(), cursor.key.get(1), Some(&cursor.id))
             else {
                 return (String::new(), Vec::new());
             };
-            let Some(position) = position.as_f64() else {
-                return (String::new(), Vec::new());
-            };
             (
-                " AND (COALESCE(s.title, '') > ? \
-                 OR (COALESCE(s.title, '') = ? \
-                     AND (COALESCE(w.series_order, 1e18) > ? \
-                          OR (COALESCE(w.series_order, 1e18) = ? AND w.id > ?))))"
-                    .to_owned(),
+                format!(
+                    " AND (COALESCE(s.title, '') > ? \
+                     OR (COALESCE(s.title, '') = ? \
+                         AND ({SERIES_ORDER_KEY_SQL} > ? \
+                              OR ({SERIES_ORDER_KEY_SQL} = ? AND w.id > ?))))"
+                ),
                 vec![
                     Bind::Text(title.clone()),
                     Bind::Text(title.clone()),
-                    Bind::Float(position),
-                    Bind::Float(position),
+                    Bind::Text(key.clone()),
+                    Bind::Text(key.clone()),
                     Bind::Text(id.clone()),
                 ],
             )
@@ -287,25 +285,18 @@ pub(crate) fn keyset_clause(sort: Sort, cursor: Option<&Cursor>) -> (String, Vec
             )
         }
         Sort::SeriesWorks => {
-            let (Some(position), Some(Value::String(sort_title)), Some(id)) =
-                (cursor.key.first(), cursor.key.get(1), Some(&cursor.id))
+            let (Some(Value::String(key)), Some(id)) = (cursor.key.first(), Some(&cursor.id))
             else {
                 return (String::new(), Vec::new());
             };
-            let Some(position) = position.as_f64() else {
-                return (String::new(), Vec::new());
-            };
             (
-                " AND (COALESCE(w.series_order, 1e18) > ? \
-                 OR (COALESCE(w.series_order, 1e18) = ? \
-                     AND (w.sort_title > ? \
-                          OR (w.sort_title = ? AND w.id > ?))))"
-                    .to_owned(),
+                format!(
+                    " AND ({SERIES_ORDER_KEY_SQL} > ? \
+                     OR ({SERIES_ORDER_KEY_SQL} = ? AND w.id > ?))"
+                ),
                 vec![
-                    Bind::Float(position),
-                    Bind::Float(position),
-                    Bind::Text(sort_title.clone()),
-                    Bind::Text(sort_title.clone()),
+                    Bind::Text(key.clone()),
+                    Bind::Text(key.clone()),
                     Bind::Text(id.clone()),
                 ],
             )
@@ -322,7 +313,6 @@ pub(crate) fn apply_binds<'q>(
         query = match value {
             Bind::Text(text) => query.bind(text),
             Bind::Int(number) => query.bind(number),
-            Bind::Float(number) => query.bind(number),
         };
     }
     query
@@ -382,11 +372,14 @@ mod tests {
 
         let series = Cursor::new(
             Sort::Series,
-            vec![Value::String("frieren".into()), Value::from(2.0_f64)],
+            vec![
+                Value::String("frieren".into()),
+                Value::String("0|key".into()),
+            ],
             "w2",
         );
         let (clause, binds) = keyset_clause(Sort::Series, Some(&series));
-        assert!(clause.contains("COALESCE(w.series_order, 1e18) > ?"));
+        assert!(clause.contains("w.series_sort_key"));
         assert_eq!(binds.len(), 5);
 
         let series_list = Cursor::new(
@@ -398,16 +391,13 @@ mod tests {
         assert!(clause.contains("s.sort_title > ?"));
         assert_eq!(binds.len(), 3);
 
-        let series_works = Cursor::new(
-            Sort::SeriesWorks,
-            vec![Value::from(1.5_f64), Value::String("volume one".into())],
-            "w1",
-        );
+        let series_works =
+            Cursor::new(Sort::SeriesWorks, vec![Value::String("0|key".into())], "w1");
         let (clause, binds) = keyset_clause(Sort::SeriesWorks, Some(&series_works));
-        assert!(clause.contains("COALESCE(w.series_order, 1e18) > ?"));
-        assert_eq!(binds.len(), 5);
+        assert!(clause.contains("w.series_sort_key"));
+        assert_eq!(binds.len(), 3);
         assert_eq!(key_arity(Sort::SeriesList), 1);
-        assert_eq!(key_arity(Sort::SeriesWorks), 2);
+        assert_eq!(key_arity(Sort::SeriesWorks), 1);
 
         assert_eq!(
             keyset_clause(Sort::Title, None),

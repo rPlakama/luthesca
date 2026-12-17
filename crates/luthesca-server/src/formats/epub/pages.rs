@@ -53,6 +53,7 @@ pub(super) fn inspect_fixed_layout(
     work.summary = package.description.clone();
     work.series_title = package.series.clone();
     work.series_order = package.series_index;
+    work.series_number = package.series_index;
     work.page_count = u32::try_from(spine.len()).unwrap_or(u32::MAX);
     work.cover = extract_cover(&mut zip, &package, &mut budget)?;
     let mut path_to_page: HashMap<String, u32> = HashMap::new();

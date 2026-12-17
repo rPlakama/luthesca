@@ -47,15 +47,17 @@ pub(crate) async fn work_neighbors(
         }));
     };
 
-    let rows = sqlx::query(
-        "SELECT id, title FROM works \
-         WHERE series_id = ?1 \
-         ORDER BY COALESCE(series_order, 1e18) ASC, sort_title ASC, id ASC",
-    )
-    .bind(&series_id)
-    .fetch_all(&state.databases.library_read)
-    .await
-    .map_err(|e| ApiError::database("series neighbors", e))?;
+    let sql = format!(
+        "SELECT w.id, w.title FROM works w \
+         WHERE w.series_id = ?1 \
+         ORDER BY {} ASC, w.id ASC",
+        super::catalog::keyset::SERIES_ORDER_KEY_SQL
+    );
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(&series_id)
+        .fetch_all(&state.databases.library_read)
+        .await
+        .map_err(|e| ApiError::database("series neighbors", e))?;
 
     let mut siblings: Vec<(String, String)> = Vec::with_capacity(rows.len());
     for row in rows {

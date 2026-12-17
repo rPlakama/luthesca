@@ -199,8 +199,20 @@ pub(crate) struct WorkWrite {
     pub library_id: String,
     /// Resolved series id.
     pub series_id: Option<String>,
-    /// Series position.
+    /// Compatibility scalar series position.
     pub series_order: Option<f64>,
+    /// Structured volume evidence.
+    pub series_volume: Option<f64>,
+    /// Structured chapter evidence.
+    pub series_chapter: Option<f64>,
+    /// Fractional sub-chapter evidence.
+    pub series_sub: Option<f64>,
+    /// Structured position kind.
+    pub series_kind: Option<String>,
+    /// Provenance of the resolved position.
+    pub series_order_source: Option<String>,
+    /// Canonical lexicographic series sort key.
+    pub series_sort_key: Option<String>,
     /// Library media family.
     pub media_type: String,
     /// Canonical `works.format` id reported by the adapter.
@@ -280,30 +292,42 @@ pub(crate) async fn write_work(pool: &SqlitePool, work: &WorkWrite) -> Result<()
     };
 
     sqlx::query(
-        "INSERT INTO works (id, library_id, series_id, series_order, media_type, format, \
-         render_pipeline, title, sort_title, author, summary, language, isbn, fs_path, fs_inode, \
-         fs_size, fs_mtime_ns, page_count, chapter_count, cover_id, added_at, updated_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, \
-         ?18, ?19, ?20, ?21, ?22) \
+        "INSERT INTO works (id, library_id, series_id, series_order, series_volume, \
+         series_chapter, series_sub, series_kind, series_order_source, series_sort_key, \
+         media_type, format, render_pipeline, title, sort_title, author, summary, language, \
+         isbn, fs_path, fs_inode, fs_size, fs_mtime_ns, page_count, chapter_count, cover_id, \
+         added_at, updated_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, \
+         ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28) \
          ON CONFLICT(fs_path) DO UPDATE SET library_id = excluded.library_id, \
          series_id = excluded.series_id, series_order = excluded.series_order, \
+         series_volume = excluded.series_volume, series_chapter = excluded.series_chapter, \
+         series_sub = excluded.series_sub, series_kind = excluded.series_kind, \
+         series_order_source = excluded.series_order_source, \
+         series_sort_key = excluded.series_sort_key, \
          media_type = excluded.media_type, format = excluded.format, \
          render_pipeline = excluded.render_pipeline, title = excluded.title, \
          sort_title = excluded.sort_title, \
-         author = CASE WHEN ?23 THEN COALESCE(works.author, excluded.author) ELSE excluded.author END, \
-         summary = CASE WHEN ?24 THEN COALESCE(works.summary, excluded.summary) ELSE excluded.summary END, \
+         author = CASE WHEN ?29 THEN COALESCE(works.author, excluded.author) ELSE excluded.author END, \
+         summary = CASE WHEN ?30 THEN COALESCE(works.summary, excluded.summary) ELSE excluded.summary END, \
          language = excluded.language, \
          isbn = COALESCE(excluded.isbn, works.isbn), \
          fs_inode = excluded.fs_inode, fs_size = excluded.fs_size, \
          fs_mtime_ns = excluded.fs_mtime_ns, page_count = excluded.page_count, \
          chapter_count = excluded.chapter_count, \
-         cover_id = CASE WHEN ?25 THEN COALESCE(works.cover_id, excluded.cover_id) ELSE excluded.cover_id END, \
+         cover_id = CASE WHEN ?31 THEN COALESCE(works.cover_id, excluded.cover_id) ELSE excluded.cover_id END, \
          updated_at = excluded.updated_at",
     )
     .bind(&work.id)
     .bind(&work.library_id)
     .bind(work.series_id.as_deref())
     .bind(work.series_order)
+    .bind(work.series_volume)
+    .bind(work.series_chapter)
+    .bind(work.series_sub)
+    .bind(work.series_kind.as_deref())
+    .bind(work.series_order_source.as_deref())
+    .bind(work.series_sort_key.as_deref())
     .bind(&work.media_type)
     .bind(&work.format)
     .bind(work.pipeline.as_str())

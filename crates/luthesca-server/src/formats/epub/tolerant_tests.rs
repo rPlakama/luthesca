@@ -322,10 +322,17 @@ fn epub_groups_continuation_and_illustration_spine_items_under_toc_chapters() {
     ]));
 
     let book = parse_epub_book(file.path()).expect("parse grouped epub");
-    assert_eq!(book.chapters.len(), 2, "only the 2 real TOC chapters should be listed");
+    assert_eq!(
+        book.chapters.len(),
+        2,
+        "only the 2 real TOC chapters should be listed"
+    );
     assert_eq!(book.chapters[0].title.as_deref(), Some("Arc 8 Chapter 16"));
     assert!(book.chapters[0].html.contains("Chapter 16 prose."));
-    assert!(book.chapters[0].html.contains("<img"), "trailing illustration merged into ch 16");
+    assert!(
+        book.chapters[0].html.contains("<img"),
+        "trailing illustration merged into ch 16"
+    );
     assert_eq!(book.chapters[1].title.as_deref(), Some("Arc 8 Chapter 17"));
     assert!(book.chapters[1].html.contains("Chapter 17 part one."));
     assert!(book.chapters[1].html.contains("Chapter 17 part two."));
@@ -335,7 +342,9 @@ fn epub_groups_continuation_and_illustration_spine_items_under_toc_chapters() {
         .enable_all()
         .build()
         .expect("runtime");
-    let inspected = runtime.block_on(adapter.inspect(file.path())).expect("inspect");
+    let inspected = runtime
+        .block_on(adapter.inspect(file.path()))
+        .expect("inspect");
     assert_eq!(inspected.chapter_count, 2);
     let record = WorkRecord::new("w", "epub", RenderPipeline::Text, file.path());
     let cached_ch2 = runtime

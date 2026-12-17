@@ -471,6 +471,10 @@ pub struct InspectedWork {
     pub series_title: Option<String>,
     /// Position within the series (`series_order`), if declared.
     pub series_order: Option<f32>,
+    /// Declared series number (ComicInfo `Number`, EPUB/FB2 series index).
+    pub series_number: Option<f32>,
+    /// Declared volume (ComicInfo `Volume`, when distinct from the number).
+    pub series_volume: Option<f32>,
     /// Short description/summary (plain text, not sanitized HTML).
     pub summary: Option<String>,
     /// BCP-47-ish language tag from container metadata.
@@ -512,6 +516,8 @@ impl InspectedWork {
             author: None,
             series_title: None,
             series_order: None,
+            series_number: None,
+            series_volume: None,
             summary: None,
             language: None,
             page_count: 0,

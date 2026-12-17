@@ -419,11 +419,17 @@ fn inspect_archive(path: &Path, probes: &ProbeCache) -> FormatResult<InspectedWo
     if let Some(info) = comic_info {
         work.author = info.writer.clone().filter(|author| !author.is_empty());
         work.series_title = info.series.clone().filter(|series| !series.is_empty());
-        work.series_order = info
+        let number = info
             .number
             .as_deref()
-            .or(info.volume.as_deref())
             .and_then(|number| number.trim().parse::<f32>().ok());
+        let volume = info
+            .volume
+            .as_deref()
+            .and_then(|volume| volume.trim().parse::<f32>().ok());
+        work.series_number = number;
+        work.series_volume = volume;
+        work.series_order = number.or(volume);
         work.summary = info.summary.clone().filter(|summary| !summary.is_empty());
         work.tags = info.tag_list();
         work.language = info.language_tag();

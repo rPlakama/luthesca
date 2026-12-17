@@ -258,6 +258,7 @@ impl TextBook {
         work.author = self.author.clone();
         work.series_title = self.series.clone();
         work.series_order = self.series_index;
+        work.series_number = self.series_index;
         work.summary = self.summary.clone();
         work.language = self.language.clone();
         work.chapter_count = u32::try_from(self.chapters.len()).unwrap_or(u32::MAX);

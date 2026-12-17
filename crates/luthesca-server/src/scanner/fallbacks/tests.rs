@@ -375,6 +375,19 @@ fn filename_order_parses_every_documented_example() {
         ("cap. 9.cbz", 9.0, SeriesOrderKind::Chapter),
         // Decimals keep their place value.
         ("Volume 1.5.cbz", 1.5, SeriesOrderKind::Volume),
+        // Leading scanlation-style chapter markers outrank embedded volumes.
+        (
+            "c003.1 - Volume 1 Extras.cbz",
+            3.1,
+            SeriesOrderKind::Chapter,
+        ),
+        ("c001: Dreams of Sound.cbz", 1.0, SeriesOrderKind::Chapter),
+        ("c019.1 - Vol. 1.cbz", 19.1, SeriesOrderKind::Chapter),
+        (
+            "c017 Chapter 17 - Volume 6 {f}.cbz",
+            17.0,
+            SeriesOrderKind::Chapter,
+        ),
     ];
     for (filename, order, kind) in cases {
         assert_eq!(
@@ -387,7 +400,7 @@ fn filename_order_parses_every_documented_example() {
 
 #[test]
 fn filename_order_never_uses_caps_ranges_or_invents_numbers() {
-    let cases: [(&str, Option<f64>); 12] = [
+    let cases: [(&str, Option<f64>); 13] = [
         // §5.2: `[Caps. A-B]` ranges are evidence only and never an order.
         ("JoJolion [Caps. 001 - 005].cbr", None),
         ("JoJolion [Caps. 100-104].cbr", None),
@@ -403,6 +416,8 @@ fn filename_order_never_uses_caps_ranges_or_invents_numbers() {
         ("Chapter.cbz", None),
         ("Ch. Special.cbz", None),
         ("Volume One.cbz", None),
+        // `c` followed by digits inside a word is not a chapter marker.
+        ("C3PO.cbz", None),
     ];
     for (filename, expected) in cases {
         assert_eq!(
@@ -457,35 +472,80 @@ fn filename_order_strips_only_known_media_extensions() {
 fn series_order_precedence_prefers_metadata_then_filename_for_series_works() {
     // Container metadata wins over the filename fallback.
     assert_eq!(
-        resolve_series_order("manga", Some(7.0), true, "Chapter 003.cbz"),
+        resolve_series_order("manga", Some(7.0), true, "Chapter 003.cbz", ""),
         Some(7.0)
     );
     // Filename fallback only for manga/novel works that belong to a series.
     assert_eq!(
-        resolve_series_order("manga", None, true, "Chapter 007.cbz"),
+        resolve_series_order("manga", None, true, "Chapter 007.cbz", ""),
         Some(7.0)
     );
     assert_eq!(
-        resolve_series_order("novel", None, true, "Volume 3.epub"),
+        resolve_series_order("novel", None, true, "Volume 3.epub", ""),
         Some(3.0)
     );
     assert_eq!(
-        resolve_series_order("manga", None, false, "Chapter 007.cbz"),
+        resolve_series_order("manga", None, false, "Chapter 007.cbz", ""),
         None
     );
     // Books never get an invented order…
     assert_eq!(
-        resolve_series_order("book", None, true, "Volume 3.epub"),
+        resolve_series_order("book", None, true, "Volume 3.epub", ""),
         None
     );
     // …but a declared order survives even without a series (legacy behaviour).
     assert_eq!(
-        resolve_series_order("book", Some(2.5), false, "Volume 3.epub"),
+        resolve_series_order("book", Some(2.5), false, "Volume 3.epub", ""),
         Some(2.5)
     );
     // No filename number → no order.
     assert_eq!(
-        resolve_series_order("novel", None, true, "Standalone.epub"),
+        resolve_series_order("novel", None, true, "Standalone.epub", ""),
         None
+    );
+}
+
+#[test]
+fn explicit_c_chapter_markers_outrank_embedded_volume_metadata() {
+    // The adapter collapses ComicInfo Volume into `declared`; the leading
+    // `cNNN.M` chapter marker in the title or filename is the better order.
+    assert_eq!(
+        resolve_series_order(
+            "manga",
+            Some(1.0),
+            true,
+            "Volume 1 Extras.cbz",
+            "c003.1: Volume 1 Extras",
+        ),
+        Some(3.1)
+    );
+    assert_eq!(
+        resolve_series_order(
+            "manga",
+            Some(6.0),
+            true,
+            "Chapter 17 - Volume 6 {f}.cbz",
+            "c017: Chapter 17 - Volume 6 {f}",
+        ),
+        Some(17.0)
+    );
+    assert_eq!(
+        resolve_series_order(
+            "manga",
+            Some(1.0),
+            true,
+            "c019.1 - Vol. 1.cbz",
+            "c019.1: Vol. 1",
+        ),
+        Some(19.1)
+    );
+    assert_eq!(
+        resolve_series_order("manga", None, true, "c001.cbz", "c001: Dreams of Sound"),
+        Some(1.0)
+    );
+    // The override only applies to series works; books keep declared metadata.
+    assert_eq!(
+        resolve_series_order("book", Some(2.5), false, "c003.1.cbz", "c003.1: Extra"),
+        Some(2.5)
     );
 }
