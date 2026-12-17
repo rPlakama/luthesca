@@ -7,54 +7,63 @@
  */
 
 import { admin } from "../api.js";
-import { badge, button, clear, h } from "./ui.js";
+import { badge, button, clear, h, svg } from "./ui.js";
 import { openMetadataMatchDialog } from "./metadata_match_dialog.js";
 
 /** Opens the cherry-pick review pop-up for one item awaiting review. */
 export function openMetadataReviewDialog({
   item,
   minThreshold = 0.4,
+  autoSearchIfEmpty = false,
   ctx,
   trigger = null,
   onResolved = null,
 }) {
   const { target_kind: targetKind, target_id: targetId, title, author, media_type: mediaType } = item;
   const dialog = h("dialog", {
-    class: "dialog meta-match-dialog meta-review-dialog",
+    class: "dialog meta-review-dialog",
     attrs: { "aria-label": `Review matches for ${title}` },
   });
 
-  const closeBtn = button("Close", { variant: "text", icon: "close" });
-  closeBtn.type = "button";
-  closeBtn.addEventListener("click", () => dialog.close());
+  const subtitle = h("p", {
+    class: "meta-review__subtitle",
+    text: `${targetKind === "series" ? "Series" : "Work"} · ${mediaType || "unknown"} · matches ≥ ${Math.round(minThreshold * 100)}%`,
+  });
+
+  const headerCloseBtn = h("button", {
+    class: "icon-button",
+    type: "button",
+    attrs: { "aria-label": "Close dialog" },
+  }, svg("close"));
+  headerCloseBtn.addEventListener("click", () => dialog.close());
 
   const header = h("div", { class: "dialog__header" },
-    h("div", {},
-      h("h2", { class: "dialog__title", text: `Review: ${title}` }),
-      h("p", {
-        class: "field__hint",
-        text: `${targetKind === "series" ? "Series" : "Work"} · ${mediaType || "unknown"} · showing matches ≥ ${Math.round(minThreshold * 100)}%`,
-      }),
+    h("div", { class: "meta-review__heading-wrap" },
+      h("h2", { class: "dialog__heading", text: `Review: ${title}` }),
+      subtitle,
     ),
-    closeBtn,
+    headerCloseBtn,
   );
 
   // Field apply options (mirrors metadata_match_dialog.js)
-  const fieldCover = h("input", { type: "checkbox" });
-  fieldCover.checked = true;
-  const fieldSummary = h("input", { type: "checkbox" });
-  fieldSummary.checked = true;
-  const fieldTags = h("input", { type: "checkbox" });
-  fieldTags.checked = true;
-  const fieldAuthor = h("input", { type: "checkbox" });
-  fieldAuthor.checked = true;
-  const fieldRow = h("div", { class: "cluster meta-match__fields" },
-    h("span", { class: "field__hint", text: "Apply fields:" }),
-    h("label", {}, fieldCover, " Cover"),
-    h("label", {}, fieldSummary, " Description"),
-    h("label", {}, fieldTags, " Tags"),
-    h("label", {}, fieldAuthor, " Author"),
+  const makeCheck = () => {
+    const input = h("input", { class: "meta-review__check", type: "checkbox" });
+    input.checked = true;
+    return input;
+  };
+  const fieldCover = makeCheck();
+  const fieldSummary = makeCheck();
+  const fieldTags = makeCheck();
+  const fieldAuthor = makeCheck();
+  const fieldRow = h("div", { class: "meta-review__fields" },
+    h("span", { class: "meta-review__fields-label", text: "Apply fields" }),
+    h("label", { class: "meta-review__check-label" }, fieldCover, "Cover"),
+    h("label", { class: "meta-review__check-label" }, fieldSummary, "Description"),
+    h("label", { class: "meta-review__check-label" }, fieldTags, "Tags"),
+    h("label", { class: "meta-review__check-label" }, fieldAuthor, "Author"),
   );
+
+  const controls = h("div", { class: "meta-review__controls" }, fieldRow);
 
   const researchBtn = button("Re-search live", { variant: "outlined", icon: "refresh" });
   researchBtn.type = "button";
@@ -73,10 +82,18 @@ export function openMetadataReviewDialog({
       onApplied: onResolved,
     });
   });
+  const footerCloseBtn = button("Close", { variant: "text" });
+  footerCloseBtn.type = "button";
+  footerCloseBtn.addEventListener("click", () => dialog.close());
 
-  const toolbar = h("div", { class: "cluster meta-review__toolbar" }, fieldRow, h("div", { class: "cluster" }, researchBtn, manualBtn));
-  const statusLine = h("p", { class: "field__hint", text: "Loading candidate matches…" });
-  const listHost = h("div", { class: "meta-review-list" });
+  const actions = h("div", { class: "dialog__actions meta-review__actions" },
+    h("div", { class: "cluster" }, researchBtn, manualBtn),
+    footerCloseBtn,
+  );
+
+  const statusLine = h("p", { class: "meta-review__status", text: "Loading candidate matches…" });
+  const listHost = h("div", { class: "meta-review-list", attrs: { role: "list" } });
+  const body = h("div", { class: "dialog__body meta-review__body" }, statusLine, listHost);
 
   let activeThreshold = minThreshold;
 
@@ -115,6 +132,9 @@ export function openMetadataReviewDialog({
     const pct = Math.round(Math.max(0, Math.min(1, Number(cand.confidence ?? 0))) * 100);
     const pctVariant = pct >= 80 ? "primary" : (pct >= 60 ? "tonal" : "");
 
+    const pctBadge = badge(`${pct}%`, pctVariant);
+    pctBadge.classList.add("meta-review-row__pct");
+
     const chooseBtn = button("Choose", { variant: "tonal", icon: "check" });
     chooseBtn.type = "button";
     chooseBtn.addEventListener("click", async () => {
@@ -148,31 +168,20 @@ export function openMetadataReviewDialog({
       }
     });
 
-    return h("div", { class: "meta-review-row" },
+    return h("div", { class: "meta-review-row", attrs: { role: "listitem" } },
       thumb,
       h("div", { class: "meta-review-row__title-cell" },
-        h("strong", { class: "meta-review-row__title", text: cand.title || "Untitled" }),
+        h("strong", { class: "meta-review-row__title", text: cand.title || "Untitled", attrs: { title: cand.title || "" } }),
         h("span", { class: "meta-review-row__provider field__hint", text: cand.provider }),
       ),
       h("span", { class: "meta-review-row__chapters", text: chaptersText }),
       h("span", { class: "meta-review-row__year", text: yearText }),
-      badge(`${pct}%`, pctVariant),
+      pctBadge,
       chooseBtn,
     );
   }
 
-  async function loadCached() {
-    statusLine.textContent = "Loading cached candidate matches…";
-    try {
-      const res = await admin.metadata.review.get(targetKind, targetId, { signal: ctx.signal });
-      if (typeof res?.min_threshold === "number") activeThreshold = res.min_threshold;
-      renderCandidates(res?.candidates ?? []);
-    } catch (err) {
-      statusLine.textContent = err?.message || "Could not load candidate matches.";
-    }
-  }
-
-  researchBtn.addEventListener("click", async () => {
+  async function runLiveSearch() {
     researchBtn.disabled = true;
     statusLine.textContent = "Searching enabled providers live…";
     try {
@@ -183,13 +192,38 @@ export function openMetadataReviewDialog({
       }, { signal: ctx.signal });
       renderCandidates(res?.candidates ?? []);
     } catch (err) {
-      statusLine.textContent = err?.message || "Live search failed.";
+      if (err?.name !== "AbortError") statusLine.textContent = err?.message || "Live search failed.";
     } finally {
       researchBtn.disabled = false;
     }
-  });
+  }
 
-  dialog.append(header, toolbar, statusLine, listHost);
+  async function loadCached() {
+    statusLine.textContent = "Loading cached candidate matches…";
+    try {
+      const res = await admin.metadata.review.get(targetKind, targetId, { signal: ctx.signal });
+      if (typeof res?.min_threshold === "number") {
+        activeThreshold = res.min_threshold;
+        subtitle.textContent = `${targetKind === "series" ? "Series" : "Work"} · ${mediaType || "unknown"} · matches ≥ ${Math.round(activeThreshold * 100)}%`;
+      }
+      const cached = Array.isArray(res?.candidates) ? res.candidates : [];
+      if (autoSearchIfEmpty && Number(res?.total_cached ?? 0) === 0 && cached.length === 0) {
+        await runLiveSearch();
+        return;
+      }
+      renderCandidates(cached);
+    } catch (err) {
+      if (autoSearchIfEmpty) {
+        await runLiveSearch();
+        return;
+      }
+      if (err?.name !== "AbortError") statusLine.textContent = err?.message || "Could not load candidate matches.";
+    }
+  }
+
+  researchBtn.addEventListener("click", () => void runLiveSearch());
+
+  dialog.append(header, controls, body, actions);
   dialog.addEventListener("close", () => {
     dialog.remove();
     if (trigger && typeof trigger.focus === "function") trigger.focus();

@@ -18,6 +18,7 @@
 import { api } from "../api.js";
 import { createGeneratedCover } from "./generated_cover.js";
 import { openMetadataMatchDialog } from "./metadata_match_dialog.js";
+import { openMetadataReviewDialog } from "./metadata_review_dialog.js";
 import { applyWorkPalette, resetThemePalette } from "./wasm-client.js";
 import {
   buildChapterRowLink,
@@ -37,6 +38,7 @@ import {
   loadingSkeletonGrid,
   mediaTypeLabel,
   pct,
+  splitButtonMenu,
   svg,
 } from "./ui.js";
 
@@ -288,26 +290,31 @@ export async function renderSeriesDetail(ctx) {
       attrs: { "aria-label": `About ${series.title}` },
     });
     const heroActions = h("div", { class: "series-hero__actions" });
-    if (ctx.account?.role === "admin") {
-      const identifyBtn = h("button", {
-        class: "button button--outlined",
-        type: "button",
-      }, svg("search", "md-icon"), h("span", { text: "Identify / Match" }));
-      identifyBtn.addEventListener("click", () => {
-        openMetadataMatchDialog({
-          targetKind: "series",
-          targetId: series.id,
-          title: series.title,
-          author: series.author || "",
-          mediaType: series.mediaTypes?.[0] || "manga",
-          metadataLocked: series.metadataLocked,
-          ctx,
-          trigger: identifyBtn,
-          onApplied: () => ctx.rerender?.(),
-        });
-      });
-      heroActions.append(identifyBtn);
-    }
+    const isAdmin = ctx.account?.role === "admin";
+    const openSeriesReview = (trigger) => openMetadataReviewDialog({
+      item: {
+        target_kind: "series",
+        target_id: series.id,
+        title: series.title,
+        author: series.author || "",
+        media_type: series.mediaTypes?.[0] || "manga",
+      },
+      autoSearchIfEmpty: true,
+      ctx,
+      trigger,
+      onResolved: () => ctx.rerender?.(),
+    });
+    const openSeriesIdentify = (trigger) => openMetadataMatchDialog({
+      targetKind: "series",
+      targetId: series.id,
+      title: series.title,
+      author: series.author || "",
+      mediaType: series.mediaTypes?.[0] || "manga",
+      metadataLocked: series.metadataLocked,
+      ctx,
+      trigger,
+      onApplied: () => ctx.rerender?.(),
+    });
     aside.append(buildHero(series, heroActions));
     const main = h("section", {
       class: "series-layout__main",
@@ -355,6 +362,16 @@ export async function renderSeriesDetail(ctx) {
     function syncContinueAction() {
       const target = resolveContinueTarget(rendered, continueWork, { mutated: progressMutated });
       if (!target) {
+        if (isAdmin) {
+          heroActions.hidden = false;
+          const reviewBtn = h("button", {
+            class: "button button--outlined",
+            type: "button",
+          }, svg("search"), h("span", { text: "Review metadata match" }));
+          reviewBtn.addEventListener("click", () => openSeriesReview(reviewBtn));
+          heroActions.replaceChildren(reviewBtn);
+          return;
+        }
         heroActions.hidden = true;
         heroActions.replaceChildren();
         return;
@@ -366,6 +383,41 @@ export async function renderSeriesDetail(ctx) {
       const detailHint = mode === "continue"
         ? (progressPct > 0 ? `${work.title} · ${progressPct}%` : work.title)
         : work.title;
+      const hint = h("span", { class: "muted series-hero__continue-hint", text: detailHint });
+
+      if (isAdmin) {
+        const split = splitButtonMenu({
+          id: `series-continue-menu-${series.id}`,
+          variant: "filled",
+          size: "m",
+          className: "series-hero__continue",
+          groupLabel: "Series actions",
+          triggerLabel: "More series actions",
+          menuLabel: "Series actions",
+          mainLabel: label,
+          mainIcon: "play",
+          onMainClick: () => ctx.navigate?.(readerHrefForWork(work)),
+          items: [
+            {
+              value: "review_metadata",
+              label: "Review / match metadata",
+              icon: "search",
+              onSelect: () => openSeriesReview(split.triggerBtn),
+            },
+            {
+              value: "manual_identify",
+              label: "Manual identify / lock…",
+              icon: "settings",
+              onSelect: () => openSeriesIdentify(split.triggerBtn),
+            },
+          ],
+        });
+        split.mainBtn.setAttribute("aria-label", `${label}: ${detailHint}`);
+        split.mainBtn.title = detailHint;
+        heroActions.replaceChildren(split.owner, hint);
+        return;
+      }
+
       const btn = h("button", {
         class: "button button--filled series-hero__continue",
         type: "button",
@@ -375,7 +427,6 @@ export async function renderSeriesDetail(ctx) {
         },
       }, svg("play"), h("span", { text: label }));
       btn.addEventListener("click", () => ctx.navigate?.(readerHrefForWork(work)));
-      const hint = h("span", { class: "muted series-hero__continue-hint", text: detailHint });
       heroActions.replaceChildren(btn, hint);
     }
 
