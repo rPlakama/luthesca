@@ -24,6 +24,10 @@
 .ao3-browse-sidebar {
   position: sticky;
   inset-block-start: 16px;
+  max-block-size: calc(100dvh - 88px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
   min-inline-size: 0;
 }
 
@@ -83,7 +87,15 @@
   .ao3-browse-sidebar,
   .ao3-filter-sidebar {
     position: static;
+    max-block-size: none;
+    overflow-y: visible;
     order: -1;
+  }
+
+  .ao3-filter-actions {
+    position: static;
+    margin-block-end: 0;
+    padding-block-end: 0;
   }
 
   .ao3-filter-drawer-toggle {
@@ -214,12 +226,17 @@
 }
 
 .ao3-filter-actions {
+  position: sticky;
+  inset-block-end: -16px;
+  z-index: 2;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  padding-block-start: 8px;
+  margin-block-end: -16px;
+  padding-block: 10px 16px;
   border-block-start: 1px solid var(--md-sys-color-outline-variant);
+  background: var(--md-sys-color-surface-container-low);
 }
 
 .ao3-filter-actions .button--filled {
