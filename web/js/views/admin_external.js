@@ -126,7 +126,7 @@ function textField({ id, label, value, type = "text", placeholder = "", hint = "
   return { wrapper, input };
 }
 
-export async function renderAdminExternal({ panel, ctx }) {
+export async function renderAdminExternal({ panel, ctx, addDisposer }) {
   clear(panel);
   panel.append(h("p", { class: "muted", text: "Loading external integration settings…" }));
 
@@ -139,7 +139,7 @@ export async function renderAdminExternal({ panel, ctx }) {
     panel.append(errorState({
       title: "Could not load external settings",
       text: errorText(error),
-      onRetry: () => renderAdminExternal({ panel, ctx }),
+      onRetry: () => renderAdminExternal({ panel, ctx, addDisposer }),
     }));
     return;
   }

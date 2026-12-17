@@ -18,7 +18,7 @@
 import { api } from "../api.js";
 import { createGeneratedCover } from "./generated_cover.js";
 import { openMetadataMatchDialog } from "./metadata_match_dialog.js";
-import { applyPalette } from "./wasm-client.js";
+import { applyWorkPalette, resetThemePalette } from "./wasm-client.js";
 import {
   buildChapterRowLink,
   buildRowOverflowMenu,
@@ -272,8 +272,12 @@ export async function renderSeriesDetail(ctx) {
     );
     if (!series) throw new Error("empty response");
     ctx.setTitle(series.title);
+    let paletteHandle = null;
     if (series.palette) {
-      applyPalette(series.palette);
+      applyWorkPalette(series).then((handle) => {
+        paletteHandle = handle;
+      }).catch(() => {});
+      ctx.onCleanup?.(() => resetThemePalette(paletteHandle));
     }
     view.replaceChildren(crumbs);
     const page = h("div", { class: "page" });
