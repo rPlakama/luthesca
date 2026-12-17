@@ -590,6 +590,7 @@ export const ao3 = {
   list: (kind, query = {}, opts = {}) => requestData(`/ao3/lists/${enc(kind)}`, { ...opts, query }),
   work: (workId, opts = {}) => requestData(`/ao3/works/${enc(workId)}`, opts),
   chapter: (workId, idx, opts = {}) => requestData(`/ao3/works/${enc(workId)}/chapters/${enc(idx)}`, opts),
+  fetchImage: (workId, url, opts = {}) => post("/ao3/images/fetch", { work_id: workId, url }, opts),
   saveProgress: (workId, payload, opts = {}) => requestData(`/ao3/works/${enc(workId)}/progress`, { ...opts, method: "PUT", body: payload, keepalive: true }),
   comments: (workId, query = {}, opts = {}) => requestData(`/ao3/works/${enc(workId)}/comments`, { ...opts, query }),
   postComment: (workId, payload, opts = {}) => post(`/ao3/works/${enc(workId)}/comments`, payload, opts),

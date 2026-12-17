@@ -539,6 +539,10 @@ export async function renderAo3Reader(ctx) {
       initialAnchor,
       signal: ctx.signal,
       fetch: ao3ReaderFetch,
+      onFetchImage: async (url) => {
+        const res = await api.ao3.fetchImage(work.id, url);
+        return res?.url ?? null;
+      },
       onPrefs: (patch) => {
         if (ctx.account && patch && typeof patch === "object") {
           ctx.account.prefs = {

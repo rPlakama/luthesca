@@ -270,16 +270,23 @@ function renderIllustrationFallback(wrapper, state, imgs, reader, onRetry) {
   }
   clearNode(box);
   const offline = reader?.opts?.isOnline ? !reader.opts.isOnline() : (typeof navigator !== "undefined" && navigator.onLine === false);
+  const canManualFetch = typeof reader?.opts?.onFetchImage === "function"
+    && imgs.some((el) => {
+      const src = el.dataset?.origSrc || el.getAttribute?.("src") || "";
+      return /^https?:\/\//i.test(src);
+    });
   const label = state === "loading"
-    ? "Loading illustration…"
-    : (offline ? "Image unavailable offline" : "Image unavailable");
+    ? (canManualFetch ? "Fetching image…" : "Loading illustration…")
+    : (offline
+      ? "Image unavailable offline"
+      : (canManualFetch ? "External image not fetched" : "Image unavailable"));
   box.append(element("p", { class: "novel-illustration-fallback__label", text: label }));
   const alt = imgs.map((el) => (el.getAttribute?.("alt") ?? "").trim()).find(Boolean) ?? "";
   if (alt) box.append(element("p", { class: "novel-illustration-fallback__alt", text: alt }));
   if (state === "error") {
     const retry = element("button", {
       class: "novel-illustration-fallback__retry",
-      text: "Retry",
+      text: canManualFetch && !offline ? "Fetch" : "Retry",
       attrs: { type: "button" },
     });
     retry.addEventListener("click", (event) => {
@@ -317,14 +324,34 @@ function decorateIllustrationBlock(wrapper, reader) {
     if (reader.phase === "ready" || reader.phase === "restoring") reader.scheduleRelayout();
   };
 
-  const retryAll = () => {
+  const retryAll = async () => {
     wrapper.dataset.imgState = "loading";
     renderIllustrationFallback(wrapper, "loading", imgs, reader, retryAll);
+    const fetchHook = typeof reader?.opts?.onFetchImage === "function" ? reader.opts.onFetchImage : null;
+    let failedManual = false;
     for (const img of imgs) {
       const orig = img.dataset.origSrc || img.getAttribute("src") || img.src;
       if (!orig) continue;
       img.dataset.origSrc = orig;
-      img.src = retryImageUrl(orig);
+      if (fetchHook && /^https?:\/\//i.test(orig)) {
+        try {
+          const cachedUrl = await fetchHook(orig);
+          if (cachedUrl) {
+            img.dataset.origSrc = cachedUrl;
+            img.src = cachedUrl;
+            continue;
+          }
+          failedManual = true;
+        } catch {
+          failedManual = true;
+        }
+      } else {
+        img.src = retryImageUrl(orig);
+      }
+    }
+    if (failedManual && !reader?.disposed) {
+      wrapper.dataset.imgState = "error";
+      renderIllustrationFallback(wrapper, "error", imgs, reader, retryAll);
     }
   };
 

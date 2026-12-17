@@ -896,6 +896,75 @@ impl Ao3Service {
         load_cached_image(self.db.pool(), hash).await
     }
 
+    /// Manually fetches and caches a single author-embedded image for a cached
+    /// AO3 work using the SSRF-guarded `ImageFetcher`, and rewrites its `<img src>`
+    /// in `ao3_chapters` and `ao3_works` so future reads serve it from cache.
+    pub async fn fetch_and_cache_image(&self, work_id: &str, raw_url: &str) -> Result<String> {
+        let cfg = self.ensure_enabled()?;
+        let trimmed = raw_url.trim();
+        if trimmed.is_empty() || trimmed.len() > crate::consts::IMAGE_MAX_URL_CHARS {
+            return Err(Ao3Error::Validation("invalid image URL".into()));
+        }
+        let base_url = cfg.normalized_base_url();
+        let referer = format!("{base_url}/works/{work_id}");
+        let fetcher = ImageFetcher::new(&cfg.user_agent);
+        let cached = fetcher.fetch(trimmed, &referer).await?;
+        crate::images::save_cached_image(self.db.pool(), trimmed, &cached).await?;
+
+        let mut map = HashMap::new();
+        map.insert(trimmed.to_string(), cached.hash.clone());
+
+        // Rewrite cached chapter HTML & work summary so future opens use the local copy.
+        type ChapterHtmlRow = (i64, String, Option<String>, Option<String>, Option<String>);
+        let ch_rows: Vec<ChapterHtmlRow> = sqlx::query_as(
+            "SELECT chapter_idx, body_html, summary_html, notes_before_html, notes_after_html \
+             FROM ao3_chapters WHERE work_id = ?",
+        )
+        .bind(work_id)
+        .fetch_all(self.db.pool())
+        .await
+        .unwrap_or_default();
+        for (idx, body, sum, before, after) in ch_rows {
+            let new_body = rewrite_image_srcs(&body, &map);
+            let new_sum = sum.as_deref().map(|s| rewrite_image_srcs(s, &map));
+            let new_before = before.as_deref().map(|s| rewrite_image_srcs(s, &map));
+            let new_after = after.as_deref().map(|s| rewrite_image_srcs(s, &map));
+            if new_body != body || new_sum != sum || new_before != before || new_after != after {
+                let _ = sqlx::query(
+                    "UPDATE ao3_chapters \
+                     SET body_html = ?, summary_html = ?, notes_before_html = ?, notes_after_html = ? \
+                     WHERE work_id = ? AND chapter_idx = ?",
+                )
+                .bind(&new_body)
+                .bind(&new_sum)
+                .bind(&new_before)
+                .bind(&new_after)
+                .bind(work_id)
+                .bind(idx)
+                .execute(self.db.pool())
+                .await;
+            }
+        }
+        if let Ok(Some(Some(work_sum))) = sqlx::query_scalar::<_, Option<String>>(
+            "SELECT summary_html FROM ao3_works WHERE work_id = ?",
+        )
+        .bind(work_id)
+        .fetch_optional(self.db.pool())
+        .await
+        {
+            let new_sum = rewrite_image_srcs(&work_sum, &map);
+            if new_sum != work_sum {
+                let _ = sqlx::query("UPDATE ao3_works SET summary_html = ? WHERE work_id = ?")
+                    .bind(&new_sum)
+                    .bind(work_id)
+                    .execute(self.db.pool())
+                    .await;
+            }
+        }
+
+        Ok(cached.hash)
+    }
+
     /// Saves reading progress for `(account_id, work_id)`.
     pub async fn save_progress(
         &self,

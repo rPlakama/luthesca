@@ -11,9 +11,17 @@ mod runtime;
 mod translate;
 mod writes;
 
-use axum::Router;
-use luthesca_ao3::{Ao3Error, CachedWorksFilter, LiveSearchQuery};
+use std::sync::Arc;
 
+use axum::Router;
+use axum::extract::{Extension, Json};
+use axum::routing::post;
+use luthesca_ao3::{Ao3Error, CachedWorksFilter, LiveSearchQuery};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::auth::Authenticated;
+use super::services::Services;
 use super::{ApiError, AppState};
 
 pub use runtime::{Ao3ConfigPatch, Ao3ConfigView, Ao3Runtime, FeaturesView};
@@ -21,12 +29,35 @@ pub use runtime::{Ao3ConfigPatch, Ao3ConfigView, Ao3Runtime, FeaturesView};
 /// Complete AO3 + Admin External AO3 router.
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route("/api/v1/ao3/images/fetch", post(fetch_image))
         .merge(admin::router())
         .merge(handoff::router())
         .merge(read::router())
         .merge(author::router())
         .merge(writes::router())
         .merge(translate::router())
+}
+
+#[derive(Debug, Deserialize)]
+struct FetchImageBody {
+    work_id: String,
+    url: String,
+}
+
+async fn fetch_image(
+    Extension(services): Extension<Arc<Services>>,
+    Authenticated(_session): Authenticated,
+    Json(body): Json<FetchImageBody>,
+) -> Result<Json<Value>, ApiError> {
+    let svc = services.ao3.service().await?;
+    let hash = svc
+        .fetch_and_cache_image(body.work_id.trim(), body.url.trim())
+        .await
+        .map_err(|e| map_ao3_error("ao3 fetch image", e))?;
+    Ok(Json(json!({
+        "hash": hash,
+        "url": format!("/api/v1/ao3/images/{hash}"),
+    })))
 }
 
 /// Maps typed `luthesca_ao3::Ao3Error` values to redaction-safe `ApiError`s.
