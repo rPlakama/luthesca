@@ -218,7 +218,7 @@ impl Ao3Service {
         let cfg = self.config();
         let mode = SolverMode::parse_str(&cfg.flaresolverr_mode);
         let status = match self.solver_client(&cfg) {
-            Ok(solver) => solver.probe().await,
+            Ok((solver, _)) => solver.probe().await,
             Err(err) => {
                 let mut gate = self.solver_gate.lock().await;
                 gate.record_failure(&err.to_string());

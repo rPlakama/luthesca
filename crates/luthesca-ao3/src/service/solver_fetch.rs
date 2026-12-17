@@ -22,17 +22,19 @@ use super::Ao3Service;
 /// Clearance lifetime (30 minutes) matching Cloudflare's typical `cf_clearance` window.
 const CLEARANCE_TTL_SECS: i64 = 30 * 60;
 
-/// Cached [`Solver`] bound to one FlareSolverr config, so its named browser
-/// session state survives across requests instead of being recreated each time.
+/// Cached [`Solver`] bound to one FlareSolverr config + AO3 mirror origin, so
+/// its named browser session state survives across requests on the same mirror
+/// and resets automatically when the admin switches AO3 mirrors.
 pub(super) struct CachedSolver {
     url: String,
     allow_remote: bool,
     mode: SolverMode,
+    base_url: String,
     solver: Arc<Solver>,
 }
 
 impl Ao3Service {
-    pub(super) fn solver_client(&self, cfg: &Ao3Config) -> Result<Arc<Solver>> {
+    pub(super) fn solver_client(&self, cfg: &Ao3Config) -> Result<(Arc<Solver>, bool)> {
         let url = cfg
             .flaresolverr_url
             .trim()
@@ -40,14 +42,19 @@ impl Ao3Service {
             .to_string();
         let allow_remote = cfg.flaresolverr_allow_remote;
         let mode = SolverMode::parse_str(&cfg.flaresolverr_mode);
+        let base_url = cfg.normalized_base_url();
+        let mut mirror_changed = false;
         {
             let cache = self.solver_cache.lock();
-            if let Some(cached) = cache.as_ref()
-                && cached.url == url
-                && cached.allow_remote == allow_remote
-                && cached.mode == mode
-            {
-                return Ok(Arc::clone(&cached.solver));
+            if let Some(cached) = cache.as_ref() {
+                if cached.url == url
+                    && cached.allow_remote == allow_remote
+                    && cached.mode == mode
+                    && cached.base_url == base_url
+                {
+                    return Ok((Arc::clone(&cached.solver), false));
+                }
+                mirror_changed = cached.base_url != base_url;
             }
         }
         let solver = Arc::new(Solver::from_config(cfg)?);
@@ -55,9 +62,10 @@ impl Ao3Service {
             url,
             allow_remote,
             mode,
+            base_url,
             solver: Arc::clone(&solver),
         });
-        Ok(solver)
+        Ok((solver, mirror_changed))
     }
 
     /// Resets the named FlareSolverr browser session (login, logout, or cookie
@@ -66,7 +74,7 @@ impl Ao3Service {
         if !SolverMode::parse_str(&cfg.flaresolverr_mode).is_enabled() {
             return;
         }
-        if let Ok(solver) = self.solver_client(cfg) {
+        if let Ok((solver, _)) = self.solver_client(cfg) {
             solver.reset_session().await;
         }
     }
@@ -258,7 +266,7 @@ impl Ao3Service {
         follow_up: bool,
     ) -> Option<(Response, String)> {
         let method = if post_data.is_some() { "POST" } else { "GET" };
-        let solver = match self.solver_client(cfg) {
+        let (solver, mirror_changed) = match self.solver_client(cfg) {
             Ok(s) => s,
             Err(err) => {
                 let mut gate = self.solver_gate.lock().await;
@@ -289,6 +297,9 @@ impl Ao3Service {
         let url = format!("{base_url}{path}");
         let outcome = {
             let _single_flight = self.solver_lock.lock().await;
+            if mirror_changed {
+                solver.reset_session().await;
+            }
             match post_data {
                 Some(data) => solver.solve_post(&url, data, cookies).await,
                 None => solver.solve_get(&url, cookies).await,
@@ -302,10 +313,18 @@ impl Ao3Service {
                     gate.record_success(None);
                 }
 
+                let solution_host = base_host(&outcome.solution_url);
+                let accept_solution_host = !solution_host.is_empty()
+                    && solution_host != host
+                    && crate::consts::is_official_ao3_host(&solution_host);
                 let relevant_cookies: Vec<_> = outcome
                     .cookies
                     .iter()
-                    .filter(|c| cookie_domain_matches(c.domain.as_deref(), &host))
+                    .filter(|c| {
+                        cookie_domain_matches(c.domain.as_deref(), &host)
+                            || (accept_solution_host
+                                && cookie_domain_matches(c.domain.as_deref(), &solution_host))
+                    })
                     .collect();
                 let cf_pairs: Vec<String> = relevant_cookies
                     .iter()
