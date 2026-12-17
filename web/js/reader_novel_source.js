@@ -258,6 +258,11 @@ function retryImageUrl(raw) {
   }
 }
 
+function isExternalImageSrc(src) {
+  const raw = String(src ?? "").trim();
+  return /^https?:\/\//i.test(raw) || raw.startsWith("//");
+}
+
 function renderIllustrationFallback(wrapper, state, imgs, reader, onRetry) {
   let box = wrapper.querySelector(":scope > .novel-illustration-fallback");
   if (state === "loaded" || state === "demoted") {
@@ -270,12 +275,8 @@ function renderIllustrationFallback(wrapper, state, imgs, reader, onRetry) {
   }
   clearNode(box);
   const offline = reader?.opts?.isOnline ? !reader.opts.isOnline() : (typeof navigator !== "undefined" && navigator.onLine === false);
-  const isExternalSrc = (src) => /^https?:\/\//i.test(src) || src.startsWith("//");
   const canManualFetch = typeof reader?.opts?.onFetchImage === "function"
-    && imgs.some((el) => {
-      const src = el.dataset?.origSrc || el.getAttribute?.("src") || "";
-      return isExternalSrc(src);
-    });
+    && imgs.some((el) => isExternalImageSrc(el.dataset?.origSrc || el.getAttribute?.("src") || ""));
   const label = state === "loading"
     ? (canManualFetch ? "Fetching image…" : "Loading illustration…")
     : (offline
@@ -313,9 +314,27 @@ function decorateIllustrationBlock(wrapper, reader) {
     img.loading = "eager";
     img.decoding = "async";
   }
+  const fetchHook = typeof reader?.opts?.onFetchImage === "function" ? reader.opts.onFetchImage : null;
   const textLen = (wrapper.textContent ?? "").trim().length;
-  if (textLen > 120) return;
-  if (imgs.length > 0 && svgImages.length === 0 && imgs.every(isSmallOrnamentImg)) return;
+  const isInlineOrOrnament = textLen > 120
+    || (imgs.length > 0 && svgImages.length === 0 && imgs.every(isSmallOrnamentImg));
+  if (isInlineOrOrnament) {
+    if (fetchHook) {
+      for (const img of imgs) {
+        const orig = img.dataset.origSrc || img.getAttribute("src") || "";
+        if (!isExternalImageSrc(orig)) continue;
+        img.dataset.origSrc = orig;
+        const fetchUrl = orig.startsWith("//") ? `https:${orig}` : orig;
+        void Promise.resolve(fetchHook(fetchUrl)).then((cachedUrl) => {
+          if (cachedUrl && !reader?.disposed) {
+            img.dataset.origSrc = cachedUrl;
+            img.src = cachedUrl;
+          }
+        }).catch(() => {});
+      }
+    }
+    return;
+  }
 
   wrapper.classList.add("novel-block--illustration");
   if (imgs.length === 0) return;
@@ -325,16 +344,18 @@ function decorateIllustrationBlock(wrapper, reader) {
     if (reader.phase === "ready" || reader.phase === "restoring") reader.scheduleRelayout();
   };
 
+  let fetching = false;
   const retryAll = async () => {
+    if (fetching) return;
+    fetching = true;
     wrapper.dataset.imgState = "loading";
     renderIllustrationFallback(wrapper, "loading", imgs, reader, retryAll);
-    const fetchHook = typeof reader?.opts?.onFetchImage === "function" ? reader.opts.onFetchImage : null;
     let failedManual = false;
     for (const img of imgs) {
       const orig = img.dataset.origSrc || img.getAttribute("src") || img.src;
       if (!orig) continue;
       img.dataset.origSrc = orig;
-      if (fetchHook && (/^https?:\/\//i.test(orig) || orig.startsWith("//"))) {
+      if (fetchHook && isExternalImageSrc(orig)) {
         try {
           const fetchUrl = orig.startsWith("//") ? `https:${orig}` : orig;
           const cachedUrl = await fetchHook(fetchUrl);
@@ -351,6 +372,7 @@ function decorateIllustrationBlock(wrapper, reader) {
         img.src = retryImageUrl(orig);
       }
     }
+    fetching = false;
     if (failedManual && !reader?.disposed) {
       wrapper.dataset.imgState = "error";
       renderIllustrationFallback(wrapper, "error", imgs, reader, retryAll);
@@ -358,7 +380,7 @@ function decorateIllustrationBlock(wrapper, reader) {
   };
 
   const syncState = (fromEvent = false) => {
-    if (reader?.disposed) return;
+    if (reader?.disposed || fetching) return;
     const anyFailed = imgs.some((el) => el.complete && el.naturalWidth === 0);
     const allLoaded = imgs.every((el) => el.complete && el.naturalWidth > 0);
     if (allLoaded) {
@@ -387,7 +409,12 @@ function decorateIllustrationBlock(wrapper, reader) {
     img.addEventListener("load", () => syncState(true));
     img.addEventListener("error", () => syncState(true));
   }
-  syncState(false);
+  const hasExternal = Boolean(fetchHook && imgs.some((el) => isExternalImageSrc(el.getAttribute("src") || "")));
+  if (hasExternal) {
+    void retryAll();
+  } else {
+    syncState(false);
+  }
 }
 
 function blockProseText(node) {
