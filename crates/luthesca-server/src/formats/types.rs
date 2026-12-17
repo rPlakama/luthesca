@@ -490,6 +490,10 @@ pub struct InspectedWork {
     pub cover: Option<CoverImage>,
     /// Free-form genre/tag strings from container metadata.
     pub tags: Vec<String>,
+    /// Normalized ISBN-10/ISBN-13 extracted from OPF `<dc:identifier>` or ComicInfo `<GTIN>`.
+    pub isbn: Option<String>,
+    /// External URLs or provider notes extracted from ComicInfo `<Web>`/`<Notes>`.
+    pub external_urls: Vec<String>,
 }
 
 impl InspectedWork {
@@ -517,6 +521,8 @@ impl InspectedWork {
             toc: Vec::new(),
             cover: None,
             tags: Vec::new(),
+            isbn: None,
+            external_urls: Vec::new(),
         }
     }
 }

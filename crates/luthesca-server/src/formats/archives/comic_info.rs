@@ -30,6 +30,12 @@ pub struct ComicInfo {
     pub language: Option<String>,
     /// `<Manga>` — reading direction hint (`Yes`, `YesAndRightToLeft`, `No`).
     pub manga: Option<String>,
+    /// `<Web>` — space/comma separated external URLs (AniList, MangaDex, MAL, ...).
+    pub web: Option<String>,
+    /// `<Notes>` — optional provider notes/URLs.
+    pub notes: Option<String>,
+    /// `<GTIN>` — ISBN / UPC identifier (ComicInfo v2.1+).
+    pub gtin: Option<String>,
 }
 
 impl ComicInfo {
@@ -169,6 +175,9 @@ fn assign_comic_field(info: &mut ComicInfo, field: &str, value: String) {
         "Tags" => info.tags = Some(value),
         "Language" => info.language = Some(value),
         "Manga" => info.manga = Some(value),
+        "Web" => info.web = Some(value),
+        "Notes" => info.notes = Some(value),
+        "GTIN" => info.gtin = Some(value),
         _ => {}
     }
 }

@@ -498,6 +498,8 @@ async fn execute(
         duration_ms = report.duration_ms,
         "background scan finished"
     );
+
+    crate::server::metadata::worker::enqueue_post_scan(&services.metadata, library_id).await;
     Ok(report)
 }
 
@@ -755,6 +757,8 @@ async fn commit_prepared(state: &AppState, prepared: PreparedFile) -> FileOutcom
         chapter_count: prepared.inspected.chapter_count,
         chapters: prepared.inspected.chapters,
         tags: prepared.inspected.tags,
+        isbn: prepared.inspected.isbn,
+        external_urls: prepared.inspected.external_urls,
         added_at: now,
         updated_at: now,
     };

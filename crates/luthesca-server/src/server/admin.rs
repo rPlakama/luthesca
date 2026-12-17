@@ -47,7 +47,7 @@ use scan::ScanAccepted;
 
 mod libraries;
 mod scan;
-mod write;
+pub(crate) mod write;
 
 /// The admin routes.
 pub fn router() -> Router<AppState> {

@@ -17,6 +17,8 @@
 
 import { api } from "../api.js";
 import { createGeneratedCover } from "./generated_cover.js";
+import { openMetadataMatchDialog } from "./metadata_match_dialog.js";
+import { applyPalette } from "./wasm-client.js";
 import {
   buildChapterRowLink,
   buildRowOverflowMenu,
@@ -206,9 +208,19 @@ function buildHero(series, actionsHost) {
 
   const tags = h("div", { class: "tag-row" });
   tags.append(badge(workCountLabel(series.workCount), "primary"));
+  if (series.status) tags.append(badge(series.status));
+  if (series.releaseYear) tags.append(badge(String(series.releaseYear)));
   for (const mediaType of series.mediaTypes) tags.append(badge(mediaTypeLabel(mediaType)));
   for (const format of series.formats) tags.append(badge(formatLabel(format)));
+  if (series.metadataLocked) tags.append(badge("Locked"));
   heading.append(tags);
+  if (Array.isArray(series.tags) && series.tags.length > 0) {
+    const genreRow = h("div", { class: "tag-row series-hero__genres" });
+    for (const tag of series.tags.slice(0, 18)) {
+      genreRow.append(badge(tag));
+    }
+    heading.append(genreRow);
+  }
   hero.append(heading);
   if (actionsHost) hero.append(actionsHost);
 
@@ -260,6 +272,9 @@ export async function renderSeriesDetail(ctx) {
     );
     if (!series) throw new Error("empty response");
     ctx.setTitle(series.title);
+    if (series.palette) {
+      applyPalette(series.palette);
+    }
     view.replaceChildren(crumbs);
     const page = h("div", { class: "page" });
     const layout = h("div", { class: "series-layout" });
@@ -268,6 +283,26 @@ export async function renderSeriesDetail(ctx) {
       attrs: { "aria-label": `About ${series.title}` },
     });
     const heroActions = h("div", { class: "series-hero__actions" });
+    if (ctx.account?.role === "admin") {
+      const identifyBtn = h("button", {
+        class: "button button--outlined",
+        type: "button",
+      }, svg("search", "md-icon"), h("span", { text: "Identify / Match" }));
+      identifyBtn.addEventListener("click", () => {
+        openMetadataMatchDialog({
+          targetKind: "series",
+          targetId: series.id,
+          title: series.title,
+          author: series.author || "",
+          mediaType: series.mediaTypes?.[0] || "manga",
+          metadataLocked: series.metadataLocked,
+          ctx,
+          trigger: identifyBtn,
+          onApplied: () => ctx.rerender?.(),
+        });
+      });
+      heroActions.append(identifyBtn);
+    }
     aside.append(buildHero(series, heroActions));
     const main = h("section", {
       class: "series-layout__main",

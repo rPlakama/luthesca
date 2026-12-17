@@ -35,6 +35,7 @@ use sqlx::sqlite::SqliteRow;
 use super::ApiError;
 use super::ao3::Ao3Runtime;
 use super::events::EventBus;
+use super::metadata::MetadataRuntime;
 use crate::config::Config;
 use crate::db::Databases;
 use crate::formats::Registry;
@@ -182,11 +183,13 @@ pub struct Services {
     /// Cover cache directories (`None` when `storage.covers_dir` is unwritable).
     pub covers: Option<CoverStore>,
     /// In-memory fuzzy search snapshot; lazily loaded, swapped after scans.
-    pub catalog: CatalogHandle,
+    pub catalog: Arc<CatalogHandle>,
     /// Background-scan single-flight slot.
     pub scan: ScanState,
     /// Lazy AO3 integration runtime (never opens `ao3.db` when disabled).
     pub ao3: Arc<Ao3Runtime>,
+    /// Lazy metadata matching runtime (never makes outbound calls when disabled).
+    pub metadata: Arc<MetadataRuntime>,
     /// Serialized checkpointer handle, when `main` supplies one.
     fsync: Mutex<Option<Arc<FsyncBatcherHandle>>>,
     /// Lazily-initialised search catalog flag.
@@ -217,19 +220,29 @@ impl Services {
         let (formats, mupdf) = build_registry(&state.config);
         let covers = open_cover_store(&state.config);
         let events = EventBus::default();
+        let catalog = Arc::new(CatalogHandle::default());
         let ao3 = Arc::new(Ao3Runtime::new(
             state.databases.clone(),
             Arc::clone(&state.key),
             events.clone(),
+        ));
+        let metadata = Arc::new(MetadataRuntime::new(
+            Arc::clone(&state.config),
+            state.databases.clone(),
+            Arc::clone(&state.key),
+            events.clone(),
+            covers.clone(),
+            Arc::clone(&catalog),
         ));
         Arc::new(Self {
             events,
             formats,
             mupdf,
             covers,
-            catalog: CatalogHandle::default(),
+            catalog,
             scan: ScanState::default(),
             ao3,
+            metadata,
             fsync: Mutex::new(None),
             catalog_ready: tokio::sync::OnceCell::new(),
             started: Instant::now(),

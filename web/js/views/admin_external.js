@@ -11,6 +11,7 @@
 import { admin } from "../api.js";
 import { badge, button, clear, errorState, formatCount, formatTime, h } from "./ui.js";
 import { TRANSLATION_ENGINES, getEngineSpec } from "./ao3_translate.js";
+import { renderAdminMetadata } from "./admin_metadata.js";
 
 const ENGINE_OPTIONS = [
   { value: "none", label: "None (user-configured only)" },
@@ -570,7 +571,9 @@ export async function renderAdminExternal({ panel, ctx }) {
   });
 
   renderDiagnostics();
-  panel.append(form, diagCard);
+  const metadataHost = h("div", { class: "meta-admin-host" });
+  panel.append(metadataHost, form, diagCard);
+  void renderAdminMetadata({ host: metadataHost, ctx, addDisposer });
   if (ctx.debug) ctx.debug.patch("admin", { tab: "external", ao3Enabled: cfg.enabled });
 }
 

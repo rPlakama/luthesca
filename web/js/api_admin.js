@@ -109,6 +109,8 @@ export function normalizeAdminLibrary(raw) {
   return {
     ...base,
     configured: raw.configured === true,
+    autoMatch: raw.auto_match === true || raw.autoMatch === true,
+    matchPolicy: raw.match_policy ?? raw.matchPolicy ?? {},
     workCount: Math.max(0, Number(raw.work_count ?? raw.workCount ?? 0) || 0),
     createdAt: raw.created_at ?? raw.createdAt ?? null,
   };
@@ -215,6 +217,46 @@ export const admin = {
   },
   async diagnostics(options = {}) {
     return requestData("/admin/diagnostics", options);
+  },
+  metadata: {
+    getConfig(options = {}) {
+      return requestData("/admin/external/metadata", options);
+    },
+    patchConfig(patch, options = {}) {
+      return requestData("/admin/external/metadata", { ...options, method: "PATCH", body: patch });
+    },
+    pingProvider(providerId, options = {}) {
+      return requestData(`/admin/external/metadata/providers/${encodeURIComponent(String(providerId))}/ping`, {
+        ...options,
+        method: "POST",
+        body: {},
+      });
+    },
+    patchLibrary(libraryId, patch, options = {}) {
+      return requestData(`/admin/libraries/${encodeURIComponent(String(libraryId))}/metadata`, {
+        ...options,
+        method: "PATCH",
+        body: patch,
+      });
+    },
+    triggerMatch(payload = {}, options = {}) {
+      return requestData("/admin/metadata/match", { ...options, method: "POST", body: payload });
+    },
+    clearQueue(options = {}) {
+      return requestData("/admin/metadata/queue/clear", { ...options, method: "POST", body: {} });
+    },
+    search(payload, options = {}) {
+      return requestData("/admin/metadata/search", { ...options, method: "POST", body: payload });
+    },
+    apply(payload, options = {}) {
+      return requestData("/admin/metadata/apply", { ...options, method: "POST", body: payload });
+    },
+    updateLocks(payload, options = {}) {
+      return requestData("/admin/metadata/locks", { ...options, method: "PATCH", body: payload });
+    },
+    previewImageUrl(provider, url) {
+      return `/api/v1/admin/metadata/preview-image?provider=${encodeURIComponent(String(provider))}&url=${encodeURIComponent(String(url))}`;
+    },
   },
   libraries: adminLibraries,
 };

@@ -55,6 +55,7 @@ use crate::formats::{AcceptCaps, FormatError, RenderPipeline, WorkRecord, snap_e
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/works/{id}/cover", get(work_cover))
+        .route("/api/v1/series/{id}/cover", get(series_cover))
         .route(
             "/api/v1/works/{id}/page-manifest",
             get(super::page_manifest::work_page_manifest),
@@ -122,8 +123,49 @@ async fn work_cover(
     let Some(cover_id) = work.cover_id else {
         return Err(ApiError::NotFound);
     };
+    serve_cover_by_id(&state, &services, &cover_id, size, &headers).await
+}
+
+/// `GET /series/{id}/cover?size=thumb|full`: serves `series.cover_id` when
+/// present (e.g. from metadata matching), respecting per-account library ACLs.
+async fn series_cover(
+    State(state): State<AppState>,
+    Extension(services): Extension<Arc<Services>>,
+    Authenticated(session): Authenticated,
+    AxumPath(series_id): AxumPath<String>,
+    Query(query): Query<CoverQuery>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let size = CoverSize::parse(query.size.as_deref())?;
+    let allowed = super::catalog::readable_library_ids(&state, &session.account).await?;
+    if allowed.is_empty() {
+        return Err(ApiError::NotFound);
+    }
+    let row = sqlx::query("SELECT library_id, cover_id FROM series WHERE id = ?1")
+        .bind(&series_id)
+        .fetch_optional(&state.databases.library_read)
+        .await
+        .map_err(|e| ApiError::database("load series cover", e))?
+        .ok_or(ApiError::NotFound)?;
+    let lib_id: String = decode(&row, "library_id")?;
+    if !allowed.iter().any(|id| id == &lib_id) {
+        return Err(ApiError::NotFound);
+    }
+    let Some(cover_id) = decode_opt::<String>(&row, "cover_id")? else {
+        return Err(ApiError::NotFound);
+    };
+    serve_cover_by_id(&state, &services, &cover_id, size, &headers).await
+}
+
+async fn serve_cover_by_id(
+    state: &AppState,
+    services: &Services,
+    cover_id: &str,
+    size: CoverSize,
+    headers: &HeaderMap,
+) -> Result<Response, ApiError> {
     let row = sqlx::query("SELECT file_orig, file_thumb, hash, mime FROM covers WHERE id = ?1")
-        .bind(&cover_id)
+        .bind(cover_id)
         .fetch_optional(&state.databases.media)
         .await
         .map_err(|error| ApiError::database("load cover row", error))?
@@ -152,11 +194,11 @@ async fn work_cover(
     };
     let etag = format!("\"cover-{hash}-{}\"", size.tag());
     let cache_control = "private, max-age=86400";
-    let mut response = if is_safe_cache_file(&file) && if_none_match_matches(&headers, &etag) {
+    let mut response = if is_safe_cache_file(&file) && if_none_match_matches(headers, &etag) {
         StatusCode::NOT_MODIFIED.into_response()
     } else {
         let bytes = read_cached_file(directory, &file).await?;
-        match range_from_headers(&headers, bytes.len()) {
+        match range_from_headers(headers, bytes.len()) {
             RangeResult::Full => (StatusCode::OK, Body::from(bytes)).into_response(),
             RangeResult::Partial(range) => {
                 let slice = bytes

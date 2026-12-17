@@ -2692,6 +2692,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "luthesca-metadata"
+version = "0.1.3"
+dependencies = [
+ "async-trait",
+ "parking_lot",
+ "rand 0.9.5",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "luthesca-server"
 version = "0.1.3"
 dependencies = [
@@ -2717,6 +2732,7 @@ dependencies = [
  "jxl-oxide",
  "libc",
  "luthesca-ao3",
+ "luthesca-metadata",
  "luthesca-theme",
  "mime_guess",
  "mobi",
@@ -3914,6 +3930,7 @@ dependencies = [
  "rustls-pki-types",
  "serde",
  "serde_json",
+ "serde_urlencoded",
  "sync_wrapper",
  "tokio",
  "tokio-native-tls",

@@ -112,13 +112,17 @@ impl FormatAdapter for EpubAdapter {
         tokio::task::spawn_blocking(move || {
             let (mut zip, mut budget) = open_text_archive(&owned)?;
             let package = open_package(&mut zip, &mut budget)?;
-            if package.fixed_layout {
+            let isbn = package.isbn.clone();
+            let mut inspected = if package.fixed_layout {
                 drop(zip);
-                inspect_fixed_layout(&owned, &fallback)
+                inspect_fixed_layout(&owned, &fallback)?
             } else {
-                skeleton::parse_epub_book_cached(&owned, &cache)
-                    .map(|book| book.to_inspected(&fallback))
+                skeleton::parse_epub_book_cached(&owned, &cache)?.to_inspected(&fallback)
+            };
+            if inspected.isbn.is_none() {
+                inspected.isbn = isbn;
             }
+            Ok(inspected)
         })
         .await
         .map_err(|err| FormatError::invalid(format!("EPUB parser task failed: {err}")))?

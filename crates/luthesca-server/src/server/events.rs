@@ -47,6 +47,7 @@ use tokio::sync::broadcast;
 
 use super::ao3::FeaturesView;
 use super::auth::Authenticated;
+use super::metadata::MetadataMatchNotice;
 use super::services::{Services, now_ms};
 use crate::scanner::ScanProgress;
 
@@ -73,6 +74,8 @@ pub enum BroadcastEvent {
         account_id: String,
         payload: serde_json::Value,
     },
+    /// Background metadata matching progress (admin-only over SSE).
+    MetadataMatch(MetadataMatchNotice),
 }
 
 impl BroadcastEvent {
@@ -85,6 +88,7 @@ impl BroadcastEvent {
             Self::Shutdown(_) => "shutdown",
             Self::ExternalConfigChanged(_) => "external_config_changed",
             Self::Ao3Translation { .. } => "ao3_translation",
+            Self::MetadataMatch(_) => "metadata_match",
         }
     }
 
@@ -95,7 +99,7 @@ impl BroadcastEvent {
     /// external feature-flag notices are operational and carry no catalog content.
     #[must_use]
     pub fn visible_to_users(&self) -> bool {
-        !matches!(self, Self::Scan(_))
+        !matches!(self, Self::Scan(_) | Self::MetadataMatch(_))
     }
 
     /// Whether a specific SSE connection (`is_admin`, `account_id`) may receive
@@ -103,7 +107,7 @@ impl BroadcastEvent {
     #[must_use]
     pub fn visible_to_account(&self, is_admin: bool, account_id: &str) -> bool {
         match self {
-            Self::Scan(_) => is_admin,
+            Self::Scan(_) | Self::MetadataMatch(_) => is_admin,
             Self::Ao3Translation {
                 account_id: owner, ..
             } => owner == account_id,
@@ -120,6 +124,7 @@ impl BroadcastEvent {
             Self::Shutdown(notice) => serde_json::to_value(notice),
             Self::ExternalConfigChanged(notice) => serde_json::to_value(notice),
             Self::Ao3Translation { payload, .. } => Ok(payload.clone()),
+            Self::MetadataMatch(notice) => serde_json::to_value(notice),
         };
         match value {
             Ok(value) => value.to_string(),
@@ -278,6 +283,11 @@ impl EventBus {
             account_id,
             payload,
         });
+    }
+
+    /// Publishes background metadata matching progress (admin-only).
+    pub fn publish_metadata_match(&self, notice: MetadataMatchNotice) {
+        self.publish(BroadcastEvent::MetadataMatch(notice));
     }
 }
 

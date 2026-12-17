@@ -283,6 +283,45 @@ export async function renderAdminLibraries({ panel, ctx, addDisposer }) {
       row.append(h("p", { class: "form-error", attrs: { role: "alert" }, text: "Empty root guard: this library has no paths and will not be scanned." }));
     }
 
+    const autoMatchToggle = h("input", {
+      type: "checkbox",
+      id: `lib-automatch-${library.id}`,
+      attrs: { role: "switch" },
+    });
+    autoMatchToggle.checked = Boolean(library.autoMatch);
+    autoMatchToggle.addEventListener("change", async () => {
+      const next = autoMatchToggle.checked;
+      autoMatchToggle.disabled = true;
+      try {
+        await admin.metadata.patchLibrary(library.id, { auto_match: next }, { signal: ctx.signal });
+        library.autoMatch = next;
+        ctx.shell?.notify(next ? `Auto-match enabled for ${library.name}.` : `Auto-match disabled for ${library.name}.`);
+      } catch (err) {
+        autoMatchToggle.checked = !next;
+        ctx.shell?.reportError(err, "Could not update auto-match setting");
+      } finally {
+        autoMatchToggle.disabled = false;
+      }
+    });
+    const autoMatchLabel = h("label", {
+      class: "admin-library__automatch",
+      attrs: { for: `lib-automatch-${library.id}` },
+    }, autoMatchToggle, h("span", { text: "Auto-match metadata" }));
+
+    const matchNow = button("Match unmatched", { variant: "tonal" });
+    matchNow.dataset.libraryAction = "match-unmatched";
+    matchNow.addEventListener("click", async () => {
+      matchNow.disabled = true;
+      try {
+        const res = await admin.metadata.triggerMatch({ library_id: library.id }, { signal: ctx.signal });
+        ctx.shell?.notify(`Queued ${formatCount(res?.enqueued ?? 0)} items in ${library.name} for matching.`);
+      } catch (err) {
+        ctx.shell?.reportError(err, "Could not start metadata matching");
+      } finally {
+        matchNow.disabled = false;
+      }
+    });
+
     const edit = button("Edit", { variant: "outlined" });
     edit.dataset.libraryAction = "edit";
     edit.addEventListener("click", () => openLibraryDialog(library, edit));
@@ -296,7 +335,10 @@ export async function renderAdminLibraries({ panel, ctx, addDisposer }) {
         action.setAttribute("aria-describedby", hintId);
       }
     }
-    row.append(h("div", { class: "admin-library__actions page-actions" }, edit, remove));
+    row.append(
+      autoMatchLabel,
+      h("div", { class: "admin-library__actions page-actions" }, matchNow, edit, remove),
+    );
     return row;
   }
 

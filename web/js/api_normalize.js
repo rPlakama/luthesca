@@ -206,6 +206,17 @@ export function normalizeSeries(raw) {
     title: String(raw.title ?? "Untitled series"),
     author: raw.author ?? null,
     summary: raw.summary ?? null,
+    status: raw.status ?? null,
+    releaseYear: raw.release_year ?? raw.releaseYear ?? null,
+    metadataLocked: Boolean(raw.metadata_locked ?? raw.metadataLocked),
+    lockedFields: listOf(raw.locked_fields ?? raw.lockedFields),
+    matchStatus: raw.match_status ?? raw.matchStatus ?? "unmatched",
+    matchProvider: raw.match_provider ?? raw.matchProvider ?? null,
+    tags: listOf(raw.tags),
+    externalIds: Array.isArray(raw.external_ids ?? raw.externalIds)
+      ? (raw.external_ids ?? raw.externalIds)
+      : [],
+    palette: normalizePalette(raw.palette),
     workCount: Number(raw.work_count ?? raw.workCount ?? 0) || 0,
     coverWorkId: coverWorkId ? String(coverWorkId) : null,
     coverUrl,

@@ -44,6 +44,12 @@ struct WorkDetail {
     author: Option<String>,
     summary: Option<String>,
     language: Option<String>,
+    release_year: Option<i64>,
+    isbn: Option<String>,
+    metadata_locked: bool,
+    locked_fields: Vec<String>,
+    match_status: String,
+    match_provider: Option<String>,
     fs_size: i64,
     page_count: i64,
     chapter_count: i64,
@@ -100,7 +106,9 @@ pub(super) async fn work_detail(
     let row = if account.role.is_admin() {
         sqlx::query(
             "SELECT w.id, w.library_id, w.series_id, w.series_order, w.media_type, w.format, \
-             w.render_pipeline, w.title, w.author, w.summary, w.language, w.fs_size, w.page_count, \
+             w.render_pipeline, w.title, w.author, w.summary, w.language, w.release_year, w.isbn, \
+             w.metadata_locked, w.locked_fields_json, w.match_status, w.match_provider, \
+             w.fs_size, w.page_count, \
              w.chapter_count, w.content_hash, w.cover_id, w.added_at, w.updated_at, \
              s.title AS series_title, COALESCE(lr.enabled, 0) AS can_access \
              FROM works w \
@@ -114,7 +122,9 @@ pub(super) async fn work_detail(
     } else {
         sqlx::query(
             "SELECT w.id, w.library_id, w.series_id, w.series_order, w.media_type, w.format, \
-             w.render_pipeline, w.title, w.author, w.summary, w.language, w.fs_size, w.page_count, \
+             w.render_pipeline, w.title, w.author, w.summary, w.language, w.release_year, w.isbn, \
+             w.metadata_locked, w.locked_fields_json, w.match_status, w.match_provider, \
+             w.fs_size, w.page_count, \
              w.chapter_count, w.content_hash, w.cover_id, w.added_at, w.updated_at, \
              s.title AS series_title, \
              CASE WHEN lr.enabled = 1 AND a.can_read = 1 THEN 1 ELSE 0 END AS can_access \
@@ -177,6 +187,13 @@ pub(super) async fn work_detail(
             author: decode_opt(&row, "author")?,
             summary,
             language: decode_opt(&row, "language")?,
+            release_year: decode_opt(&row, "release_year")?,
+            isbn: decode_opt(&row, "isbn")?,
+            metadata_locked: decode::<i64>(&row, "metadata_locked")? != 0,
+            locked_fields: serde_json::from_str(&decode::<String>(&row, "locked_fields_json")?)
+                .unwrap_or_default(),
+            match_status: decode(&row, "match_status")?,
+            match_provider: decode_opt(&row, "match_provider")?,
             fs_size: decode(&row, "fs_size")?,
             page_count: decode(&row, "page_count")?,
             chapter_count: decode(&row, "chapter_count")?,

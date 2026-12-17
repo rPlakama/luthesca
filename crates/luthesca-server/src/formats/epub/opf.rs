@@ -76,6 +76,7 @@ pub(super) struct Package {
     pub(super) cover_meta_id: Option<String>,
     pub(super) guide_cover_href: Option<String>,
     pub(super) nav_href: Option<String>,
+    pub(super) isbn: Option<String>,
 }
 
 impl Package {
@@ -167,6 +168,7 @@ enum Capture {
     Language,
     Description,
     Subject,
+    Identifier,
     MetaText {
         name: Option<String>,
         property: Option<String>,
@@ -182,6 +184,7 @@ impl Capture {
             Capture::Language => "language",
             Capture::Description => "description",
             Capture::Subject => "subject",
+            Capture::Identifier => "identifier",
             Capture::MetaText { .. } => "meta",
         }
     }
@@ -194,6 +197,7 @@ fn start_capture(local: &str) -> Option<Capture> {
         "language" => Some(Capture::Language),
         "description" => Some(Capture::Description),
         "subject" => Some(Capture::Subject),
+        "identifier" => Some(Capture::Identifier),
         _ => None,
     }
 }
@@ -336,6 +340,13 @@ fn finalize_capture(package: &mut Package, capture: Capture, text: &str) {
                 && !package.subjects.iter().any(|existing| existing == &subject)
             {
                 package.subjects.push(subject);
+            }
+        }
+        Capture::Identifier => {
+            if package.isbn.is_none()
+                && let Some(isbn) = luthesca_metadata::normalize_isbn(&text)
+            {
+                package.isbn = Some(isbn);
             }
         }
         Capture::MetaText {

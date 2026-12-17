@@ -66,16 +66,16 @@ const FALLBACK_SLUG: &str = "library";
 /// `idx_works_library`), ordered by display name with the id as a stable
 /// tie-break.
 const LIST_SQL: &str = concat!(
-    "SELECT lr.id, lr.name, lr.media_type, lr.paths_json, lr.enabled, lr.created_at, ",
-    "lr.last_scan_at, lr.last_scan_ms, ",
+    "SELECT lr.id, lr.name, lr.media_type, lr.paths_json, lr.enabled, lr.auto_match, ",
+    "lr.match_policy_json, lr.created_at, lr.last_scan_at, lr.last_scan_ms, ",
     "(SELECT COUNT(*) FROM works w WHERE w.library_id = lr.id) AS work_count ",
     "FROM library_roots lr ORDER BY lr.name COLLATE NOCASE, lr.id",
 );
 
 /// One admin-library row by id (same projection as [`LIST_SQL`]).
 const SINGLE_SQL: &str = concat!(
-    "SELECT lr.id, lr.name, lr.media_type, lr.paths_json, lr.enabled, lr.created_at, ",
-    "lr.last_scan_at, lr.last_scan_ms, ",
+    "SELECT lr.id, lr.name, lr.media_type, lr.paths_json, lr.enabled, lr.auto_match, ",
+    "lr.match_policy_json, lr.created_at, lr.last_scan_at, lr.last_scan_ms, ",
     "(SELECT COUNT(*) FROM works w WHERE w.library_id = lr.id) AS work_count ",
     "FROM library_roots lr WHERE lr.id = ?1",
 );
@@ -107,6 +107,8 @@ struct LibraryAdminView {
     /// Canonical absolute paths stored in `library_roots.paths_json`.
     paths: Vec<String>,
     enabled: bool,
+    auto_match: bool,
+    match_policy: Value,
     /// Whether `scanner.libraries` in `env.yaml` declares this id (read-only).
     configured: bool,
     created_at: i64,
@@ -468,6 +470,9 @@ fn view_from_row(
         media_type: decode(row, "media_type")?,
         paths: decode_paths(&paths_json),
         enabled: decode::<i64>(row, "enabled")? != 0,
+        auto_match: decode::<i64>(row, "auto_match")? != 0,
+        match_policy: serde_json::from_str(&decode::<String>(row, "match_policy_json")?)
+            .unwrap_or_else(|_| json!({})),
         created_at: decode(row, "created_at")?,
         last_scan_at: decode_opt(row, "last_scan_at")?,
         last_scan_ms: decode_opt(row, "last_scan_ms")?,

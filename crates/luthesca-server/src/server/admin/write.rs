@@ -231,6 +231,10 @@ pub(crate) struct WorkWrite {
     pub chapters: Vec<ChapterInfo>,
     /// Genre/tag names.
     pub tags: Vec<String>,
+    /// Optional normalized ISBN-10/ISBN-13 from container metadata.
+    pub isbn: Option<String>,
+    /// External URLs or provider notes from container metadata (`ComicInfo.xml`).
+    pub external_urls: Vec<String>,
     /// Insert timestamp (kept from the existing row on update).
     pub added_at: i64,
     /// Update timestamp.
@@ -238,22 +242,62 @@ pub(crate) struct WorkWrite {
 }
 
 /// Upserts one work plus its chapters and tags in one micro-transaction.
+///
+/// Preserves matched/locked metadata fields (`author`, `summary`, `cover_id`,
+/// and tags) so rescans never clobber curated or provider-matched data.
 pub(crate) async fn write_work(pool: &SqlitePool, work: &WorkWrite) -> Result<()> {
     let mut transaction = pool.begin().await?;
+    let existing = sqlx::query(
+        "SELECT metadata_locked, locked_fields_json, match_status \
+         FROM works WHERE fs_path = ?1",
+    )
+    .bind(&work.fs_path)
+    .fetch_optional(&mut *transaction)
+    .await
+    .context("failed to check existing work locks")?;
+
+    let (keep_author, keep_summary, keep_cover, keep_tags) = match existing {
+        Some(row) => {
+            let locked_all = row.try_get::<i64, _>("metadata_locked").unwrap_or(0) != 0;
+            let matched = row
+                .try_get::<String, _>("match_status")
+                .is_ok_and(|s| s == "matched");
+            let locked_fields: Vec<String> = row
+                .try_get::<String, _>("locked_fields_json")
+                .ok()
+                .and_then(|raw| serde_json::from_str(&raw).ok())
+                .unwrap_or_default();
+            let has_lock =
+                |field: &str| locked_all || matched || locked_fields.iter().any(|f| f == field);
+            (
+                has_lock("author"),
+                has_lock("summary"),
+                has_lock("cover"),
+                has_lock("tags"),
+            )
+        }
+        None => (false, false, false, false),
+    };
+
     sqlx::query(
         "INSERT INTO works (id, library_id, series_id, series_order, media_type, format, \
-         render_pipeline, title, sort_title, author, summary, language, fs_path, fs_inode, \
+         render_pipeline, title, sort_title, author, summary, language, isbn, fs_path, fs_inode, \
          fs_size, fs_mtime_ns, page_count, chapter_count, cover_id, added_at, updated_at) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, \
-         ?18, ?19, ?20, ?21) \
+         ?18, ?19, ?20, ?21, ?22) \
          ON CONFLICT(fs_path) DO UPDATE SET library_id = excluded.library_id, \
          series_id = excluded.series_id, series_order = excluded.series_order, \
          media_type = excluded.media_type, format = excluded.format, \
          render_pipeline = excluded.render_pipeline, title = excluded.title, \
-         sort_title = excluded.sort_title, author = excluded.author, summary = excluded.summary, \
-         language = excluded.language, fs_inode = excluded.fs_inode, fs_size = excluded.fs_size, \
+         sort_title = excluded.sort_title, \
+         author = CASE WHEN ?23 THEN COALESCE(works.author, excluded.author) ELSE excluded.author END, \
+         summary = CASE WHEN ?24 THEN COALESCE(works.summary, excluded.summary) ELSE excluded.summary END, \
+         language = excluded.language, \
+         isbn = COALESCE(excluded.isbn, works.isbn), \
+         fs_inode = excluded.fs_inode, fs_size = excluded.fs_size, \
          fs_mtime_ns = excluded.fs_mtime_ns, page_count = excluded.page_count, \
-         chapter_count = excluded.chapter_count, cover_id = excluded.cover_id, \
+         chapter_count = excluded.chapter_count, \
+         cover_id = CASE WHEN ?25 THEN COALESCE(works.cover_id, excluded.cover_id) ELSE excluded.cover_id END, \
          updated_at = excluded.updated_at",
     )
     .bind(&work.id)
@@ -268,6 +312,7 @@ pub(crate) async fn write_work(pool: &SqlitePool, work: &WorkWrite) -> Result<()
     .bind(work.author.as_deref())
     .bind(work.summary.as_deref())
     .bind(work.language.as_deref())
+    .bind(work.isbn.as_deref())
     .bind(&work.fs_path)
     .bind(i64::try_from(work.fingerprint.inode).unwrap_or(i64::MAX))
     .bind(i64::try_from(work.fingerprint.size).unwrap_or(i64::MAX))
@@ -277,9 +322,35 @@ pub(crate) async fn write_work(pool: &SqlitePool, work: &WorkWrite) -> Result<()
     .bind(work.cover_id.as_deref())
     .bind(work.added_at)
     .bind(work.updated_at)
+    .bind(keep_author)
+    .bind(keep_summary)
+    .bind(keep_cover)
     .execute(&mut *transaction)
     .await
     .context("failed to upsert a scanned work")?;
+
+    if !work.external_urls.is_empty() {
+        for raw in &work.external_urls {
+            for ext in luthesca_metadata::extract_ids_from_text(raw) {
+                let (kind, target_id) = match work.series_id.as_deref() {
+                    Some(sid) => ("series", sid),
+                    None => ("work", work.id.as_str()),
+                };
+                let _ = sqlx::query(
+                    "INSERT INTO metadata_external_ids (target_kind, target_id, provider, external_id, url) \
+                     VALUES (?1, ?2, ?3, ?4, ?5) \
+                     ON CONFLICT(target_kind, target_id, provider) DO NOTHING",
+                )
+                .bind(kind)
+                .bind(target_id)
+                .bind(&ext.provider)
+                .bind(&ext.external_id)
+                .bind(ext.url.as_deref())
+                .execute(&mut *transaction)
+                .await;
+            }
+        }
+    }
 
     sqlx::query("DELETE FROM chapters WHERE work_id = ?1")
         .bind(&work.id)
@@ -308,11 +379,13 @@ pub(crate) async fn write_work(pool: &SqlitePool, work: &WorkWrite) -> Result<()
         .context("failed to insert a scanned chapter")?;
     }
 
-    sqlx::query("DELETE FROM work_tags WHERE work_id = ?1")
-        .bind(&work.id)
-        .execute(&mut *transaction)
-        .await
-        .context("failed to clear scanned work tags")?;
+    if !keep_tags {
+        sqlx::query("DELETE FROM work_tags WHERE work_id = ?1")
+            .bind(&work.id)
+            .execute(&mut *transaction)
+            .await
+            .context("failed to clear scanned work tags")?;
+    }
     for tag in &work.tags {
         let tag = tag.trim();
         if tag.is_empty() || tag.chars().count() > 128 {
@@ -658,130 +731,5 @@ pub(crate) fn short_format_error(error: &FormatError) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// In-memory `series` table matching `migrations_library/0001_init.sql`.
-    async fn series_pool() -> SqlitePool {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .expect("in-memory sqlite");
-        sqlx::query(
-            "CREATE TABLE series (id TEXT PRIMARY KEY, library_id TEXT NOT NULL, \
-             title TEXT NOT NULL, sort_title TEXT NOT NULL, author TEXT, summary TEXT, \
-             cover_id TEXT, updated_at INTEGER NOT NULL)",
-        )
-        .execute(&pool)
-        .await
-        .expect("create series table");
-        pool
-    }
-
-    #[tokio::test]
-    async fn ensure_series_creates_then_backfills_only_null_columns() {
-        let pool = series_pool().await;
-        let id = ensure_series(
-            &pool,
-            "lib",
-            "The Boxer",
-            1,
-            Some("Ada Lovelace"),
-            Some("A summary"),
-            Some("cover-hash"),
-        )
-        .await
-        .expect("create series");
-        let row =
-            sqlx::query("SELECT author, summary, cover_id, sort_title FROM series WHERE id = ?1")
-                .bind(&id)
-                .fetch_one(&pool)
-                .await
-                .expect("load created series");
-        assert_eq!(
-            row.get::<Option<String>, _>("author").as_deref(),
-            Some("Ada Lovelace")
-        );
-        assert_eq!(
-            row.get::<Option<String>, _>("summary").as_deref(),
-            Some("A summary")
-        );
-        assert_eq!(
-            row.get::<Option<String>, _>("cover_id").as_deref(),
-            Some("cover-hash")
-        );
-        assert_eq!(row.get::<String, _>("sort_title"), "boxer");
-
-        // A later scan finds the row and must never overwrite explicit values.
-        let same = ensure_series(
-            &pool,
-            "lib",
-            "The Boxer",
-            2,
-            Some("Other Writer"),
-            None,
-            None,
-        )
-        .await
-        .expect("reuse series");
-        assert_eq!(id, same);
-        let row = sqlx::query("SELECT author, summary, cover_id FROM series WHERE id = ?1")
-            .bind(&id)
-            .fetch_one(&pool)
-            .await
-            .expect("reload series");
-        assert_eq!(
-            row.get::<Option<String>, _>("author").as_deref(),
-            Some("Ada Lovelace")
-        );
-        assert_eq!(
-            row.get::<Option<String>, _>("summary").as_deref(),
-            Some("A summary")
-        );
-        assert_eq!(
-            row.get::<Option<String>, _>("cover_id").as_deref(),
-            Some("cover-hash")
-        );
-    }
-
-    #[tokio::test]
-    async fn ensure_series_fills_columns_that_are_still_null() {
-        let pool = series_pool().await;
-        let id = ensure_series(&pool, "lib", "Vagabond", 1, None, None, None)
-            .await
-            .expect("create bare series");
-        let row = sqlx::query("SELECT author FROM series WHERE id = ?1")
-            .bind(&id)
-            .fetch_one(&pool)
-            .await
-            .expect("load series");
-        assert_eq!(row.get::<Option<String>, _>("author"), None);
-
-        // The next scan backfills the NULL columns from its work metadata.
-        ensure_series(
-            &pool,
-            "lib",
-            "Vagabond",
-            2,
-            Some("Takehiko Inoue"),
-            Some("Miyamoto Musashi"),
-            None,
-        )
-        .await
-        .expect("enrich series");
-        let row = sqlx::query("SELECT author, summary FROM series WHERE id = ?1")
-            .bind(&id)
-            .fetch_one(&pool)
-            .await
-            .expect("reload series");
-        assert_eq!(
-            row.get::<Option<String>, _>("author").as_deref(),
-            Some("Takehiko Inoue")
-        );
-        assert_eq!(
-            row.get::<Option<String>, _>("summary").as_deref(),
-            Some("Miyamoto Musashi")
-        );
-    }
-}
+#[path = "write_tests.rs"]
+mod tests;

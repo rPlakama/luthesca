@@ -427,6 +427,17 @@ fn inspect_archive(path: &Path, probes: &ProbeCache) -> FormatResult<InspectedWo
         work.summary = info.summary.clone().filter(|summary| !summary.is_empty());
         work.tags = info.tag_list();
         work.language = info.language_tag();
+        if let Some(gtin) = info.gtin.as_deref() {
+            work.isbn = luthesca_metadata::normalize_isbn(gtin);
+        }
+        for raw in [info.web.as_deref(), info.notes.as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            if !raw.trim().is_empty() {
+                work.external_urls.push(raw.trim().to_owned());
+            }
+        }
     }
     if let Some(cover) = solid_extras.cover {
         let mime = sniff_image_mime(&cover, "");

@@ -58,6 +58,7 @@ pub(crate) mod chapter_cache;
 pub(crate) mod epub_resources;
 pub mod events;
 pub mod media;
+pub mod metadata;
 pub mod middleware;
 pub(crate) mod page_manifest;
 pub(crate) mod reader_extra;
@@ -324,6 +325,7 @@ pub fn api_router() -> Router<AppState> {
         .merge(user_state::router())
         .merge(admin::router())
         .merge(ao3::router())
+        .merge(metadata::router())
         .merge(events::router())
 }
 

@@ -81,12 +81,28 @@ struct SeriesDetail {
     title: String,
     author: Option<String>,
     summary: Option<String>,
+    status: Option<String>,
+    release_year: Option<i64>,
+    metadata_locked: bool,
+    locked_fields: Vec<String>,
+    match_status: String,
+    match_provider: Option<String>,
+    tags: Vec<String>,
+    external_ids: Vec<SeriesExternalId>,
+    palette: Option<Value>,
     work_count: i64,
     cover_work_id: Option<String>,
     cover_url: Option<String>,
     media_types: Vec<String>,
     formats: Vec<String>,
     updated_at: i64,
+}
+
+#[derive(Debug, Serialize)]
+struct SeriesExternalId {
+    provider: String,
+    external_id: String,
+    url: Option<String>,
 }
 
 /// One decoded series projection row (shared by the list and the detail page).
@@ -96,6 +112,13 @@ struct SeriesRow {
     title: String,
     author: Option<String>,
     summary: Option<String>,
+    cover_id: Option<String>,
+    status: Option<String>,
+    release_year: Option<i64>,
+    metadata_locked: bool,
+    locked_fields: Vec<String>,
+    match_status: String,
+    match_provider: Option<String>,
     updated_at: i64,
     work_count: i64,
     cover_work_id: Option<String>,
@@ -113,7 +136,11 @@ impl SeriesRow {
             author: self.author.clone(),
             work_count: self.work_count,
             cover_work_id: self.cover_work_id.clone(),
-            cover_url: series_cover_url(self.cover_work_id.as_deref()),
+            cover_url: resolved_series_cover_url(
+                &self.id,
+                self.cover_id.as_deref(),
+                self.cover_work_id.as_deref(),
+            ),
             media_types: self.media_types.clone(),
             formats: self.formats.clone(),
             updated_at: self.updated_at,
@@ -121,16 +148,34 @@ impl SeriesRow {
     }
 
     /// Serializes the row for the series detail hero.
-    fn detail_view(&self) -> SeriesDetail {
+    fn detail_view(
+        &self,
+        tags: Vec<String>,
+        external_ids: Vec<SeriesExternalId>,
+        palette: Option<Value>,
+    ) -> SeriesDetail {
         SeriesDetail {
             id: self.id.clone(),
             library_id: self.library_id.clone(),
             title: self.title.clone(),
             author: self.author.clone(),
             summary: self.summary.clone(),
+            status: self.status.clone(),
+            release_year: self.release_year,
+            metadata_locked: self.metadata_locked,
+            locked_fields: self.locked_fields.clone(),
+            match_status: self.match_status.clone(),
+            match_provider: self.match_provider.clone(),
+            tags,
+            external_ids,
+            palette,
             work_count: self.work_count,
             cover_work_id: self.cover_work_id.clone(),
-            cover_url: series_cover_url(self.cover_work_id.as_deref()),
+            cover_url: resolved_series_cover_url(
+                &self.id,
+                self.cover_id.as_deref(),
+                self.cover_work_id.as_deref(),
+            ),
             media_types: self.media_types.clone(),
             formats: self.formats.clone(),
             updated_at: self.updated_at,
@@ -264,8 +309,13 @@ async fn series_detail(
     } else {
         None
     };
+    let (tags, external_ids, palette) = tokio::try_join!(
+        load_series_tags(&state, &series_id),
+        load_series_external_ids(&state, &series_id),
+        load_series_palette(&state, series.cover_id.as_deref()),
+    )?;
     Ok(Json(SeriesDetailResponse {
-        series: series.detail_view(),
+        series: series.detail_view(tags, external_ids, palette),
         works,
         next_cursor,
         continue_work,
@@ -289,9 +339,7 @@ async fn resolve_series_continue_work(
 
     // 1. In-progress work in this series (most recently updated first).
     let mut in_progress_sql = String::from(LIST_SELECT);
-    in_progress_sql.push_str(
-        " WHERE w.series_id = ? AND w.library_id IN (",
-    );
+    in_progress_sql.push_str(" WHERE w.series_id = ? AND w.library_id IN (");
     push_placeholders(&mut in_progress_sql, allowed.len());
     in_progress_sql.push_str(
         ") AND p.account_id IS NOT NULL AND p.completed = 0 \
@@ -403,7 +451,9 @@ fn series_select(allowed_count: usize) -> String {
     let mut in_list = String::new();
     push_placeholders(&mut in_list, allowed_count);
     format!(
-        "SELECT s.id, s.library_id, s.title, s.sort_title, s.author, s.summary, s.updated_at, \
+        "SELECT s.id, s.library_id, s.title, s.sort_title, s.author, s.summary, s.cover_id, \
+         s.status, s.release_year, s.metadata_locked, s.locked_fields_json, s.match_status, \
+         s.match_provider, s.updated_at, \
          (SELECT COUNT(*) FROM works w WHERE w.series_id = s.id AND w.library_id IN ({in_list})) \
            AS work_count, \
          (SELECT w.id FROM works w WHERE w.series_id = s.id AND w.library_id IN ({in_list}) \
@@ -448,6 +498,14 @@ fn parse_series_row(row: &SqliteRow) -> Result<SeriesRow, ApiError> {
         title: decode(row, "title")?,
         author: decode_opt(row, "author")?,
         summary: decode_opt(row, "summary")?,
+        cover_id: decode_opt(row, "cover_id")?,
+        status: decode_opt(row, "status")?,
+        release_year: decode_opt(row, "release_year")?,
+        metadata_locked: decode::<i64>(row, "metadata_locked")? != 0,
+        locked_fields: serde_json::from_str(&decode::<String>(row, "locked_fields_json")?)
+            .unwrap_or_default(),
+        match_status: decode(row, "match_status")?,
+        match_provider: decode_opt(row, "match_provider")?,
         updated_at: decode(row, "updated_at")?,
         work_count: decode(row, "work_count")?,
         cover_work_id: decode_opt(row, "cover_work_id")?,
@@ -496,9 +554,86 @@ fn split_summary_list(raw: Option<String>) -> Vec<String> {
     values
 }
 
-/// Series cover URL: the first visible work (by series order) with a cover.
+/// Series cover URL: prefers `series.cover_id` (`/api/v1/series/{id}/cover`),
+/// falling back to the first visible work with a cover.
+fn resolved_series_cover_url(
+    series_id: &str,
+    cover_id: Option<&str>,
+    cover_work_id: Option<&str>,
+) -> Option<String> {
+    if cover_id.is_some() {
+        return Some(format!("/api/v1/series/{series_id}/cover?size=thumb"));
+    }
+    series_cover_url(cover_work_id)
+}
+
+/// Series cover URL fallback: the first visible work (by series order) with a cover.
 fn series_cover_url(cover_work_id: Option<&str>) -> Option<String> {
     cover_work_id.map(|work_id| format!("/api/v1/works/{work_id}/cover?size=thumb"))
+}
+
+async fn load_series_tags(state: &AppState, series_id: &str) -> Result<Vec<String>, ApiError> {
+    let tags: Vec<String> = sqlx::query_scalar(
+        "SELECT t.name FROM series_tags st JOIN tags t ON t.id = st.tag_id \
+         WHERE st.series_id = ?1 ORDER BY t.kind, t.name COLLATE NOCASE",
+    )
+    .bind(series_id)
+    .fetch_all(&state.databases.library_read)
+    .await
+    .map_err(|e| ApiError::database("load series tags", e))?;
+    Ok(tags)
+}
+
+async fn load_series_external_ids(
+    state: &AppState,
+    series_id: &str,
+) -> Result<Vec<SeriesExternalId>, ApiError> {
+    let rows = sqlx::query(
+        "SELECT provider, external_id, url FROM metadata_external_ids \
+         WHERE target_kind = 'series' AND target_id = ?1 ORDER BY provider",
+    )
+    .bind(series_id)
+    .fetch_all(&state.databases.library_read)
+    .await
+    .map_err(|e| ApiError::database("load series external ids", e))?;
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        out.push(SeriesExternalId {
+            provider: decode(&row, "provider")?,
+            external_id: decode(&row, "external_id")?,
+            url: decode_opt(&row, "url")?,
+        });
+    }
+    Ok(out)
+}
+
+async fn load_series_palette(
+    state: &AppState,
+    cover_id: Option<&str>,
+) -> Result<Option<Value>, ApiError> {
+    let Some(cover_id) = cover_id else {
+        return Ok(None);
+    };
+    let row = sqlx::query(
+        "SELECT seed, colorfulness, generator, dark_json, light_json \
+         FROM cover_color WHERE cover_id = ?1",
+    )
+    .bind(cover_id)
+    .fetch_optional(&state.databases.media)
+    .await
+    .map_err(|e| ApiError::database("load series palette", e))?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let dark_raw: String = decode(&row, "dark_json")?;
+    let light_raw: String = decode(&row, "light_json")?;
+    Ok(Some(serde_json::json!({
+        "seed": decode::<i64>(&row, "seed")?,
+        "colorfulness": decode::<f64>(&row, "colorfulness")?,
+        "generator": decode::<String>(&row, "generator")?,
+        "dark": serde_json::from_str::<Value>(&dark_raw).unwrap_or(Value::Null),
+        "light": serde_json::from_str::<Value>(&light_raw).unwrap_or(Value::Null),
+    })))
 }
 
 #[cfg(test)]
