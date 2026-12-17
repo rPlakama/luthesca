@@ -536,14 +536,17 @@ fn split_summary_list(raw: Option<String>) -> Vec<String> {
 }
 
 /// Series cover URL: prefers `series.cover_id` (`/api/v1/series/{id}/cover`),
-/// falling back to the first visible work with a cover.
-fn resolved_series_cover_url(
+/// falling back to the first visible work with a cover. Includes the cover hash
+/// as `v=` so replacing a series cover immediately busts browser caches.
+pub(crate) fn resolved_series_cover_url(
     series_id: &str,
     cover_id: Option<&str>,
     cover_work_id: Option<&str>,
 ) -> Option<String> {
-    if cover_id.is_some() {
-        return Some(format!("/api/v1/series/{series_id}/cover?size=thumb"));
+    if let Some(cover_id) = cover_id {
+        return Some(format!(
+            "/api/v1/series/{series_id}/cover?size=thumb&v={cover_id}"
+        ));
     }
     series_cover_url(cover_work_id)
 }

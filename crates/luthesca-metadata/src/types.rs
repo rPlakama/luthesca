@@ -321,8 +321,8 @@ impl Default for MatchPolicy {
     fn default() -> Self {
         Self {
             fetch_cover: true,
-            // Safe default: fill missing covers; admins can opt into replacing embedded covers.
-            overwrite_cover: false,
+            // Prefer matched provider covers over extracted file covers unless locked.
+            overwrite_cover: true,
             fetch_summary: true,
             overwrite_summary: false,
             fetch_tags: true,

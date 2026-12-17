@@ -141,7 +141,7 @@ export function openMetadataReviewDialog({
       chooseBtn.disabled = true;
       chooseBtn.textContent = "Applying…";
       try {
-        await admin.metadata.apply({
+        const res = await admin.metadata.apply({
           target_kind: targetKind,
           target_id: targetId,
           candidate: cand,
@@ -158,7 +158,10 @@ export function openMetadataReviewDialog({
             provider_order: [],
           },
         });
-        ctx.shell?.notify(`Matched “${cand.title}” (${pct}%) from ${cand.provider}.`);
+        const coverNote = fieldCover.checked && cand.cover_url
+          ? (res?.outcome?.cover_updated ? " · cover updated" : " · cover download failed")
+          : "";
+        ctx.shell?.notify(`Matched “${cand.title}” (${pct}%) from ${cand.provider}${coverNote}.`);
         dialog.close();
         onResolved?.();
       } catch (err) {

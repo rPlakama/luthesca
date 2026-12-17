@@ -50,13 +50,11 @@ pub(crate) async fn apply_candidate(
     };
 
     // 1. Cover download -> existing CoverStore + media.db + M3 palette pipeline!
+    // Whenever a metadata match provides a cover and the cover field is not
+    // locked, prefer the matched cover over extracted file covers.
     let mut new_cover_id: Option<String> = None;
-    if allow(
-        policy.fetch_cover,
-        policy.overwrite_cover,
-        existing_cover.is_some(),
-        "cover",
-    ) && let Some(url) = candidate.cover_url.as_deref()
+    if allow(policy.fetch_cover, true, existing_cover.is_some(), "cover")
+        && let Some(url) = candidate.cover_url.as_deref()
         && let Some(store) = runtime.covers.as_ref()
         && let Ok((ctx, _)) = runtime.provider_bundle()
     {
@@ -154,18 +152,20 @@ pub(crate) async fn apply_candidate(
             .await
             .context("update matched series")?;
 
-            // Backfill missing author/summary on member works that aren't locked.
-            if next_author.is_some() || next_summary.is_some() {
+            // Backfill missing author/summary/cover on member works that aren't locked.
+            if next_author.is_some() || next_summary.is_some() || next_cover.is_some() {
                 let _ = sqlx::query(
                     "UPDATE works SET \
                      author = COALESCE(author, ?1), \
                      summary = COALESCE(summary, ?2), \
-                     release_year = COALESCE(release_year, ?3) \
-                     WHERE series_id = ?4 AND metadata_locked = 0",
+                     release_year = COALESCE(release_year, ?3), \
+                     cover_id = COALESCE(cover_id, ?4) \
+                     WHERE series_id = ?5 AND metadata_locked = 0",
                 )
                 .bind(next_author.as_deref())
                 .bind(next_summary.as_deref())
                 .bind(candidate.release_year)
+                .bind(next_cover.as_deref())
                 .bind(target_id)
                 .execute(&mut *tx)
                 .await;

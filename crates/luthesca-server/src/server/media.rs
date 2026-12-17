@@ -193,7 +193,8 @@ async fn serve_cover_by_id(
         }
     };
     let etag = format!("\"cover-{hash}-{}\"", size.tag());
-    let cache_control = "private, max-age=86400";
+    // Revalidate via ETag so cover swaps from metadata matching appear immediately.
+    let cache_control = "private, no-cache";
     let mut response = if is_safe_cache_file(&file) && if_none_match_matches(headers, &etag) {
         StatusCode::NOT_MODIFIED.into_response()
     } else {

@@ -70,6 +70,7 @@ pub(super) async fn list_review_items(
                 lr.name AS library_name, lr.media_type, \
                 CASE WHEN j.target_kind = 'series' THEN s.title ELSE w.title END AS title, \
                 CASE WHEN j.target_kind = 'series' THEN s.author ELSE w.author END AS author, \
+                CASE WHEN j.target_kind = 'series' THEN s.cover_id ELSE NULL END AS series_cover_id, \
                 CASE WHEN j.target_kind = 'series' \
                      THEN (SELECT sw.id FROM works sw WHERE sw.series_id = s.id AND sw.cover_id IS NOT NULL ORDER BY sw.id ASC LIMIT 1) \
                      ELSE (CASE WHEN w.cover_id IS NOT NULL THEN w.id ELSE NULL END) END AS cover_work_id, \
@@ -94,14 +95,26 @@ pub(super) async fn list_review_items(
         let raw_json: Option<String> = row.try_get("candidates_json").ok().flatten();
         let candidates = parse_and_filter_candidates(raw_json.as_deref(), min_threshold).0;
         let top_confidence = candidates.first().map(|c| c.confidence);
+        let series_cover_id: Option<String> = row.try_get("series_cover_id").ok().flatten();
         let cover_work_id: Option<String> = row.try_get("cover_work_id").ok().flatten();
+        let target_kind: String = row
+            .try_get("target_kind")
+            .map_err(|e| ApiError::database("decode target_kind", e))?;
+        let target_id: String = row
+            .try_get("target_id")
+            .map_err(|e| ApiError::database("decode target_id", e))?;
+        let cover_url = if target_kind == "series" {
+            crate::server::catalog::series::resolved_series_cover_url(
+                &target_id,
+                series_cover_id.as_deref(),
+                cover_work_id.as_deref(),
+            )
+        } else {
+            cover_work_id.map(|id| format!("/api/v1/works/{id}/cover?size=thumb"))
+        };
         items.push(ReviewItemView {
-            target_kind: row
-                .try_get("target_kind")
-                .map_err(|e| ApiError::database("decode target_kind", e))?,
-            target_id: row
-                .try_get("target_id")
-                .map_err(|e| ApiError::database("decode target_id", e))?,
+            target_kind,
+            target_id,
             library_id: row
                 .try_get("library_id")
                 .map_err(|e| ApiError::database("decode library_id", e))?,
@@ -115,7 +128,7 @@ pub(super) async fn list_review_items(
                 .try_get("title")
                 .map_err(|e| ApiError::database("decode title", e))?,
             author: row.try_get("author").ok().flatten(),
-            cover_url: cover_work_id.map(|id| format!("/api/v1/works/{id}/cover?size=thumb")),
+            cover_url,
             local_work_count: row.try_get("local_work_count").unwrap_or(1),
             candidate_count: candidates.len(),
             top_confidence,

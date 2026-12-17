@@ -415,8 +415,11 @@ async fn search_series(
     let mut out = Vec::with_capacity(matched.len());
     for item in matched {
         let (work_count, cover_work_id) = meta.get(&item.id).cloned().unwrap_or((0, None));
-        let series_cover_url =
-            cover_work_id.map(|wid| format!("/api/v1/works/{wid}/cover?size=thumb"));
+        let series_cover_url = super::series::resolved_series_cover_url(
+            &item.id,
+            item.cover_id.as_deref(),
+            cover_work_id.as_deref(),
+        );
         out.push(SearchHitView {
             kind: "series",
             work_id: item.id.clone(),

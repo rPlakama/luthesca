@@ -179,8 +179,8 @@ export async function renderAdminMetadata({ host, ctx, addDisposer }) {
   const overwriteCoverSwitch = switchRow({
     id: "meta-overwrite-cover",
     label: "Replace embedded covers with provider covers",
-    hint: "Off by default (fills missing covers only). Enable for unified high-res provider covers & M3 palettes.",
-    checked: Boolean(policy.overwrite_cover),
+    hint: "On by default — matched provider covers replace extracted file covers unless the cover field is locked.",
+    checked: policy.overwrite_cover !== false,
   });
   const overwriteSummarySwitch = switchRow({
     id: "meta-overwrite-summary",
