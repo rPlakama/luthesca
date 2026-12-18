@@ -8,7 +8,20 @@
  */
 
 import { admin } from "../api.js";
-import { badge, button, clear, h } from "./ui.js";
+import { badge, button, clear, h, iconButton, svg } from "./ui.js";
+
+/** M3 filter chip (toggle) with a leading check; `get()` reads its state. */
+function filterChip(label, initial = true) {
+  const chip = h("button", {
+    class: "filter-chip",
+    type: "button",
+    attrs: { "aria-pressed": String(initial) },
+  }, svg("check", "filter-chip__check"), h("span", { class: "filter-chip__label", text: label }));
+  chip.addEventListener("click", () => {
+    chip.setAttribute("aria-pressed", String(chip.getAttribute("aria-pressed") !== "true"));
+  });
+  return { el: chip, get: () => chip.getAttribute("aria-pressed") === "true" };
+}
 
 /** Opens the Identify / Match modal for a series or standalone work. */
 export function openMetadataMatchDialog({
@@ -27,12 +40,12 @@ export function openMetadataMatchDialog({
     attrs: { "aria-label": `Identify ${title}` },
   });
 
-  const closeBtn = button("Close", { variant: "text", icon: "close" });
+  const closeBtn = iconButton("close", "Close");
   closeBtn.type = "button";
   closeBtn.addEventListener("click", () => dialog.close());
 
   const header = h("div", { class: "dialog__header" },
-    h("h2", { class: "dialog__title", text: `Identify: ${title}` }),
+    h("h2", { class: "dialog__heading", text: `Identify: ${title}` }),
     closeBtn,
   );
 
@@ -74,20 +87,13 @@ export function openMetadataMatchDialog({
   const searchForm = h("form", { class: "meta-match__search" }, queryInput, searchBtn);
 
   // Field apply options
-  const fieldCover = h("input", { type: "checkbox" });
-  fieldCover.checked = true;
-  const fieldSummary = h("input", { type: "checkbox" });
-  fieldSummary.checked = true;
-  const fieldTags = h("input", { type: "checkbox" });
-  fieldTags.checked = true;
-  const fieldAuthor = h("input", { type: "checkbox" });
-  fieldAuthor.checked = true;
-  const fieldRow = h("div", { class: "cluster meta-match__fields" },
-    h("span", { class: "field__hint", text: "Apply fields:" }),
-    h("label", {}, fieldCover, " Cover"),
-    h("label", {}, fieldSummary, " Description"),
-    h("label", {}, fieldTags, " Tags"),
-    h("label", {}, fieldAuthor, " Author"),
+  const fieldCover = filterChip("Cover");
+  const fieldSummary = filterChip("Description");
+  const fieldTags = filterChip("Tags");
+  const fieldAuthor = filterChip("Author");
+  const fieldRow = h("div", { class: "meta-match__fields", attrs: { role: "group", "aria-label": "Fields to apply" } },
+    h("span", { class: "meta-match__fields-label", text: "Apply fields" }),
+    fieldCover.el, fieldSummary.el, fieldTags.el, fieldAuthor.el,
   );
 
   const statusLine = h("p", { class: "field__hint", text: "Search providers or paste a direct provider URL / ISBN." });
@@ -151,14 +157,14 @@ export function openMetadataMatchDialog({
           target_id: targetId,
           candidate: cand,
           policy: {
-            fetch_cover: fieldCover.checked,
-            overwrite_cover: fieldCover.checked,
-            fetch_summary: fieldSummary.checked,
-            overwrite_summary: fieldSummary.checked,
-            fetch_tags: fieldTags.checked,
+            fetch_cover: fieldCover.get(),
+            overwrite_cover: fieldCover.get(),
+            fetch_summary: fieldSummary.get(),
+            overwrite_summary: fieldSummary.get(),
+            fetch_tags: fieldTags.get(),
             overwrite_tags: false,
-            fetch_author: fieldAuthor.checked,
-            overwrite_author: fieldAuthor.checked,
+            fetch_author: fieldAuthor.get(),
+            overwrite_author: fieldAuthor.get(),
             fetch_status_year: true,
             provider_order: [],
           },
@@ -177,7 +183,7 @@ export function openMetadataMatchDialog({
       ? (cand.summary.length > 220 ? `${cand.summary.slice(0, 220)}…` : cand.summary)
       : "No description available.";
 
-    const body = h("div", { class: "meta-candidate__body" },
+    const cardBody = h("div", { class: "meta-candidate__body" },
       h("h3", { class: "meta-candidate__title", text: cand.title }),
       cand.author ? h("p", { class: "field__hint", text: cand.author }) : null,
       h("div", { class: "cluster" }, ...metaBits),
@@ -185,7 +191,7 @@ export function openMetadataMatchDialog({
       h("div", { class: "meta-candidate__actions" }, applyBtn),
     );
 
-    return h("article", { class: "meta-candidate-card" }, thumb, body);
+    return h("article", { class: "meta-candidate-card" }, thumb, cardBody);
   }
 
   searchForm.addEventListener("submit", (event) => {
@@ -193,7 +199,10 @@ export function openMetadataMatchDialog({
     void runSearch();
   });
 
-  dialog.append(header, lockRow, searchForm, fieldRow, statusLine, resultsHost);
+  // Header stays pinned; everything else scrolls inside the dialog body.
+  const body = h("div", { class: "dialog__body meta-match__body" },
+    lockRow, searchForm, fieldRow, statusLine, resultsHost);
+  dialog.append(header, body);
   dialog.addEventListener("close", () => {
     dialog.remove();
     if (trigger && typeof trigger.focus === "function") trigger.focus();

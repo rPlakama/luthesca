@@ -555,7 +555,7 @@ class NovelReader {
   async refreshLayout() {
     if (this.disposed || !this.ready || this.phase === "loading") return;
     const layoutSeq = ++this.layoutSeq;
-    const anchor = this.phase === "ready" ? (this.currentAnchor() ?? this.lastAnchor) : this.lastAnchor;
+    const anchor = this.lastAnchor ?? (this.phase === "ready" ? this.currentAnchor() : null); // DOM already reflowed; don't re-sample
     this.phase = "restoring";
     this.restoring = true;
     try {
@@ -592,7 +592,7 @@ class NovelReader {
       this.lastAnchor = anchor;
       this.updateHud(anchor);
       this.queueProgress(anchor);
-    }, 120);
+    }, 200);
   }
 
   goToPage(page, { save = true, instant = false } = {}) {

@@ -203,6 +203,7 @@ function renderReaderProse(reader) {
     }
     const wrapper = element("div", { class: "novel-block", dataset: { blockIdx: block.block_idx, blockTag: block.tag }, html: html.slice(start, end) });
     decorateIllustrationBlock(wrapper, reader);
+    if (isOrnamentBlock(wrapper)) wrapper.classList.add("novel-block--ornament");
     fragment.append(wrapper);
     reader.wrappers.push(wrapper);
     reader.blockNodes[block.block_idx] = wrapper;
@@ -219,6 +220,20 @@ function renderReaderProse(reader) {
   }
   node.append(fragment);
   if (reader.backend !== "wasm") syncFallbackText(reader);
+}
+
+const LETTER_OR_DIGIT = /[\p{L}\p{N}]/u;
+const ORNAMENT_MAX_CHARS = 48;
+
+/**
+ * Scene breaks / dividers (`△▼△▼△`, `* * *`, `◆`): short, non-empty blocks made
+ * only of symbols and punctuation. They are centered even when the source
+ * publisher's stylesheet is missing or was not carried over.
+ */
+function isOrnamentBlock(wrapper) {
+  const text = (wrapper.textContent ?? "").trim();
+  if (!text || text.length > ORNAMENT_MAX_CHARS || LETTER_OR_DIGIT.test(text)) return false;
+  return wrapper.querySelector?.("img, svg, table, pre, figure") == null;
 }
 
 /** Only emits a gap node when the slice has visible text or replaced elements. */

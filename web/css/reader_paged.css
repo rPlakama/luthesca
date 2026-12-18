@@ -84,6 +84,10 @@
   block-size: 100%;
   min-block-size: 0;
   overflow: hidden;
+  /* Lets the multi-column width follow the live clip width (`cqw`) so a
+     shrinking window re-wraps text immediately instead of clipping words
+     until JS re-measures. */
+  container-type: inline-size;
 }
 
 /* Optional 2-column spread on wide screens (when user enables spread). */
@@ -100,7 +104,7 @@
   block-size: 100%;
   margin: 0;
   padding: 0;
-  column-width: var(--novel-col-width, 600px);
+  column-width: min(var(--novel-col-width, 600px), 100cqw);
   column-gap: var(--novel-col-gap, 48px);
   column-fill: auto;
   widows: 2;
