@@ -26,6 +26,22 @@ fn sanitizer_strips_scripts_handlers_and_javascript_urls() {
 }
 
 #[test]
+fn sanitizer_keeps_only_typographic_inline_styles() {
+    let clean = sanitize_html(
+        r#"<p style="text-align: center; position: fixed; background: url(x)">△▼△</p><p align="CENTER">x</p><p align="evil">y</p>"#,
+    );
+    assert!(clean.contains(r#"style="text-align:center;""#), "{clean}");
+    let rich = sanitize_html(r#"<p style="text-indent:0;margin:1em 0;color:#00b0f0;font-size:1.5em;text-transform:uppercase">x</p>"#);
+    for needle in ["text-indent:0", "margin:1em 0", "color:#00b0f0", "font-size:1.5em", "text-transform:uppercase"] {
+        assert!(rich.contains(needle), "{needle} dropped: {rich}");
+    }
+    assert!(!clean.contains("position"), "{clean}");
+    assert!(!clean.contains("url("), "{clean}");
+    assert!(clean.contains(r#"align="center""#), "{clean}");
+    assert!(!clean.contains("evil"), "{clean}");
+}
+
+#[test]
 fn sanitizer_denies_relative_and_data_urls_but_keeps_http_links() {
     let clean =
         sanitize_html(r##"<a href="https://example.org/x">ok</a><img src="data:image/png,">"##);

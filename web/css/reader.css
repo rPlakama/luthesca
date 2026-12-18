@@ -186,6 +186,23 @@ html.novel-reader-open body {
   margin-block: 1.5em;
 }
 
+/* Publisher formatting that survives sanitization, plus symbol-only dividers
+   (see `isOrnamentBlock`) which are always centered and never indented. */
+.novel-prose center {
+  display: block;
+  text-align: center;
+}
+
+.novel-prose :is(p, div, h1, h2, h3, h4, h5, h6)[align="center"] { text-align: center; }
+.novel-prose :is(p, div, h1, h2, h3, h4, h5, h6)[align="right"] { text-align: right; }
+.novel-prose :is(p, div, h1, h2, h3, h4, h5, h6)[align="justify"] { text-align: justify; }
+
+.novel-prose .novel-block--ornament,
+.novel-prose .novel-block--ornament > * {
+  text-align: center;
+  text-indent: 0;
+}
+
 .novel-prose table {
   display: block;
   max-inline-size: 100%;

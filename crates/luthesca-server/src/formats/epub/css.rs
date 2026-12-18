@@ -261,7 +261,7 @@ fn scope_selectors(header: &str) -> String {
     scoped.join(",")
 }
 
-fn sanitize_declarations(body: &str, base_dir: &str, is_root: bool) -> String {
+pub(crate) fn sanitize_declarations(body: &str, base_dir: &str, is_root: bool) -> String {
     let mut out = String::new();
     for decl in body.split(';') {
         let trimmed = decl.trim();
@@ -280,7 +280,7 @@ fn sanitize_declarations(body: &str, base_dir: &str, is_root: bool) -> String {
         if prop == "position" && (val_lower.contains("fixed") || val_lower.contains("sticky")) {
             continue;
         }
-        if prop == "z-index" || prop == "cursor" {
+        if matches!(prop.as_str(), "z-index" | "cursor" | "behavior" | "-moz-binding") {
             continue;
         }
         if is_root
