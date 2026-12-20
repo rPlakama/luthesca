@@ -70,6 +70,7 @@ import dev.luthesca.mobile.core.network.dto.CreateBookmarkRequest
 import dev.luthesca.mobile.core.network.dto.ProgressUpdateRequest
 import dev.luthesca.mobile.core.network.dto.WorkSummaryDto
 import dev.luthesca.mobile.ui.components.ErrorRetryState
+import dev.luthesca.mobile.ui.components.ExpandableDescription
 import dev.luthesca.mobile.ui.components.ExpressiveLoadingState
 import dev.luthesca.mobile.ui.theme.LuthescaTheme
 import kotlinx.coroutines.async
@@ -410,26 +411,16 @@ fun WorkDetailScreen(
                         }
 
                         if (!work.summary.isNullOrBlank()) {
-                            item {
-                                Card(
-                                    colors = CardDefaults.cardColors(
-                                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                                    ),
-                                ) {
-                                    Text(
-                                        text = work.summary,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        modifier = Modifier.padding(14.dp),
-                                    )
-                                }
+                            item(key = "summary", contentType = "summary") {
+                                ExpandableDescription(text = work.summary)
                             }
                         }
 
                         if (work.tags.isNotEmpty()) {
-                            item {
+                            item(key = "tags", contentType = "tags") {
                                 FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     work.tags.forEach { tag ->
                                         AssistChip(

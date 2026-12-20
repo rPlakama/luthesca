@@ -603,7 +603,7 @@
       packages.${system} = {
         default = luthesca-server;
         server = luthesca-server;
-        inherit (mobileNix) mobile;
+        inherit (mobileNix) mobile mobile-release;
         inherit luthesca-server wasmAssets;
       };
 

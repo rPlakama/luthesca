@@ -591,13 +591,7 @@ fun Ao3WorkDetailScreen(
                             val cleanSummary = remember(work.summary) {
                                 org.jsoup.Jsoup.parseBodyFragment(work.summary).text()
                             }
-                            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
-                                Text(
-                                    text = cleanSummary,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    modifier = Modifier.padding(14.dp),
-                                )
-                            }
+                            dev.luthesca.mobile.ui.components.ExpandableDescription(text = cleanSummary)
                         }
                     }
 

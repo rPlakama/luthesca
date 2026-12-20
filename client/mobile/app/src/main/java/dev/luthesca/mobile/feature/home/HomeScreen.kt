@@ -189,29 +189,10 @@ fun HomeScreen(
                         }
                     }
                     LazyColumn(
-                        contentPadding = PaddingValues(bottom = 32.dp),
+                        contentPadding = PaddingValues(top = 8.dp, bottom = 32.dp),
                         verticalArrangement = Arrangement.spacedBy(24.dp),
                         modifier = Modifier.fillMaxSize(),
                     ) {
-                        if (state.libraries.isNotEmpty()) {
-                            item {
-                                LazyRow(
-                                    contentPadding = PaddingValues(horizontal = 16.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    items(state.libraries, key = { it.id }) { lib ->
-                                        AssistChip(
-                                            onClick = { onSelectLibrary(lib.id) },
-                                            label = {
-                                                val count = lib.workCount?.let { " ($it)" }.orEmpty()
-                                                Text("${lib.name}$count")
-                                            },
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
                         if (state.continueReading.isNotEmpty()) {
                             groupedContinue.forEach { (shelfTitle, shelfWorks) ->
                                 item(key = "continue-$shelfTitle", contentType = "continue-shelf") {

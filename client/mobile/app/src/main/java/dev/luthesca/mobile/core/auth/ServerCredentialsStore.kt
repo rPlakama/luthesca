@@ -43,6 +43,9 @@ data class AppUiPrefs(
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
     val dynamicColor: Boolean = false,
     val coverDerivedColor: Boolean = true,
+    val downloadStorageMode: String = "EXTERNAL", // EXTERNAL, INTERNAL, CUSTOM
+    val downloadTreeUri: String? = null,
+    val downloadStorageLabel: String = "App external storage",
 )
 
 data class MangaReaderPrefs(
@@ -127,6 +130,9 @@ class ServerCredentialsStore @Inject constructor(
                 ?: AppThemeMode.SYSTEM,
             dynamicColor = prefs[KEY_DYNAMIC_COLOR] ?: false,
             coverDerivedColor = prefs[KEY_COVER_DERIVED_COLOR] ?: true,
+            downloadStorageMode = prefs[KEY_DOWNLOAD_STORAGE_MODE] ?: "EXTERNAL",
+            downloadTreeUri = prefs[KEY_DOWNLOAD_TREE_URI],
+            downloadStorageLabel = prefs[KEY_DOWNLOAD_STORAGE_LABEL] ?: "App external storage",
         )
     }.distinctUntilChanged()
 
@@ -219,6 +225,13 @@ class ServerCredentialsStore @Inject constructor(
             p[KEY_THEME_MODE] = updated.themeMode.name
             p[KEY_DYNAMIC_COLOR] = updated.dynamicColor
             p[KEY_COVER_DERIVED_COLOR] = updated.coverDerivedColor
+            p[KEY_DOWNLOAD_STORAGE_MODE] = updated.downloadStorageMode
+            if (updated.downloadTreeUri != null) {
+                p[KEY_DOWNLOAD_TREE_URI] = updated.downloadTreeUri
+            } else {
+                p.remove(KEY_DOWNLOAD_TREE_URI)
+            }
+            p[KEY_DOWNLOAD_STORAGE_LABEL] = updated.downloadStorageLabel
         }
     }
 
@@ -282,6 +295,9 @@ class ServerCredentialsStore @Inject constructor(
         private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
         private val KEY_DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
         private val KEY_COVER_DERIVED_COLOR = booleanPreferencesKey("cover_derived_color")
+        private val KEY_DOWNLOAD_STORAGE_MODE = stringPreferencesKey("download_storage_mode")
+        private val KEY_DOWNLOAD_TREE_URI = stringPreferencesKey("download_tree_uri")
+        private val KEY_DOWNLOAD_STORAGE_LABEL = stringPreferencesKey("download_storage_label")
 
         private val KEY_MANGA_MODE = stringPreferencesKey("manga_mode")
         private val KEY_MANGA_CROP = booleanPreferencesKey("manga_crop")

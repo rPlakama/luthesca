@@ -272,6 +272,14 @@ fun LuthescaAppShell(
                     onBack = { navController.popBackStack() },
                     onOpenWork = { id -> navController.navigate("work/$id") },
                     onResumeWork = ::openWorkReader,
+                    onSearchTag = { query ->
+                        pendingSearchQuery = query
+                        navController.navigate(TopDestination.SEARCH.route) {
+                            popUpTo(TopDestination.HOME.route) { saveState = true }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
+                    },
                 )
             }
 

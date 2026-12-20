@@ -25,6 +25,10 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            isCrunchPngs = true
+            // Fall back to debug signing when no release keystore is configured so local
+            // `nix build .#mobile-release` outputs an immediately installable universal APK.
+            signingConfig = signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",

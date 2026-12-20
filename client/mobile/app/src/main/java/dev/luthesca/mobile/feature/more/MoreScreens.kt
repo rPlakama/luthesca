@@ -705,6 +705,18 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch { store.updateUiPrefs { it.copy(coverDerivedColor = enabled) } }
     }
 
+    fun setDownloadStorage(mode: String, treeUri: String?, label: String) {
+        viewModelScope.launch {
+            store.updateUiPrefs {
+                it.copy(
+                    downloadStorageMode = mode,
+                    downloadTreeUri = treeUri,
+                    downloadStorageLabel = label,
+                )
+            }
+        }
+    }
+
     fun disconnect(onDisconnected: () -> Unit) {
         viewModelScope.launch {
             repository.clearCache("all")
@@ -723,6 +735,22 @@ fun SettingsScreen(
     val uiPrefs by viewModel.uiPrefsFlow.collectAsState(initial = AppUiPrefs())
     val creds by viewModel.credentialsFlow.collectAsState(initial = null)
     val cacheStats by viewModel.cacheStats.collectAsState()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val folderPicker = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree(),
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                )
+            }
+            val label = uri.lastPathSegment?.substringAfter(':')?.ifBlank { null } ?: "Custom folder"
+            viewModel.setDownloadStorage("CUSTOM", uri.toString(), label)
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -771,7 +799,27 @@ fun SettingsScreen(
             }
             item {
                 HorizontalDivider()
-                Text("Storage & Rust Backend", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp))
+                Text("Storage & Downloads", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp))
+                ListItem(
+                    headlineContent = { Text("Download location") },
+                    supportingContent = { Text(uiPrefs.downloadStorageLabel) },
+                    trailingContent = {
+                        TextButton(onClick = { folderPicker.launch(null) }) {
+                            Text("Choose folder")
+                        }
+                    },
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                ) {
+                    TextButton(onClick = { viewModel.setDownloadStorage("EXTERNAL", null, "App external storage") }) {
+                        Text("Use external")
+                    }
+                    TextButton(onClick = { viewModel.setDownloadStorage("INTERNAL", null, "App internal storage") }) {
+                        Text("Use internal")
+                    }
+                }
                 val kb = cacheStats.totalBytes / 1024.0
                 val sizeLabel = if (kb >= 1024.0) String.format("%.2f MB", kb / 1024.0) else String.format("%.1f KB", kb)
                 ListItem(
