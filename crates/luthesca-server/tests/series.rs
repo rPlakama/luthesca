@@ -611,3 +611,157 @@ async fn series_detail_resolves_continue_work_across_pages() {
     .json();
     assert!(finished["continue_work"].is_null());
 }
+
+#[tokio::test]
+async fn series_list_supports_library_media_type_and_updated_sort() {
+    let app = TestApp::new().await;
+    let admin = bootstrap_admin(&app).await;
+
+    insert_library(&app, "lib-manga", "Manga", &[]).await;
+    insert_library(&app, "lib-novel", "Novels", &[]).await;
+    let reader = fixture_user(&app, "reader-series", "password123", &["lib-manga"]).await;
+
+    insert_series(&app, "s-old", "lib-manga", "Alpha Old", "alpha old").await;
+    insert_series(&app, "s-new", "lib-manga", "Zeta New", "zeta new").await;
+    insert_series(&app, "s-novel", "lib-novel", "Book Series", "book series").await;
+
+    // Set deterministic updated_at timestamps to verify `sort=updated` keyset paging.
+    for (id, ts) in [("s-old", 1000_i64), ("s-new", 3000_i64), ("s-novel", 2000_i64)] {
+        sqlx::query("UPDATE series SET updated_at = ?1 WHERE id = ?2")
+            .bind(ts)
+            .bind(id)
+            .execute(&app.state.databases.library_write)
+            .await
+            .expect("update series timestamp");
+    }
+
+    insert_series_work(
+        &app,
+        &SeriesWork {
+            id: "w-old",
+            library_id: "lib-manga",
+            title: "Alpha Ch 1",
+            format: "cbz",
+            series_id: "s-old",
+            order: Some(1.0),
+            cover_id: None,
+        },
+    )
+    .await;
+    insert_series_work(
+        &app,
+        &SeriesWork {
+            id: "w-new",
+            library_id: "lib-manga",
+            title: "Zeta Ch 1",
+            format: "cbz",
+            series_id: "s-new",
+            order: Some(1.0),
+            cover_id: None,
+        },
+    )
+    .await;
+    insert_series_work(
+        &app,
+        &SeriesWork {
+            id: "w-nov",
+            library_id: "lib-novel",
+            title: "Book Vol 1",
+            format: "epub",
+            series_id: "s-novel",
+            order: Some(1.0),
+            cover_id: None,
+        },
+    )
+    .await;
+
+    // `library_id` scopes results to that library.
+    let manga_only = call(
+        &app,
+        get("/api/v1/series?library_id=lib-manga", Some(&admin.cookie)),
+    )
+    .await;
+    assert_eq!(manga_only.status, StatusCode::OK);
+    let manga_json = manga_only.json();
+    let manga_ids: Vec<&str> = manga_json["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .filter_map(|item| item["id"].as_str())
+        .collect();
+    assert_eq!(manga_ids, vec!["s-old", "s-new"]);
+
+    // Unreadable `library_id` returns 403.
+    let forbidden = call(
+        &app,
+        get("/api/v1/series?library_id=lib-novel", Some(&reader.cookie)),
+    )
+    .await;
+    assert_eq!(forbidden.status, StatusCode::FORBIDDEN);
+
+    // `media_type` filters series by their works' media type.
+    let novels_only = call(
+        &app,
+        get("/api/v1/series?media_type=novel", Some(&admin.cookie)),
+    )
+    .await;
+    assert_eq!(novels_only.status, StatusCode::OK);
+    let novels_json = novels_only.json();
+    let novel_ids: Vec<&str> = novels_json["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .filter_map(|item| item["id"].as_str())
+        .collect();
+    assert_eq!(novel_ids, vec!["s-novel"]);
+
+    // `sort=updated` orders newest-first with working keyset pagination.
+    let page1 = call(
+        &app,
+        get("/api/v1/series?sort=updated&limit=2", Some(&admin.cookie)),
+    )
+    .await;
+    assert_eq!(page1.status, StatusCode::OK);
+    let p1 = page1.json();
+    let p1_ids: Vec<&str> = p1["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .filter_map(|item| item["id"].as_str())
+        .collect();
+    assert_eq!(p1_ids, vec!["s-new", "s-novel"]);
+    let cursor = p1["next_cursor"].as_str().expect("next cursor");
+
+    let page2 = call(
+        &app,
+        get(
+            &format!("/api/v1/series?sort=updated&limit=2&cursor={cursor}"),
+            Some(&admin.cookie),
+        ),
+    )
+    .await;
+    assert_eq!(page2.status, StatusCode::OK);
+    let p2 = page2.json();
+    let p2_ids: Vec<&str> = p2["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .filter_map(|item| item["id"].as_str())
+        .collect();
+    assert_eq!(p2_ids, vec!["s-old"]);
+    assert!(p2["next_cursor"].is_null());
+
+    // Invalid sort or media_type returns 400.
+    let bad_sort = call(
+        &app,
+        get("/api/v1/series?sort=bogus", Some(&admin.cookie)),
+    )
+    .await;
+    assert_eq!(bad_sort.status, StatusCode::BAD_REQUEST);
+    let bad_media = call(
+        &app,
+        get("/api/v1/series?media_type=bogus", Some(&admin.cookie)),
+    )
+    .await;
+    assert_eq!(bad_media.status, StatusCode::BAD_REQUEST);
+}

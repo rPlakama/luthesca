@@ -40,7 +40,17 @@ pub(super) fn router() -> Router<AppState> {
         .route("/api/v1/series/{id}", get(series_detail))
 }
 
-/// Query string shared by the list and detail works page (`keyset` paging).
+/// Query string for `GET /api/v1/series` (keyset paging + optional filters).
+#[derive(Debug, Default, Deserialize)]
+struct SeriesListQuery {
+    cursor: Option<String>,
+    limit: Option<i64>,
+    library_id: Option<String>,
+    media_type: Option<String>,
+    sort: Option<String>,
+}
+
+/// Query string for `GET /api/v1/series/{id}` (`keyset` paging).
 #[derive(Debug, Default, Deserialize)]
 struct SeriesQuery {
     cursor: Option<String>,
@@ -184,16 +194,50 @@ impl SeriesRow {
     }
 }
 
-/// `GET /api/v1/series`: keyset-paginated series index ordered by sort title.
+fn parse_series_sort(raw: Option<&str>) -> Result<Sort, ApiError> {
+    match raw.map(str::trim).filter(|raw| !raw.is_empty()) {
+        None | Some("title") => Ok(Sort::SeriesList),
+        Some("updated") => Ok(Sort::SeriesUpdated),
+        Some(_) => Err(ApiError::BadRequest("sort must be one of: title, updated")),
+    }
+}
+
+fn parse_series_media_type(raw: Option<&str>) -> Result<Option<&'static str>, ApiError> {
+    match raw.map(str::trim).filter(|raw| !raw.is_empty()) {
+        None => Ok(None),
+        Some("manga") => Ok(Some("manga")),
+        Some("novel") => Ok(Some("novel")),
+        Some("book") => Ok(Some("book")),
+        Some(_) => Err(ApiError::BadRequest(
+            "media_type must be one of: manga, novel, book",
+        )),
+    }
+}
+
+/// `GET /api/v1/series`: keyset-paginated series index, optionally filtered by
+/// `library_id` and `media_type` and ordered by `title` (default) or `updated`.
 async fn list_series(
     State(state): State<AppState>,
     Authenticated(session): Authenticated,
-    Query(query): Query<SeriesQuery>,
+    Query(query): Query<SeriesListQuery>,
 ) -> Result<Json<SeriesListResponse>, ApiError> {
     let account = &session.account;
     let limit = page_limit(query.limit);
-    let cursor = decode_page_cursor(query.cursor.as_deref(), Sort::SeriesList)?;
-    let allowed = readable_library_ids(&state, account).await?;
+    let sort = parse_series_sort(query.sort.as_deref())?;
+    let media_type = parse_series_media_type(query.media_type.as_deref())?;
+    let cursor = decode_page_cursor(query.cursor.as_deref(), sort)?;
+    let mut allowed = readable_library_ids(&state, account).await?;
+    if let Some(requested) = query
+        .library_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    {
+        if !allowed.iter().any(|id| id == requested) {
+            return Err(ApiError::Forbidden);
+        }
+        allowed = vec![requested.to_owned()];
+    }
     if allowed.is_empty() {
         return Ok(Json(SeriesListResponse {
             items: Vec::new(),
@@ -206,16 +250,23 @@ async fn list_series(
         " WHERE EXISTS (SELECT 1 FROM works v WHERE v.series_id = s.id AND v.library_id IN (",
     );
     push_placeholders(&mut sql, allowed.len());
-    sql.push_str("))");
-    let (keyset_sql, keyset_binds) = keyset_clause(Sort::SeriesList, cursor.as_ref());
+    sql.push(')');
+    if media_type.is_some() {
+        sql.push_str(" AND v.media_type = ?");
+    }
+    sql.push(')');
+    let (keyset_sql, keyset_binds) = keyset_clause(sort, cursor.as_ref());
     sql.push_str(&keyset_sql);
     sql.push(' ');
-    sql.push_str(&Sort::SeriesList.order_by());
+    sql.push_str(&sort.order_by());
     sql.push_str(" LIMIT ?");
 
     let statement = sqlx::query(AssertSqlSafe(sql));
     // Five `IN (...)` placeholder sets in the projection + the visibility EXISTS.
-    let statement = bind_library_sets(statement, &allowed, 5);
+    let mut statement = bind_library_sets(statement, &allowed, 5);
+    if let Some(media_type) = media_type {
+        statement = statement.bind(media_type);
+    }
     let statement = apply_binds(statement, keyset_binds);
     let rows = statement
         .bind(limit + 1)
@@ -229,7 +280,7 @@ async fn list_series(
         page.truncate(limit as usize);
     }
     let next_cursor = if has_more {
-        page.last().map(series_cursor).transpose()?
+        page.last().map(|row| series_cursor(row, sort)).transpose()?
     } else {
         None
     };
@@ -497,15 +548,14 @@ fn parse_series_row(row: &SqliteRow) -> Result<SeriesRow, ApiError> {
     })
 }
 
-/// Next-page cursor for the series index (`series.sort_title`, id).
-fn series_cursor(row: &SqliteRow) -> Result<String, ApiError> {
+/// Next-page cursor for the series index (`sort_title` or `updated_at`, then id).
+fn series_cursor(row: &SqliteRow, sort: Sort) -> Result<String, ApiError> {
     let id: String = decode(row, "id")?;
-    let sort_title: String = decode(row, "sort_title")?;
-    Ok(encode_cursor(&Cursor::new(
-        Sort::SeriesList,
-        vec![Value::String(sort_title)],
-        id,
-    )))
+    let key = match sort {
+        Sort::SeriesUpdated => Value::from(decode::<i64>(row, "updated_at")?),
+        _ => Value::String(decode(row, "sort_title")?),
+    };
+    Ok(encode_cursor(&Cursor::new(sort, vec![key], id)))
 }
 
 /// Next-page cursor for a series' works page (canonical key + id).

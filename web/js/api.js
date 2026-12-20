@@ -373,10 +373,11 @@ export const libraries = {
 };
 
 export const series = {
-  /** GET /api/v1/series — keyset-paginated series index ordered by sort title. */
+  /** GET /api/v1/series — keyset-paginated series index (optional library, media_type, sort). */
   async list(params = {}, options = {}) {
-    const { cursor, limit = 60, signal } = params;
-    const data = await requestData("/series", { ...options, signal: signal ?? options.signal, query: { cursor, limit } });
+    const { cursor, limit = 60, libraryId, library_id, mediaType, media_type, sort, signal } = params;
+    const query = { cursor, limit, library_id: libraryId ?? library_id, media_type: mediaType ?? media_type, sort };
+    const data = await requestData("/series", { ...options, signal: signal ?? options.signal, query });
     return {
       series: pickList(data, ["series", "items"]).map(normalizeSeries).filter(Boolean),
       nextCursor: data?.next_cursor ?? data?.nextCursor ?? null,

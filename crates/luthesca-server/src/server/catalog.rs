@@ -529,7 +529,7 @@ fn list_cursor(sort: Sort, row: &SqliteRow) -> Result<String, ApiError> {
         // Internal series-page orderings never reach this public list cursor
         // builder; reporting a bad request keeps the match total without a
         // wildcard arm hiding future sort additions.
-        Sort::SeriesList | Sort::SeriesWorks => {
+        Sort::SeriesList | Sort::SeriesUpdated | Sort::SeriesWorks => {
             return Err(ApiError::BadRequest("invalid sort"));
         }
     };

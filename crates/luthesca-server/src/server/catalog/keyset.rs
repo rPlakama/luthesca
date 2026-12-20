@@ -47,6 +47,9 @@ pub(crate) enum Sort {
     /// [`Sort::parse`] never returns it (the public `?sort=` surface is fixed
     /// to the four works orderings).
     SeriesList,
+    /// Series index ordered by most recently updated (`series.updated_at DESC`,
+    /// `series.id DESC`).
+    SeriesUpdated,
     /// Works inside one series: `series_order` (NULLs last), then
     /// `sort_title`, then id. Internal only, used by the series detail page.
     SeriesWorks,
@@ -75,6 +78,7 @@ impl Sort {
             Self::Updated => "updated",
             Self::Series => "series",
             Self::SeriesList => "series_list",
+            Self::SeriesUpdated => "series_updated",
             Self::SeriesWorks => "series_works",
         }
     }
@@ -89,6 +93,7 @@ impl Sort {
                 format!("ORDER BY COALESCE(s.title, '') ASC, {SERIES_ORDER_KEY_SQL} ASC, w.id ASC")
             }
             Self::SeriesList => "ORDER BY s.sort_title ASC, s.id ASC".to_owned(),
+            Self::SeriesUpdated => "ORDER BY s.updated_at DESC, s.id DESC".to_owned(),
             Self::SeriesWorks => {
                 format!("ORDER BY {SERIES_ORDER_KEY_SQL} ASC, w.id ASC")
             }
@@ -175,7 +180,9 @@ pub(crate) fn decode_cursor(
     }
     let valid_types = match expected_sort {
         Sort::Title | Sort::SeriesList => key.first().is_some_and(Value::is_string),
-        Sort::Added | Sort::Updated => key.first().and_then(Value::as_i64).is_some(),
+        Sort::Added | Sort::Updated | Sort::SeriesUpdated => {
+            key.first().and_then(Value::as_i64).is_some()
+        }
         Sort::Series => {
             key.first().is_some_and(Value::is_string) && key.get(1).is_some_and(Value::is_string)
         }
@@ -201,7 +208,7 @@ pub(crate) fn key_arity(sort: Sort) -> usize {
     match sort {
         Sort::Title | Sort::Added | Sort::Updated => 1,
         Sort::Series => 2,
-        Sort::SeriesList | Sort::SeriesWorks => 1,
+        Sort::SeriesList | Sort::SeriesUpdated | Sort::SeriesWorks => 1,
     }
 }
 
@@ -280,6 +287,22 @@ pub(crate) fn keyset_clause(sort: Sort, cursor: Option<&Cursor>) -> (String, Vec
                 vec![
                     Bind::Text(sort_title.clone()),
                     Bind::Text(sort_title.clone()),
+                    Bind::Text(id.clone()),
+                ],
+            )
+        }
+        Sort::SeriesUpdated => {
+            let (Some(literal), Some(id)) = (cursor.key.first(), Some(&cursor.id)) else {
+                return (String::new(), Vec::new());
+            };
+            let Some(timestamp) = literal.as_i64() else {
+                return (String::new(), Vec::new());
+            };
+            (
+                " AND (s.updated_at < ? OR (s.updated_at = ? AND s.id < ?))".to_owned(),
+                vec![
+                    Bind::Int(timestamp),
+                    Bind::Int(timestamp),
                     Bind::Text(id.clone()),
                 ],
             )

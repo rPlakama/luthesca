@@ -322,8 +322,10 @@ excludes), optional `engine` (`hybrid` default, `nucleo`, or `fts`), `scope`
 and AO3 when enabled), and `limit`. Hits are ACL-filtered; a search can never
 reveal a title from a library the account cannot read.
 
-`GET /series` and `GET /series/{id}` accept `cursor` and `limit` (default 50,
-max 500).
+`GET /series` accepts `cursor`, `limit` (default 50, max 500), optional
+`library_id` (must be readable; otherwise `403`), optional `media_type`
+(`manga`, `novel`, `book`), and optional `sort` (`title` default, or `updated`).
+`GET /series/{id}` accepts `cursor` and `limit` (default 50, max 500).
 
 ### Media
 

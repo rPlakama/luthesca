@@ -12,6 +12,7 @@
 import { api } from "../api.js";
 import { createGeneratedCover } from "./generated_cover.js";
 import { initMenus, initSplitButtons } from "../components.js";
+import { seriesCardLink } from "./series_index.js";
 import {
   clear,
   button,
@@ -30,7 +31,8 @@ import { defaultGridConfig } from "./wasm-client.js";
 export { renderHome } from "./home.js";
 
 const PAGE_SIZE = 60;
-const SORT_KEYS = ["updated", "title", "added", "series"];
+const SERIES_SORT_KEYS = ["updated", "title"];
+const WORKS_SORT_KEYS = ["updated", "title", "added", "series"];
 
 /** M3 media-type filter-chip choices for the catalog. */
 const MEDIA_TYPE_CHOICES = [
@@ -46,10 +48,15 @@ function mediaTypePlural(mediaType) {
   return MEDIA_TYPE_PLURALS[String(mediaType)] ?? "works";
 }
 
-/** `/library?sort=series` (the library's own Series sort option) wins over the default. */
-function initialSort(ctx) {
+function initialViewMode(ctx) {
+  const raw = typeof ctx.query?.view === "string" ? ctx.query.view.trim() : "";
+  return raw === "works" ? "works" : "series";
+}
+
+function initialSort(ctx, viewMode) {
+  const keys = viewMode === "works" ? WORKS_SORT_KEYS : SERIES_SORT_KEYS;
   const raw = typeof ctx.query?.sort === "string" ? ctx.query.sort.trim() : "";
-  return SORT_KEYS.includes(raw) ? raw : "updated";
+  return keys.includes(raw) ? raw : "updated";
 }
 
 /** `/library?library=<id>` → trimmed id; a repeated param keeps the first value. */
@@ -78,10 +85,11 @@ function mediaTypeChoicesFor(library) {
   return matching.length > 1 ? matching : MEDIA_TYPE_CHOICES;
 }
 
-/** Round-tripped URL for a library selection, preserving an explicit sort. */
-function libraryPath(libraryId, sort) {
+/** Round-tripped URL for a library selection, preserving an explicit sort/view. */
+function libraryPath(libraryId, sort, viewMode = "series") {
   const params = new URLSearchParams();
   if (libraryId) params.set("library", libraryId);
+  if (viewMode === "works") params.set("view", "works");
   if (sort && sort !== "updated") params.set("sort", sort);
   const search = params.toString();
   return search ? `/library?${search}` : "/library";
@@ -162,11 +170,14 @@ export async function renderLibrary(ctx) {
   const library = resolved.library;
   const libraryId = library ? String(library.id) : "";
   const libraryName = library ? String(library.name || library.id) : "";
+  const viewMode = initialViewMode(ctx);
+  const isSeriesMode = viewMode === "series";
   const state = {
+    viewMode,
     mediaType: "",
-    sort: initialSort(ctx),
+    sort: initialSort(ctx, viewMode),
     libraryId,
-    works: [],
+    items: [],
     nextCursor: null,
     total: null,
     loading: false,
@@ -179,7 +190,9 @@ export async function renderLibrary(ctx) {
   const title = h("h1", { class: "page-title", text: libraryName || "Library" });
   const subtitle = h("p", {
     class: "page-subtitle",
-    text: libraryName ? `Works in ${libraryName}.` : "Your scanned manga, novels and books.",
+    text: isSeriesMode
+      ? (libraryName ? `Series in ${libraryName}.` : "Series across your libraries.")
+      : (libraryName ? `Works in ${libraryName}.` : "Your scanned manga, novels and books."),
   });
   headerText.append(title, subtitle);
   header.append(headerText);
@@ -200,7 +213,7 @@ export async function renderLibrary(ctx) {
   // unless a library was selected explicitly (so "All libraries" stays reachable).
   const libraryChooser = buildLibrarySelector({ libraries, selectedId: libraryId, onSelect: (nextId) => {
     if (nextId === libraryId) return;
-    void ctx.navigate(libraryPath(nextId, state.sort));
+    void ctx.navigate(libraryPath(nextId, state.sort, state.viewMode));
   } });
   if (libraryChooser && (libraries.length > 1 || libraryId)) page.append(libraryChooser);
 
@@ -220,17 +233,9 @@ export async function renderLibrary(ctx) {
     chip.append(svg("check", "filter-chip__check"), h("span", { class: "filter-chip__label", text: entry.label }));
     chips.append(chip);
   }
-  const sortSplit = buildSortSplit(state.sort);
+  const sortSplit = buildSortSplit(state.sort, state.viewMode);
   const spacer = h("div", { class: "library-toolbar__spacer" });
-  // W2: discoverability for the new series browser. A text-button link sits
-  // beside the sort split button; it is a real 48dp target and never wraps the
-  // toolbar on compact widths (the toolbar already wraps its groups).
-  const seriesLink = h("a", {
-    class: "button button--text library-toolbar__series",
-    attrs: { href: "/series", "aria-label": "Browse all series" },
-  });
-  seriesLink.append(svg("toc"), h("span", { text: "Series" }));
-  toolbar.append(chips, spacer, seriesLink, sortSplit.element);
+  toolbar.append(chips, spacer, sortSplit.element);
   page.append(toolbar, sortSplit.menu);
   initMenus(page);
   initSplitButtons(page);
@@ -239,18 +244,22 @@ export async function renderLibrary(ctx) {
     class: "virtual-grid",
     attrs: {
       tabindex: "0",
-      "aria-label": libraryName ? `Works in ${libraryName}` : "Library works",
+      "aria-label": isSeriesMode
+        ? (libraryName ? `Series in ${libraryName}` : "Library series")
+        : (libraryName ? `Works in ${libraryName}` : "Library works"),
       "aria-describedby": "library-grid-help",
     },
   });
   const gridStatus = h("div", { class: "grid-status", attrs: { role: "status", "aria-live": "polite" } });
-  const statusText = h("span", { text: "Loading catalog…" });
+  const statusText = h("span", { text: isSeriesMode ? "Loading series…" : "Loading catalog…" });
   gridStatus.append(statusText);
-  const skeleton = loadingSkeletonGrid(12, libraryName ? `Loading works in ${libraryName}` : "Loading library catalog");
+  const skeleton = loadingSkeletonGrid(12, libraryName ? `Loading ${libraryName}` : "Loading library catalog");
   const gridHelp = h("p", {
     class: "visually-hidden",
     id: "library-grid-help",
-    text: "Use arrow keys or J and K to move between works, then Enter to open.",
+    text: isSeriesMode
+      ? "Use arrow keys or J and K to move between series, then Enter to open."
+      : "Use arrow keys or J and K to move between works, then Enter to open.",
   });
   page.append(skeleton, gridContainer, gridHelp, gridStatus);
   view.append(page);
@@ -284,19 +293,23 @@ export async function renderLibrary(ctx) {
   });
   let grid = null;
 
-  const renderItem = (work) => workCard(work);
+  const renderItem = (item) => (isSeriesMode ? seriesCardLink(item) : workCard(item));
 
   const inLibrarySuffix = libraryName ? ` in ${libraryName}` : "";
 
   function updateStatus() {
-    if (state.works.length === 0) {
+    if (state.items.length === 0) {
       statusText.textContent = "";
+      return;
+    }
+    if (isSeriesMode) {
+      statusText.textContent = `Showing ${state.items.length.toLocaleString()} series${inLibrarySuffix}`;
       return;
     }
     const total = state.total;
     statusText.textContent = total !== null && total !== undefined
-      ? `Showing ${state.works.length.toLocaleString()} of ${Number(total).toLocaleString()} works${inLibrarySuffix}`
-      : `Showing ${state.works.length.toLocaleString()} works${inLibrarySuffix}`;
+      ? `Showing ${state.items.length.toLocaleString()} of ${Number(total).toLocaleString()} works${inLibrarySuffix}`
+      : `Showing ${state.items.length.toLocaleString()} works${inLibrarySuffix}`;
   }
 
   let activeController = null;
@@ -315,7 +328,7 @@ export async function renderLibrary(ctx) {
     ctx.signal?.addEventListener("abort", onRouteAbort, { once: true });
     state.loading = true;
     if (reset) {
-      state.works = [];
+      state.items = [];
       state.nextCursor = null;
       state.exhausted = false;
       state.total = null;
@@ -326,26 +339,34 @@ export async function renderLibrary(ctx) {
     if (!statusText.isConnected || gridStatus.firstElementChild !== statusText) {
       gridStatus.replaceChildren(statusText);
     }
-    statusText.textContent = "Loading catalog…";
+    statusText.textContent = isSeriesMode ? "Loading series…" : "Loading catalog…";
     try {
-      const result = await api.works.list({
-        limit: PAGE_SIZE,
-        cursor: state.nextCursor ?? undefined,
-        // api.js normalises the query keys to the frozen snake_case contract.
-        mediaType: state.mediaType || undefined,
-        libraryId: state.libraryId || undefined,
-        sort: state.sort,
-      }, { signal: controller.signal });
+      const result = isSeriesMode
+        ? await api.series.list({
+            limit: PAGE_SIZE,
+            cursor: state.nextCursor ?? undefined,
+            mediaType: state.mediaType || undefined,
+            libraryId: state.libraryId || undefined,
+            sort: state.sort,
+          }, { signal: controller.signal })
+        : await api.works.list({
+            limit: PAGE_SIZE,
+            cursor: state.nextCursor ?? undefined,
+            // api.js normalises the query keys to the frozen snake_case contract.
+            mediaType: state.mediaType || undefined,
+            libraryId: state.libraryId || undefined,
+            sort: state.sort,
+          }, { signal: controller.signal });
       if (seq !== requestSeq) return;
-      const fresh = result.works;
-      state.works = state.nextCursor ? [...state.works, ...fresh] : fresh;
+      const fresh = isSeriesMode ? result.series : result.works;
+      state.items = state.nextCursor ? [...state.items, ...fresh] : fresh;
       state.nextCursor = result.nextCursor;
-      state.total = result.total ?? state.total;
+      state.total = isSeriesMode ? null : (result.total ?? state.total);
       state.exhausted = !result.nextCursor;
       skeleton.remove();
       if (!gridContainer.isConnected) page.append(gridContainer);
       gridContainer.hidden = false;
-      gridContainer.dataset.total = String(state.total ?? state.works.length);
+      gridContainer.dataset.total = String(state.total ?? state.items.length);
       if (!grid) {
         grid = new VirtualGrid({
           container: gridContainer,
@@ -355,8 +376,9 @@ export async function renderLibrary(ctx) {
           onLayout: (slice) => {
             if (ctx.debug) {
               ctx.debug.patch("library", {
+                viewMode: state.viewMode,
                 total: state.total,
-                loaded: state.works.length,
+                loaded: state.items.length,
                 mounted: grid ? grid.mountedCount() : 0,
                 columns: slice.columns,
                 source: slice.source,
@@ -370,33 +392,48 @@ export async function renderLibrary(ctx) {
           },
         });
         ctx.onDispose(() => grid && grid.destroy());
-        await grid.setItems(state.works);
+        await grid.setItems(state.items);
       } else {
-        await grid.setItems(state.works);
+        await grid.setItems(state.items);
       }
       if (seq !== requestSeq) return;
       updateStatus();
-      if (state.works.length === 0) {
+      if (state.items.length === 0) {
         gridContainer.hidden = true;
         const filtered = Boolean(state.mediaType);
-        const empty = emptyState({
-          title: filtered
-            ? libraryName ? `No ${mediaTypePlural(state.mediaType)} in ${libraryName}` : "No works match this filter"
-            : libraryName ? `No works in ${libraryName} yet` : "No works match this filter",
-          text: filtered
-            ? libraryName
-              ? `Try another media type, or show every work in “${libraryName}”.`
-              : "Try a different media type, or run another scan from the admin console."
-            : libraryName
-              ? "Run a scan from the admin console, or switch to another library."
-              : "Add a library root in the admin console and run a scan.",
-          icon: "library",
-          action: filtered
-            ? button(libraryName ? "Show all works in this library" : "Show all works", { variant: "tonal", onClick: () => setMediaType("") })
-            : libraryName
-              ? button("Show all works", { variant: "tonal", onClick: () => ctx.navigate("/library") })
-              : null,
-        });
+        const empty = isSeriesMode
+          ? emptyState({
+              title: filtered
+                ? libraryName ? `No ${mediaTypePlural(state.mediaType)} series in ${libraryName}` : "No series match this filter"
+                : libraryName ? `No series in ${libraryName} yet` : "No series here yet",
+              text: filtered
+                ? libraryName
+                  ? `Try another media type, or show every series in “${libraryName}”.`
+                  : "Try a different media type, or run another scan from the admin console."
+                : "Series are grouped automatically while scanning. You can also browse individual works.",
+              icon: "library",
+              action: filtered
+                ? button(libraryName ? "Show all series in this library" : "Show all series", { variant: "tonal", onClick: () => setMediaType("") })
+                : button("Show individual works", { variant: "tonal", onClick: () => ctx.navigate(libraryPath(libraryId, "updated", "works")) }),
+            })
+          : emptyState({
+              title: filtered
+                ? libraryName ? `No ${mediaTypePlural(state.mediaType)} in ${libraryName}` : "No works match this filter"
+                : libraryName ? `No works in ${libraryName} yet` : "No works match this filter",
+              text: filtered
+                ? libraryName
+                  ? `Try another media type, or show every work in “${libraryName}”.`
+                  : "Try a different media type, or run another scan from the admin console."
+                : libraryName
+                  ? "Run a scan from the admin console, or switch to another library."
+                  : "Add a library root in the admin console and run a scan.",
+              icon: "library",
+              action: filtered
+                ? button(libraryName ? "Show all works in this library" : "Show all works", { variant: "tonal", onClick: () => setMediaType("") })
+                : libraryName
+                  ? button("Show all works", { variant: "tonal", onClick: () => ctx.navigate("/library?view=works") })
+                  : null,
+            });
         gridStatus.replaceChildren(empty);
       }
     } catch (error) {
@@ -497,7 +534,10 @@ function buildLibrarySelector({ libraries, selectedId, onSelect }) {
   return wrapper;
 }
 
-function buildSortSplit(initialSort) {
+function buildSortSplit(initialSort, viewMode = "series") {
+  const options = viewMode === "works"
+    ? [["updated", "Recent"], ["title", "Title"], ["added", "Recently added"], ["series", "Series"]]
+    : [["updated", "Recent"], ["title", "Title"]];
   const wrapper = h("div", { class: "split-button split-button--tonal", attrs: { "data-size": "s", role: "group", "aria-label": "Sort order" } });
   const main = h("button", { class: "split-button__main", type: "button" });
   const label = h("span", { class: "split-button__label", text: sortLabel(initialSort) });
@@ -521,8 +561,7 @@ function buildSortSplit(initialSort) {
     popover: "",
     attrs: { role: "menu", "aria-label": "Sort order" },
   });
-  // Server-supported orders only: title | added | updated | series.
-  for (const [value, text] of [["updated", "Recent"], ["title", "Title"], ["added", "Recently added"], ["series", "Series"]]) {
+  for (const [value, text] of options) {
     const item = h("button", {
       class: "menu-item",
       type: "button",
@@ -535,8 +574,8 @@ function buildSortSplit(initialSort) {
     label.textContent = text;
     main.setAttribute("aria-label", `Sort order: ${text}`);
   };
+  const order = options.map(([value]) => value);
   main.addEventListener("click", () => {
-    const order = ["updated", "title", "added", "series"];
     const current = order.findIndex((value) => sortLabel(value) === label.textContent);
     const next = order[(current + 1) % order.length];
     setLabel(sortLabel(next));

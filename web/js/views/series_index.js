@@ -14,6 +14,7 @@
  */
 
 import { api } from "../api.js";
+import { createGeneratedCover } from "./generated_cover.js";
 import {
   clear,
   emptyState,
@@ -49,8 +50,8 @@ function seriesFormats(series) {
   return [...media, ...formats].slice(0, 3).join(" · ");
 }
 
-/** One M3 series card: 2:3 cover + title + author · count caption. */
-function seriesCard(series) {
+/** One M3 series card `<a>`: 2:3 cover + title + author · count caption. */
+export function seriesCardLink(series) {
   const meta = seriesMeta(series);
   const formats = seriesFormats(series);
   const card = h("a", {
@@ -61,6 +62,7 @@ function seriesCard(series) {
     },
   });
   const cover = h("div", { class: "series-card__cover" });
+  cover.append(createGeneratedCover({ id: series.id, title: series.title, author: series.author }));
   if (series.coverUrl) {
     const image = h("img", {
       src: series.coverUrl,
@@ -71,10 +73,6 @@ function seriesCard(series) {
     });
     image.addEventListener("error", () => image.remove(), { once: true });
     cover.append(image);
-  } else {
-    cover.append(
-      h("div", { class: "series-card__placeholder", attrs: { "aria-hidden": "true" } }, svg("toc")),
-    );
   }
   card.append(cover);
 
@@ -83,7 +81,11 @@ function seriesCard(series) {
   body.append(h("p", { class: "series-card__meta", text: meta }));
   if (formats) body.append(h("p", { class: "series-card__formats", text: formats }));
   card.append(body);
-  return h("li", { class: "series-grid__item" }, card);
+  return card;
+}
+
+function seriesCard(series) {
+  return h("li", { class: "series-grid__item" }, seriesCardLink(series));
 }
 
 /** Render the `/series` index with keyset paging and explicit UI states. */
