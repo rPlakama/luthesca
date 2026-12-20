@@ -50,8 +50,10 @@ in
           || basename == ".kotlin"
           || basename == "build"
           || basename == "target"
-          || basename == "luthesca"
-          || basename == "mihon"
+          || rel == "luthesca"
+          || lib.hasPrefix "luthesca/" rel
+          || rel == "mihon"
+          || lib.hasPrefix "mihon/" rel
           || rel == "local.properties"
           || rel == "package.nix");
     };
