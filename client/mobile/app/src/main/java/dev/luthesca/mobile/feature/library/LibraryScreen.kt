@@ -2,8 +2,8 @@ package dev.luthesca.mobile.feature.library
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -25,7 +25,6 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -34,6 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.paging.LoadState
 import androidx.paging.Pager
@@ -43,6 +43,8 @@ import androidx.paging.PagingSource
 import androidx.paging.PagingState
 import androidx.paging.cachedIn
 import androidx.paging.compose.collectAsLazyPagingItems
+import androidx.paging.compose.itemContentType
+import androidx.paging.compose.itemKey
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dev.luthesca.mobile.core.auth.ServerCredentialsStore
 import dev.luthesca.mobile.core.network.LuthescaRepository
@@ -62,15 +64,20 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
-enum class LibraryTab { WORKS, SERIES }
+enum class LibraryTab { SERIES, WORKS }
 
 data class LibraryFilter(
-    val tab: LibraryTab = LibraryTab.WORKS,
+    val tab: LibraryTab = LibraryTab.SERIES,
     val libraryId: String? = null,
     val mediaType: String? = null,
     val status: String? = null,
-    val sort: String = "title",
+    val sort: String = "updated",
 )
+
+private val MEDIA_TYPE_OPTIONS = listOf(null to "All", "manga" to "Manga", "novel" to "Novel", "book" to "Book")
+private val STATUS_OPTIONS = listOf(null to "All", "unread" to "Unread", "reading" to "Reading", "completed" to "Done")
+private val WORKS_SORT_OPTIONS = listOf("updated" to "Updated", "title" to "Title", "added" to "Added", "series" to "Series")
+private val SERIES_SORT_OPTIONS = listOf("updated" to "Updated", "title" to "Title")
 
 class WorksCursorPagingSource(
     private val repository: LuthescaRepository,
@@ -99,6 +106,7 @@ class WorksCursorPagingSource(
 
 class SeriesCursorPagingSource(
     private val repository: LuthescaRepository,
+    private val filter: LibraryFilter,
 ) : PagingSource<String, SeriesSummaryDto>() {
 
     override fun getRefreshKey(state: PagingState<String, SeriesSummaryDto>): String? = null
@@ -106,6 +114,9 @@ class SeriesCursorPagingSource(
     override suspend fun load(params: LoadParams<String>): LoadResult<String, SeriesSummaryDto> =
         runCatching {
             val page = repository.series(
+                libraryId = filter.libraryId,
+                mediaType = filter.mediaType,
+                sort = filter.sort,
                 cursor = params.key,
                 limit = params.loadSize.coerceIn(20, 100),
             )
@@ -139,11 +150,13 @@ class LibraryViewModel @Inject constructor(
         }
         .cachedIn(viewModelScope)
 
-    val seriesPaging: Flow<PagingData<SeriesSummaryDto>> = Pager(
-        PagingConfig(pageSize = 40, initialLoadSize = 40),
-    ) {
-        SeriesCursorPagingSource(repository)
-    }.flow.cachedIn(viewModelScope)
+    val seriesPaging: Flow<PagingData<SeriesSummaryDto>> = _filter
+        .flatMapLatest { f ->
+            Pager(PagingConfig(pageSize = 40, initialLoadSize = 40)) {
+                SeriesCursorPagingSource(repository, f)
+            }.flow
+        }
+        .cachedIn(viewModelScope)
 
     init {
         viewModelScope.launch {
@@ -156,7 +169,7 @@ class LibraryViewModel @Inject constructor(
     }
 
     fun selectLibrary(libraryId: String?) {
-        _filter.update { it.copy(tab = LibraryTab.WORKS, libraryId = libraryId) }
+        _filter.update { it.copy(libraryId = libraryId) }
     }
 }
 
@@ -168,8 +181,8 @@ fun LibraryScreen(
     onOpenSeries: (String) -> Unit,
     viewModel: LibraryViewModel = hiltViewModel(),
 ) {
-    val filter by viewModel.filter.collectAsState()
-    val libraries by viewModel.libraries.collectAsState()
+    val filter by viewModel.filter.collectAsStateWithLifecycle()
+    val libraries by viewModel.libraries.collectAsStateWithLifecycle()
     val works = viewModel.worksPaging.collectAsLazyPagingItems()
     val series = viewModel.seriesPaging.collectAsLazyPagingItems()
     var showFilterSheet by remember { mutableStateOf(false) }
@@ -185,10 +198,8 @@ fun LibraryScreen(
             TopAppBar(
                 title = { Text("Library") },
                 actions = {
-                    if (filter.tab == LibraryTab.WORKS) {
-                        IconButton(onClick = { showFilterSheet = true }) {
-                            Icon(Icons.Rounded.FilterList, contentDescription = "Filter & sort")
-                        }
+                    IconButton(onClick = { showFilterSheet = true }) {
+                        Icon(Icons.Rounded.FilterList, contentDescription = "Filter & sort")
                     }
                 },
             )
@@ -205,15 +216,15 @@ fun LibraryScreen(
                     .padding(horizontal = 16.dp, vertical = 8.dp),
             ) {
                 SegmentedButton(
-                    selected = filter.tab == LibraryTab.WORKS,
-                    onClick = { viewModel.updateFilter { it.copy(tab = LibraryTab.WORKS) } },
-                    shape = SegmentedButtonDefaults.itemShape(0, 2),
-                ) { Text("Works") }
-                SegmentedButton(
                     selected = filter.tab == LibraryTab.SERIES,
                     onClick = { viewModel.updateFilter { it.copy(tab = LibraryTab.SERIES) } },
-                    shape = SegmentedButtonDefaults.itemShape(1, 2),
+                    shape = SegmentedButtonDefaults.itemShape(0, 2),
                 ) { Text("Series") }
+                SegmentedButton(
+                    selected = filter.tab == LibraryTab.WORKS,
+                    onClick = { viewModel.updateFilter { it.copy(tab = LibraryTab.WORKS) } },
+                    shape = SegmentedButtonDefaults.itemShape(1, 2),
+                ) { Text("Works") }
             }
 
             if (filter.tab == LibraryTab.WORKS) {
@@ -240,7 +251,8 @@ fun LibraryScreen(
                         ) {
                             items(
                                 count = works.itemCount,
-                                key = { idx -> works[idx]?.id ?: "work-$idx" },
+                                key = works.itemKey { it.id },
+                                contentType = works.itemContentType { "work" },
                             ) { idx ->
                                 val item = works[idx] ?: return@items
                                 CoverCard(
@@ -279,7 +291,8 @@ fun LibraryScreen(
                         ) {
                             items(
                                 count = series.itemCount,
-                                key = { idx -> series[idx]?.id ?: "series-$idx" },
+                                key = series.itemKey { it.id },
+                                contentType = series.itemContentType { "series" },
                             ) { idx ->
                                 val item = series[idx] ?: return@items
                                 CoverCard(
@@ -310,13 +323,16 @@ fun LibraryScreen(
 
                 if (libraries.isNotEmpty()) {
                     Text("Library", style = MaterialTheme.typography.labelLarge)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
                         FilterChip(
                             selected = filter.libraryId == null,
                             onClick = { viewModel.updateFilter { it.copy(libraryId = null) } },
                             label = { Text("All") },
                         )
-                        libraries.take(4).forEach { lib ->
+                        libraries.forEach { lib ->
                             FilterChip(
                                 selected = filter.libraryId == lib.id,
                                 onClick = { viewModel.updateFilter { it.copy(libraryId = lib.id) } },
@@ -327,8 +343,11 @@ fun LibraryScreen(
                 }
 
                 Text("Media Type", style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(null to "All", "manga" to "Manga", "novel" to "Novel", "book" to "Book").forEach { (value, label) ->
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    MEDIA_TYPE_OPTIONS.forEach { (value, label) ->
                         FilterChip(
                             selected = filter.mediaType == value,
                             onClick = { viewModel.updateFilter { it.copy(mediaType = value) } },
@@ -337,22 +356,31 @@ fun LibraryScreen(
                     }
                 }
 
-                Text("Status", style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(null to "All", "unread" to "Unread", "reading" to "Reading", "completed" to "Done").forEach { (value, label) ->
-                        FilterChip(
-                            selected = filter.status == value,
-                            onClick = { viewModel.updateFilter { it.copy(status = value) } },
-                            label = { Text(label) },
-                        )
+                if (filter.tab == LibraryTab.WORKS) {
+                    Text("Status", style = MaterialTheme.typography.labelLarge)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        STATUS_OPTIONS.forEach { (value, label) ->
+                            FilterChip(
+                                selected = filter.status == value,
+                                onClick = { viewModel.updateFilter { it.copy(status = value) } },
+                                label = { Text(label) },
+                            )
+                        }
                     }
                 }
 
                 Text("Sort", style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("title" to "Title", "added" to "Added", "updated" to "Updated", "series" to "Series").forEach { (value, label) ->
+                val sortOptions = if (filter.tab == LibraryTab.SERIES) SERIES_SORT_OPTIONS else WORKS_SORT_OPTIONS
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    sortOptions.forEach { (value, label) ->
                         FilterChip(
-                            selected = filter.sort == value,
+                            selected = filter.sort == value || (filter.tab == LibraryTab.SERIES && value == "updated" && filter.sort != "title"),
                             onClick = { viewModel.updateFilter { it.copy(sort = value) } },
                             label = { Text(label) },
                         )

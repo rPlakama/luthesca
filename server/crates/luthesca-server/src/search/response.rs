@@ -4,6 +4,8 @@
 //! without duplicating a fuzzy hit; `nucleo` and `fts` are the documented
 //! opt-outs (matching `search.engine` / `?engine=`).
 
+use std::sync::Arc;
+
 use anyhow::Result;
 use sqlx::sqlite::SqlitePool;
 
@@ -59,6 +61,62 @@ pub async fn search(
         // claim the `nucleo_used` flag; hybrid then answers from FTS5.
         response.nucleo_used = !catalog.is_empty();
         response.hits = catalog.search(raw, wanted);
+        if response.hits.len() >= wanted {
+            return Ok(response);
+        }
+    }
+    if engine.uses_fts() {
+        let known: std::collections::HashSet<&str> = response
+            .hits
+            .iter()
+            .map(|hit| hit.row.work_id.as_str())
+            .collect();
+        let backfill = limit - response.hits.len() as i64;
+        if backfill > 0 {
+            let rows = fts_search_without(pool, raw, backfill, &known).await?;
+            if !rows.is_empty() {
+                response.fts_used = true;
+            }
+            response
+                .hits
+                .extend(rows.into_iter().map(|row| SearchHit { row, score: 0 }));
+        }
+    }
+    Ok(response)
+}
+
+/// Async-friendly variant of [`search`] that takes an owned `Arc<FuzzyCatalog>`
+/// and offloads the CPU-bound in-memory fuzzy scan onto `spawn_blocking` so
+/// Tokio worker threads are never blocked.
+pub async fn search_arc(
+    pool: &SqlitePool,
+    catalog: Option<Arc<FuzzyCatalog>>,
+    raw: &str,
+    limit: i64,
+    engine: Engine,
+) -> Result<SearchResponse> {
+    let mut response = SearchResponse {
+        requested: engine,
+        catalog_truncated: catalog.as_deref().is_some_and(FuzzyCatalog::is_truncated),
+        ..SearchResponse::default()
+    };
+    if limit <= 0 || clean_query(raw).is_empty() {
+        return Ok(response);
+    }
+    let limit = limit.min(MAX_SEARCH_LIMIT);
+    let wanted = limit as usize;
+
+    if engine.uses_nucleo()
+        && let Some(catalog) = catalog
+    {
+        response.nucleo_used = !catalog.is_empty();
+        if !catalog.is_empty() {
+            let query_owned = raw.to_owned();
+            response.hits =
+                tokio::task::spawn_blocking(move || catalog.search(&query_owned, wanted))
+                    .await
+                    .map_err(|error| anyhow::anyhow!("fuzzy search task failed: {error}"))?;
+        }
         if response.hits.len() >= wanted {
             return Ok(response);
         }

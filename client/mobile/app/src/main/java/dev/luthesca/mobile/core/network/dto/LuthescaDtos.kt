@@ -156,7 +156,10 @@ data class ChapterSummaryDto(
 
 @Serializable
 data class WorkSummaryDto(
-    val id: String,
+    val id: String = "",
+    @SerialName("work_id") val workId: String? = null,
+    @SerialName("source_kind") val sourceKind: String? = null,
+    @SerialName("ao3_work_id") val ao3WorkId: String? = null,
     @SerialName("library_id") val libraryId: String? = null,
     @SerialName("series_id") val seriesId: String? = null,
     @SerialName("series_title") val seriesTitle: String? = null,
@@ -179,6 +182,25 @@ data class WorkSummaryDto(
     val progress: ProgressDto? = null,
     val chapters: List<ChapterSummaryDto> = emptyList(),
 ) {
+    val effectiveId: String
+        get() = id.ifBlank { workId.orEmpty() }
+
+    val isAo3Item: Boolean
+        get() = sourceKind.equals("ao3instance", ignoreCase = true) ||
+            !ao3WorkId.isNullOrBlank() ||
+            effectiveId.startsWith("ao3:")
+
+    val resolvedAo3WorkId: String?
+        get() = ao3WorkId?.takeIf { it.isNotBlank() }
+            ?: effectiveId.takeIf { it.startsWith("ao3:") }?.removePrefix("ao3:")
+
+    val collectionItemKey: String
+        get() = if (isAo3Item) {
+            "ao3:${resolvedAo3WorkId ?: effectiveId.removePrefix("ao3:")}"
+        } else {
+            effectiveId
+        }
+
     val isFixedPage: Boolean
         get() = renderPipeline.equals("pages", ignoreCase = true) ||
             renderPipeline.equals("fixed", ignoreCase = true) ||
@@ -186,8 +208,11 @@ data class WorkSummaryDto(
 
     fun resolveCoverUrl(baseUrl: String, full: Boolean = false): String {
         val cleanBase = baseUrl.trimEnd('/')
+        if (!coverUrl.isNullOrBlank()) {
+            return if (coverUrl.startsWith("http")) coverUrl else "$cleanBase$coverUrl"
+        }
         val size = if (full) "full" else "thumb"
-        return "$cleanBase/api/v1/works/$id/cover?size=$size"
+        return "$cleanBase/api/v1/works/$effectiveId/cover?size=$size"
     }
 
     fun seedColor(): Color? = parseSeedColor(coverSeed) ?: parseSeedColor(palette?.seed)
@@ -229,19 +254,82 @@ data class SeriesSummaryDto(
 data class SeriesDetailResponse(
     val series: SeriesSummaryDto,
     val items: List<WorkSummaryDto> = emptyList(),
+    val works: List<WorkSummaryDto> = emptyList(),
     @SerialName("next_cursor") val nextCursor: String? = null,
     @SerialName("continue_work") val continueWork: WorkSummaryDto? = null,
-)
+) {
+    val effectiveItems: List<WorkSummaryDto> get() = if (works.isNotEmpty()) works else items
+}
+
+@Serializable
+data class SearchHitDto(
+    val kind: String = "work",
+    @SerialName("work_id") val workId: String = "",
+    @SerialName("series_id") val seriesId: String? = null,
+    @SerialName("ao3_work_id") val ao3WorkId: String? = null,
+    @SerialName("library_id") val libraryId: String? = null,
+    @SerialName("media_type") val mediaType: String = "book",
+    val title: String = "Untitled",
+    val author: String? = null,
+    @SerialName("series_title") val seriesTitle: String? = null,
+    @SerialName("cover_url") val coverUrl: String? = null,
+    @SerialName("work_count") val workCount: Int? = null,
+    val fandoms: List<String> = emptyList(),
+    val rating: String? = null,
+    @SerialName("word_count") val wordCount: Int? = null,
+    val score: Int = 0,
+) {
+    fun resolveCoverUrl(baseUrl: String): String? {
+        val raw = coverUrl?.takeIf { it.isNotBlank() } ?: return null
+        return if (raw.startsWith("http")) raw else "${baseUrl.trimEnd('/')}$raw"
+    }
+}
 
 @Serializable
 data class SearchResponse(
+    val hits: List<SearchHitDto> = emptyList(),
     val works: List<WorkSummaryDto> = emptyList(),
     val series: List<SeriesSummaryDto> = emptyList(),
     val results: List<WorkSummaryDto> = emptyList(),
     val total: Int? = null,
     val engine: String? = null,
 ) {
-    val effectiveWorks: List<WorkSummaryDto> get() = if (works.isNotEmpty()) works else results
+    val effectiveWorks: List<WorkSummaryDto>
+        get() = when {
+            works.isNotEmpty() -> works
+            results.isNotEmpty() -> results
+            else -> hits.filter { it.kind == "work" }.map { h ->
+                WorkSummaryDto(
+                    id = h.workId,
+                    libraryId = h.libraryId,
+                    mediaType = h.mediaType,
+                    title = h.title,
+                    author = h.author,
+                    seriesTitle = h.seriesTitle,
+                    coverUrl = h.coverUrl,
+                )
+            }
+        }
+
+    val effectiveSeries: List<SeriesSummaryDto>
+        get() = if (series.isNotEmpty()) {
+            series
+        } else {
+            hits.filter { it.kind == "series" }.map { h ->
+                SeriesSummaryDto(
+                    id = h.seriesId ?: h.workId,
+                    libraryId = h.libraryId,
+                    title = h.title,
+                    author = h.author,
+                    workCount = h.workCount ?: 0,
+                    coverUrl = h.coverUrl,
+                    mediaTypes = listOfNotNull(h.mediaType.takeIf { it.isNotBlank() }),
+                )
+            }
+        }
+
+    val effectiveAo3: List<SearchHitDto>
+        get() = hits.filter { it.kind == "ao3" }
 }
 
 @Serializable

@@ -43,6 +43,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -92,7 +93,7 @@ class WebtoonViewer(
             factory = { ctx ->
                 val rv = WebtoonRecyclerView(ctx).apply {
                     itemAnimator = null
-                    setItemViewCacheSize(4)
+                    setItemViewCacheSize(2)
                     layoutManager = object : LinearLayoutManager(ctx, VERTICAL, false) {
                         init {
                             isItemPrefetchEnabled = false
@@ -531,10 +532,13 @@ class WebtoonStripImageView(context: Context) : View(context) {
         if (currentFile == file && strips.isNotEmpty()) return
         currentFile = file
         lastScope = scope
+        val targetWidth = resources.displayMetrics.widthPixels.coerceIn(720, 2048)
         decodeJob?.cancel()
         decodeJob = scope.launch {
-            val decoded = withContext(Dispatchers.Default) {
-                decodeSemaphore.withPermit { decodeIntoStrips(file, maxWidth = 2048) }
+            val decoded = withContext(Dispatchers.IO) {
+                decodeSemaphore.withPermit {
+                    decodeIntoStrips(file, maxWidth = targetWidth) { isActive }
+                }
             }
             if (decoded != null) {
                 recycleStrips()
@@ -617,10 +621,15 @@ class WebtoonStripImageView(context: Context) : View(context) {
 
     companion object {
         private const val TARGET_STRIP_BYTES = 4L * 1024L * 1024L
-        private const val LARGE_PAGE_BYTES = 64L * 1024L * 1024L
+        private const val LARGE_PAGE_BYTES = 24L * 1024L * 1024L
         private val decodeSemaphore = Semaphore(1)
 
-        private fun decodeIntoStrips(file: File, maxWidth: Int): DecodedStrips? = runCatching {
+        private fun decodeIntoStrips(
+            file: File,
+            maxWidth: Int,
+            isStillActive: () -> Boolean,
+        ): DecodedStrips? = runCatching {
+            if (!isStillActive()) return null
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(file.absolutePath, bounds)
             val srcW = bounds.outWidth
@@ -647,11 +656,16 @@ class WebtoonStripImageView(context: Context) : View(context) {
 
             if (regionDecoder == null || srcH <= stripSrcHeight) {
                 regionDecoder?.recycle()
+                if (!isStillActive()) return null
                 val opts = BitmapFactory.Options().apply {
                     inSampleSize = sampleSize
-                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                    inPreferredConfig = Bitmap.Config.RGB_565
                 }
                 val bmp = BitmapFactory.decodeFile(file.absolutePath, opts) ?: return null
+                if (!isStillActive()) {
+                    bmp.recycle()
+                    return null
+                }
                 return DecodedStrips(bmp.width, bmp.height, listOf(bmp), bmp.allocationByteCount.toLong())
             }
 
@@ -660,10 +674,14 @@ class WebtoonStripImageView(context: Context) : View(context) {
             var y = 0
             val opts = BitmapFactory.Options().apply {
                 inSampleSize = sampleSize
-                inPreferredConfig = Bitmap.Config.ARGB_8888
+                inPreferredConfig = Bitmap.Config.RGB_565
             }
             try {
                 while (y < srcH) {
+                    if (!isStillActive()) {
+                        result.forEach { if (!it.isRecycled) it.recycle() }
+                        return null
+                    }
                     val endY = (y + stripSrcHeight).coerceAtMost(srcH)
                     val region = regionDecoder.decodeRegion(Rect(0, y, srcW, endY), opts)
                     if (region != null) {
@@ -672,6 +690,9 @@ class WebtoonStripImageView(context: Context) : View(context) {
                     }
                     y = endY
                 }
+            } catch (t: Throwable) {
+                result.forEach { if (!it.isRecycled) it.recycle() }
+                throw t
             } finally {
                 regionDecoder.recycle()
             }

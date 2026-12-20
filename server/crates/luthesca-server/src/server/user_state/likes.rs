@@ -65,20 +65,19 @@ async fn list_likes(
         .unwrap_or(LIKES_DEFAULT_LIMIT)
         .clamp(1, LIKES_MAX_LIMIT);
     let mut sql = list_select();
-    sql.push_str(" WHERE w.library_id IN (");
-    push_placeholders(&mut sql, allowed.len());
     sql.push_str(
-        ") AND EXISTS (SELECT 1 FROM work_likes wl WHERE wl.work_id = w.id \
-         AND wl.account_id = ?) ORDER BY (SELECT wl.created_at FROM work_likes wl \
-         WHERE wl.work_id = w.id AND wl.account_id = ?) DESC, w.id DESC LIMIT ?",
+        " JOIN work_likes wl ON wl.work_id = w.id AND wl.account_id = ? \
+         WHERE w.library_id IN (",
     );
-    let mut statement = sqlx::query(AssertSqlSafe(sql)).bind(&session.account.id);
+    push_placeholders(&mut sql, allowed.len());
+    sql.push_str(") ORDER BY wl.created_at DESC, w.id DESC LIMIT ?");
+    let mut statement = sqlx::query(AssertSqlSafe(sql))
+        .bind(&session.account.id)
+        .bind(&session.account.id);
     for library_id in &allowed {
         statement = statement.bind(library_id);
     }
     let rows = statement
-        .bind(&session.account.id)
-        .bind(&session.account.id)
         .bind(limit)
         .fetch_all(&state.databases.library_read)
         .await

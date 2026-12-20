@@ -626,7 +626,11 @@ async fn series_list_supports_library_media_type_and_updated_sort() {
     insert_series(&app, "s-novel", "lib-novel", "Book Series", "book series").await;
 
     // Set deterministic updated_at timestamps to verify `sort=updated` keyset paging.
-    for (id, ts) in [("s-old", 1000_i64), ("s-new", 3000_i64), ("s-novel", 2000_i64)] {
+    for (id, ts) in [
+        ("s-old", 1000_i64),
+        ("s-new", 3000_i64),
+        ("s-novel", 2000_i64),
+    ] {
         sqlx::query("UPDATE series SET updated_at = ?1 WHERE id = ?2")
             .bind(ts)
             .bind(id)
@@ -752,11 +756,7 @@ async fn series_list_supports_library_media_type_and_updated_sort() {
     assert!(p2["next_cursor"].is_null());
 
     // Invalid sort or media_type returns 400.
-    let bad_sort = call(
-        &app,
-        get("/api/v1/series?sort=bogus", Some(&admin.cookie)),
-    )
-    .await;
+    let bad_sort = call(&app, get("/api/v1/series?sort=bogus", Some(&admin.cookie))).await;
     assert_eq!(bad_sort.status, StatusCode::BAD_REQUEST);
     let bad_media = call(
         &app,

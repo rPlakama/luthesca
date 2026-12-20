@@ -9,18 +9,21 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dagger.hilt.android.AndroidEntryPoint
 import dev.luthesca.mobile.core.auth.AppUiPrefs
 import dev.luthesca.mobile.core.auth.ServerCredentialsStore
+import dev.luthesca.mobile.core.network.LuthescaApi
 import dev.luthesca.mobile.core.rust.RustBackend
 import dev.luthesca.mobile.ui.navigation.LuthescaAppShell
 import dev.luthesca.mobile.ui.theme.AppThemeMode
 import dev.luthesca.mobile.ui.theme.LuthescaTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 @AndroidEntryPoint
@@ -32,6 +35,9 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var rustBackend: RustBackend
 
+    @Inject
+    lateinit var api: LuthescaApi
+
     private var primed by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -40,8 +46,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         setContent {
-            val uiPrefs by credentialsStore.uiPrefsFlow.collectAsState(initial = AppUiPrefs())
-            val creds by credentialsStore.credentialsFlow.collectAsState(initial = null)
+            val uiPrefs by credentialsStore.uiPrefsFlow.collectAsStateWithLifecycle(initialValue = AppUiPrefs())
+            val creds by credentialsStore.credentialsFlow.collectAsStateWithLifecycle(initialValue = null)
 
             val isDark = when (uiPrefs.themeMode) {
                 AppThemeMode.SYSTEM -> isSystemInDarkTheme()
@@ -59,14 +65,23 @@ class MainActivity : ComponentActivity() {
             }
 
             LaunchedEffect(Unit) {
-                credentialsStore.primeCache()
+                withContext(Dispatchers.IO) {
+                    credentialsStore.primeCache()
+                }
                 primed = true
             }
 
             LaunchedEffect(creds?.serverUrl, creds?.apiKey) {
                 val c = creds
                 if (c != null) {
-                    rustBackend.syncAuth(c.serverUrl, c.apiKey)
+                    withContext(Dispatchers.IO) {
+                        rustBackend.ensureInitialized()
+                        rustBackend.syncAuth(c.serverUrl, c.apiKey)
+                        // Refresh server feature flags (e.g. AO3 enabled) in background.
+                        runCatching { api.clientMe() }.onSuccess { freshMe ->
+                            credentialsStore.updateClientMe(freshMe)
+                        }
+                    }
                 }
             }
 

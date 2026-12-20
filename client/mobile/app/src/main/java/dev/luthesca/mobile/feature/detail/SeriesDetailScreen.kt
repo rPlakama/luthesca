@@ -25,7 +25,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.runtime.remember
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -55,8 +59,11 @@ import javax.inject.Inject
 
 data class SeriesDetailUiState(
     val isLoading: Boolean = true,
+    val isLoadingMore: Boolean = false,
     val error: String? = null,
     val detail: SeriesDetailResponse? = null,
+    val items: List<WorkSummaryDto> = emptyList(),
+    val nextCursor: String? = null,
 )
 
 @HiltViewModel
@@ -74,9 +81,40 @@ class SeriesDetailViewModel @Inject constructor(
         viewModelScope.launch {
             _state.update { it.copy(isLoading = true, error = null) }
             runCatching { repository.seriesDetail(seriesId) }
-                .onSuccess { res -> _state.update { it.copy(isLoading = false, detail = res) } }
+                .onSuccess { res ->
+                    _state.update {
+                        it.copy(
+                            isLoading = false,
+                            detail = res,
+                            items = res.effectiveItems,
+                            nextCursor = res.nextCursor,
+                        )
+                    }
+                }
                 .onFailure { err ->
                     _state.update { it.copy(isLoading = false, error = repository.formatError(err)) }
+                }
+        }
+    }
+
+    fun loadMore(seriesId: String) {
+        val cursor = _state.value.nextCursor ?: return
+        if (_state.value.isLoadingMore) return
+        viewModelScope.launch {
+            _state.update { it.copy(isLoadingMore = true) }
+            runCatching { repository.seriesDetail(seriesId, cursor = cursor) }
+                .onSuccess { res ->
+                    _state.update { current ->
+                        val merged = (current.items + res.effectiveItems).distinctBy { it.effectiveId }
+                        current.copy(
+                            isLoadingMore = false,
+                            items = merged,
+                            nextCursor = res.nextCursor,
+                        )
+                    }
+                }
+                .onFailure {
+                    _state.update { it.copy(isLoadingMore = false) }
                 }
         }
     }
@@ -90,8 +128,8 @@ fun SeriesDetailScreen(
     onResumeWork: (WorkSummaryDto) -> Unit,
     viewModel: SeriesDetailViewModel = hiltViewModel(),
 ) {
-    val state by viewModel.state.collectAsState()
-    val uiPrefs by viewModel.uiPrefsFlow.collectAsState(initial = AppUiPrefs())
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val uiPrefs by viewModel.uiPrefsFlow.collectAsStateWithLifecycle(initialValue = AppUiPrefs())
 
     LaunchedEffect(seriesId) {
         viewModel.load(seriesId)
@@ -133,6 +171,7 @@ fun SeriesDetailScreen(
                 state.detail != null -> {
                     val detail = state.detail!!
                     val series = detail.series
+                    val chunkedWorks = remember(state.items) { state.items.chunked(2) }
                     LazyColumn(
                         contentPadding = PaddingValues(16.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -164,11 +203,15 @@ fun SeriesDetailScreen(
                                         )
                                     }
                                     Text(
-                                        "${series.workCount} works",
+                                        listOfNotNull(
+                                            "${series.workCount} works",
+                                            series.status?.takeIf { it.isNotBlank() },
+                                            series.releaseYear?.toString(),
+                                        ).joinToString(" · "),
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.primary,
                                     )
-                                    val continueTarget = detail.continueWork ?: detail.items.firstOrNull()
+                                    val continueTarget = detail.continueWork ?: state.items.firstOrNull()
                                     if (continueTarget != null) {
                                         Spacer(Modifier.height(6.dp))
                                         Button(onClick = { onResumeWork(continueTarget) }) {
@@ -182,16 +225,33 @@ fun SeriesDetailScreen(
                         }
 
                         if (!series.summary.isNullOrBlank()) {
-                            item {
+                            item(key = "summary", contentType = "summary") {
                                 Text(series.summary, style = MaterialTheme.typography.bodyMedium)
                             }
                         }
 
-                        item {
+                        if (series.tags.isNotEmpty()) {
+                            item(key = "tags", contentType = "tags") {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    series.tags.forEach { tag ->
+                                        AssistChip(onClick = {}, label = { Text(tag) })
+                                    }
+                                }
+                            }
+                        }
+
+                        item(key = "header", contentType = "header") {
                             Text("Volumes & Chapters", style = MaterialTheme.typography.titleLarge)
                         }
 
-                        items(detail.items.chunked(2)) { pair ->
+                        items(
+                            items = chunkedWorks,
+                            key = { pair -> pair.joinToString("-") { it.effectiveId } },
+                            contentType = { "work-pair" },
+                        ) { pair ->
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 modifier = Modifier.fillMaxWidth(),
@@ -203,11 +263,23 @@ fun SeriesDetailScreen(
                                         coverUrl = work.resolveCoverUrl(viewModel.baseUrl),
                                         badgeText = work.mediaType,
                                         progressFraction = work.progress?.displayFraction,
-                                        onClick = { onOpenWork(work.id) },
+                                        onClick = { onOpenWork(work.effectiveId) },
                                         modifier = Modifier.weight(1f),
                                     )
                                 }
                                 if (pair.size == 1) Spacer(Modifier.weight(1f))
+                            }
+                        }
+
+                        if (state.nextCursor != null) {
+                            item(key = "load-more", contentType = "load-more") {
+                                OutlinedButton(
+                                    enabled = !state.isLoadingMore,
+                                    onClick = { viewModel.loadMore(seriesId) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(if (state.isLoadingMore) "Loading…" else "Load more")
+                                }
                             }
                         }
                     }

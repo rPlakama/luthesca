@@ -21,11 +21,25 @@ async fn api_docs_serves_rendered_markdown_for_sessions_and_api_keys() {
     assert_eq!(session_res.status, StatusCode::OK);
     let body = session_res.json();
     assert_eq!(body["title"], "API access and capabilities");
-    assert!(body["html"].as_str().unwrap_or("").contains("id=\"endpoint-reference\""));
-    assert!(body["markdown"].as_str().unwrap_or("").contains("/api/v1/client/me"));
+    assert!(
+        body["html"]
+            .as_str()
+            .unwrap_or("")
+            .contains("id=\"endpoint-reference\"")
+    );
+    assert!(
+        body["markdown"]
+            .as_str()
+            .unwrap_or("")
+            .contains("/api/v1/client/me")
+    );
     assert!(body["toc"].as_array().is_some_and(|toc| !toc.is_empty()));
     assert!(body["policy"]["enabled"].is_boolean());
-    assert!(body["scopes"].as_array().is_some_and(|scopes| !scopes.is_empty()));
+    assert!(
+        body["scopes"]
+            .as_array()
+            .is_some_and(|scopes| !scopes.is_empty())
+    );
 
     // Any valid API key (even with a single unrelated scope) can also read `/api/v1/api-docs`.
     let created = call(

@@ -45,7 +45,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.compose.foundation.layout.FlowRow
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import javax.inject.Named
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -134,7 +136,7 @@ class MangaReaderViewModel @Inject constructor(
     @ApplicationContext private val appContext: Context,
     private val repository: LuthescaRepository,
     private val store: ServerCredentialsStore,
-    private val okHttpClient: OkHttpClient,
+    @Named("image") private val okHttpClient: OkHttpClient,
     private val progressSync: ProgressSyncManager,
 ) : ViewModel() {
 
@@ -279,8 +281,8 @@ fun MangaReaderScreen(
     onOpenNeighborWork: (String) -> Unit,
     viewModel: MangaReaderViewModel = hiltViewModel(),
 ) {
-    val state by viewModel.state.collectAsState()
-    val prefs by viewModel.prefsFlow.collectAsState(initial = MangaReaderPrefs())
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val prefs by viewModel.prefsFlow.collectAsStateWithLifecycle(initialValue = MangaReaderPrefs())
     val config = LocalConfiguration.current
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
@@ -315,8 +317,11 @@ fun MangaReaderScreen(
                 lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
                 window.attributes = lp
             }
-            viewModel.flushProgressOnExit()
         }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { viewModel.flushProgressOnExit() }
     }
 
     val readingMode = remember(prefs.defaultMode, state.manifest?.readingDirection) {
@@ -648,17 +653,11 @@ private fun MangaSettingsSheet(
             Text("Manga Reader Settings", style = MaterialTheme.typography.titleLarge)
 
             Text("Reading Mode", style = MaterialTheme.typography.labelLarge)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("AUTO" to "Auto", "LTR" to "LTR", "RTL" to "RTL", "WEBTOON" to "Webtoon").forEach { (id, label) ->
-                    FilterChip(
-                        selected = prefs.defaultMode == id,
-                        onClick = { onUpdate { it.copy(defaultMode = id) } },
-                        label = { Text(label) },
-                    )
-                }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("VERTICAL" to "Vertical", "CONTINUOUS_VERTICAL" to "Continuous (Gaps)").forEach { (id, label) ->
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                MANGA_MODE_OPTIONS.forEach { (id, label) ->
                     FilterChip(
                         selected = prefs.defaultMode == id,
                         onClick = { onUpdate { it.copy(defaultMode = id) } },
@@ -668,8 +667,11 @@ private fun MangaSettingsSheet(
             }
 
             Text("Scale Type", style = MaterialTheme.typography.labelLarge)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                MangaScaleType.entries.take(3).forEach { st ->
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                MangaScaleType.entries.forEach { st ->
                     FilterChip(
                         selected = prefs.scaleType == st.name,
                         onClick = { onUpdate { it.copy(scaleType = st.name) } },
@@ -679,8 +681,11 @@ private fun MangaSettingsSheet(
             }
 
             Text("Tap Zones", style = MaterialTheme.typography.labelLarge)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TapZonePreset.entries.take(4).forEach { preset ->
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                TapZonePreset.entries.forEach { preset ->
                     FilterChip(
                         selected = prefs.tapZonePreset == preset.name,
                         onClick = { onUpdate { it.copy(tapZonePreset = preset.name) } },
@@ -705,11 +710,38 @@ private fun MangaSettingsSheet(
                 },
             )
             ListItem(
+                headlineContent = { Text("Keep cover page alone in spread") },
+                trailingContent = {
+                    Switch(
+                        checked = prefs.coverAloneInSpread,
+                        onCheckedChange = { v -> onUpdate { it.copy(coverAloneInSpread = v) } },
+                    )
+                },
+            )
+            ListItem(
                 headlineContent = { Text("Volume key paging") },
                 trailingContent = {
                     Switch(
                         checked = prefs.volumeKeysEnabled,
                         onCheckedChange = { v -> onUpdate { it.copy(volumeKeysEnabled = v) } },
+                    )
+                },
+            )
+            ListItem(
+                headlineContent = { Text("Keep screen on") },
+                trailingContent = {
+                    Switch(
+                        checked = prefs.keepScreenOn,
+                        onCheckedChange = { v -> onUpdate { it.copy(keepScreenOn = v) } },
+                    )
+                },
+            )
+            ListItem(
+                headlineContent = { Text("Show page indicator") },
+                trailingContent = {
+                    Switch(
+                        checked = prefs.showPageIndicator,
+                        onCheckedChange = { v -> onUpdate { it.copy(showPageIndicator = v) } },
                     )
                 },
             )
@@ -735,22 +767,35 @@ private fun MangaSettingsSheet(
                 },
             )
 
-            Text("Custom Brightness (${prefs.customBrightness}%)", style = MaterialTheme.typography.labelLarge)
+            var brightnessDraft by remember(prefs.customBrightness) { mutableStateOf(prefs.customBrightness.toFloat()) }
+            Text("Custom Brightness (${brightnessDraft.toInt()}%)", style = MaterialTheme.typography.labelLarge)
             Slider(
-                value = prefs.customBrightness.toFloat(),
-                onValueChange = { v -> onUpdate { it.copy(customBrightness = v.toInt()) } },
+                value = brightnessDraft,
+                onValueChange = { brightnessDraft = it },
+                onValueChangeFinished = { onUpdate { it.copy(customBrightness = brightnessDraft.toInt()) } },
                 valueRange = -75f..100f,
             )
 
-            Text("Webtoon Side Padding (${prefs.webtoonSidePaddingPercent}%)", style = MaterialTheme.typography.labelLarge)
+            var padDraft by remember(prefs.webtoonSidePaddingPercent) { mutableStateOf(prefs.webtoonSidePaddingPercent.toFloat()) }
+            Text("Webtoon Side Padding (${padDraft.toInt()}%)", style = MaterialTheme.typography.labelLarge)
             Slider(
-                value = prefs.webtoonSidePaddingPercent.toFloat(),
-                onValueChange = { v -> onUpdate { it.copy(webtoonSidePaddingPercent = v.toInt()) } },
+                value = padDraft,
+                onValueChange = { padDraft = it },
+                onValueChangeFinished = { onUpdate { it.copy(webtoonSidePaddingPercent = padDraft.toInt()) } },
                 valueRange = 0f..25f,
             )
         }
     }
 }
+
+private val MANGA_MODE_OPTIONS = listOf(
+    "AUTO" to "Auto",
+    "LTR" to "LTR",
+    "RTL" to "RTL",
+    "WEBTOON" to "Webtoon",
+    "VERTICAL" to "Vertical",
+    "CONTINUOUS_VERTICAL" to "Continuous (Gaps)",
+)
 
 private fun buildPageColorFilter(grayscale: Boolean, invert: Boolean): ColorFilter? {
     if (!grayscale && !invert) return null

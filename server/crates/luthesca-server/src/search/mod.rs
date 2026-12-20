@@ -42,7 +42,7 @@ pub use fts::{
 };
 pub use fuzzy::{PreparedQuery, score_text_fields};
 pub use query::{ParsedSearchQuery, normalize_tag_key, parse_search_query};
-pub use response::{SearchResponse, search};
+pub use response::{SearchResponse, search, search_arc};
 
 #[cfg(test)]
 mod tests;

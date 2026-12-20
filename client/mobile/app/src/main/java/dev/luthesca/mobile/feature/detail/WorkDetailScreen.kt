@@ -40,29 +40,25 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import coil3.compose.AsyncImage
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -163,10 +159,17 @@ class WorkDetailViewModel @Inject constructor(
         viewModelScope.launch {
             runCatching {
                 val detail = repository.collectionDetail(collectionId)
-                val updatedIds = (detail.items.map { it.id } + work.id).distinct()
+                val existingKeys = detail.items.map { it.collectionItemKey }
+                if (work.id in existingKeys) {
+                    return@runCatching false
+                }
+                val updatedIds = (existingKeys + work.id).distinct()
                 repository.updateCollection(collectionId, items = updatedIds)
-            }.onSuccess {
-                _state.update { it.copy(message = "Added to collection") }
+                true
+            }.onSuccess { added ->
+                _state.update {
+                    it.copy(message = if (added) "Added to collection" else "Already in collection")
+                }
             }.onFailure { err ->
                 _state.update { it.copy(message = repository.formatError(err)) }
             }
@@ -225,8 +228,8 @@ fun WorkDetailScreen(
     onOpenNovelReader: (String, Int) -> Unit,
     viewModel: WorkDetailViewModel = hiltViewModel(),
 ) {
-    val state by viewModel.state.collectAsState()
-    val uiPrefs by viewModel.uiPrefsFlow.collectAsState(initial = AppUiPrefs())
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val uiPrefs by viewModel.uiPrefsFlow.collectAsStateWithLifecycle(initialValue = AppUiPrefs())
     val snackbarHostState = remember { SnackbarHostState() }
     var showCollectionSheet by remember { mutableStateOf(false) }
 
@@ -284,29 +287,11 @@ fun WorkDetailScreen(
                             .padding(innerPadding),
                     ) {
                         item(key = "hero", contentType = "hero") {
-                            val bgColor = MaterialTheme.colorScheme.background
-                            Box(modifier = Modifier.fillMaxWidth()) {
-                                // Mihon-inspired blurred cover atmospheric backdrop
-                                AsyncImage(
-                                    model = work.resolveCoverUrl(viewModel.baseUrl, full = false),
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .matchParentSize()
-                                        .clip(MaterialTheme.shapes.large)
-                                        .blur(18.dp)
-                                        .alpha(0.22f),
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .matchParentSize()
-                                        .drawWithCache {
-                                            val fade = Brush.verticalGradient(
-                                                colors = listOf(Color.Transparent, bgColor),
-                                            )
-                                            onDrawBehind { drawRect(fade) }
-                                        },
-                                )
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                shape = MaterialTheme.shapes.large,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
                                 Row(
                                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                                     modifier = Modifier.padding(12.dp),
@@ -404,18 +389,21 @@ fun WorkDetailScreen(
                             }
                         }
 
-                        item {
+                        item(key = "read-actions", contentType = "actions") {
+                            val isCompleted = work.progress?.completed == true
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                AssistChip(
-                                    onClick = viewModel::markCompleted,
-                                    leadingIcon = { Icon(Icons.Rounded.DoneAll, contentDescription = null) },
-                                    label = { Text("Mark read") },
-                                )
+                                if (!isCompleted) {
+                                    AssistChip(
+                                        onClick = viewModel::markCompleted,
+                                        leadingIcon = { Icon(Icons.Rounded.DoneAll, contentDescription = null) },
+                                        label = { Text("Mark read") },
+                                    )
+                                }
                                 if (work.progress != null) {
                                     AssistChip(
                                         onClick = viewModel::clearProgress,
                                         leadingIcon = { Icon(Icons.Rounded.RestartAlt, contentDescription = null) },
-                                        label = { Text("Mark unread") },
+                                        label = { Text(if (isCompleted) "Mark unread" else "Clear progress") },
                                     )
                                 }
                             }

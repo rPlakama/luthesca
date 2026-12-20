@@ -490,14 +490,14 @@ class CollectionDetailViewModel @Inject constructor(
         val moved = mutable.removeAt(fromIndex)
         mutable.add(toIndex, moved)
         viewModelScope.launch {
-            runCatching { repository.updateCollection(collectionId, items = mutable.map { it.id }) }
+            runCatching { repository.updateCollection(collectionId, items = mutable.map { it.collectionItemKey }) }
                 .onSuccess { load(collectionId) }
         }
     }
 
-    fun removeItem(collectionId: String, workId: String) {
+    fun removeItem(collectionId: String, itemKey: String) {
         val current = _state.value.detail ?: return
-        val remaining = current.items.filterNot { it.id == workId }.map { it.id }
+        val remaining = current.items.filterNot { it.collectionItemKey == itemKey }.map { it.collectionItemKey }
         viewModelScope.launch {
             runCatching { repository.updateCollection(collectionId, items = remaining) }
                 .onSuccess { load(collectionId) }
@@ -510,6 +510,7 @@ fun CollectionDetailScreen(
     collectionId: String,
     onBack: () -> Unit,
     onOpenWork: (String) -> Unit,
+    onOpenAo3Work: (String) -> Unit = {},
     viewModel: CollectionDetailViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsState()
@@ -534,10 +535,17 @@ fun CollectionDetailScreen(
                     EmptyState(Icons.Rounded.CollectionsBookmark, "Empty collection", "Add works from any Work Detail screen.", Modifier.padding(pad))
                 } else {
                     LazyColumn(modifier = Modifier.fillMaxSize().padding(pad)) {
-                        itemsIndexed(items, key = { _, w -> w.id }) { idx, work ->
+                        itemsIndexed(items, key = { _, w -> w.collectionItemKey }) { idx, work ->
                             ListItem(
                                 headlineContent = { Text(work.title) },
-                                supportingContent = { Text(work.author ?: work.mediaType) },
+                                supportingContent = {
+                                    Text(
+                                        listOfNotNull(
+                                            if (work.isAo3Item) "AO3" else null,
+                                            work.author ?: work.mediaType,
+                                        ).joinToString(" · "),
+                                    )
+                                },
                                 trailingContent = {
                                     Row {
                                         IconButton(
@@ -548,12 +556,19 @@ fun CollectionDetailScreen(
                                             enabled = idx < items.lastIndex,
                                             onClick = { viewModel.moveItem(collectionId, idx, idx + 1) },
                                         ) { Icon(Icons.Rounded.ArrowDownward, "Move down") }
-                                        IconButton(onClick = { viewModel.removeItem(collectionId, work.id) }) {
+                                        IconButton(onClick = { viewModel.removeItem(collectionId, work.collectionItemKey) }) {
                                             Icon(Icons.Rounded.Delete, "Remove")
                                         }
                                     }
                                 },
-                                modifier = Modifier.clickable { onOpenWork(work.id) },
+                                modifier = Modifier.clickable {
+                                    val ao3Id = work.resolvedAo3WorkId
+                                    if (work.isAo3Item && ao3Id != null) {
+                                        onOpenAo3Work(ao3Id)
+                                    } else {
+                                        onOpenWork(work.effectiveId)
+                                    }
+                                },
                             )
                             HorizontalDivider()
                         }

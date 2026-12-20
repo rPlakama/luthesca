@@ -467,7 +467,7 @@ private class PageSlotView(
                         setScaleAndCenter(minScale, PointF(anchorX, 0f))
                     }
                 })
-                setImage(ImageSource.inputStream(ready.file.inputStream()))
+                setImage(ImageSource.uri(context, android.net.Uri.fromFile(ready.file)))
             }
             ssiv = view
             applyLayerFilter(view, currentFilter)
@@ -475,7 +475,10 @@ private class PageSlotView(
         }
     }
 
+    private val layerPaint = Paint()
+
     fun applyColorFilter(filter: ColorFilter?) {
+        if (currentFilter == filter) return
         currentFilter = filter
         photoView?.colorFilter = filter
         ssiv?.let { applyLayerFilter(it, filter) }
@@ -483,9 +486,12 @@ private class PageSlotView(
 
     private fun applyLayerFilter(view: SubsamplingScaleImageView, filter: ColorFilter?) {
         if (filter == null) {
-            view.setLayerType(LAYER_TYPE_NONE, null)
+            if (view.layerType != LAYER_TYPE_NONE) {
+                view.setLayerType(LAYER_TYPE_NONE, null)
+            }
         } else {
-            view.setLayerType(LAYER_TYPE_HARDWARE, Paint().apply { colorFilter = filter })
+            layerPaint.colorFilter = filter
+            view.setLayerType(LAYER_TYPE_HARDWARE, layerPaint)
         }
     }
 
@@ -495,7 +501,10 @@ private class PageSlotView(
             removeView(it)
         }
         ssiv = null
-        photoView?.let { removeView(it) }
+        photoView?.let {
+            it.setImageDrawable(null)
+            removeView(it)
+        }
         photoView = null
     }
 

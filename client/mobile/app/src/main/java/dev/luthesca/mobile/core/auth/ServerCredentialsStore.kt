@@ -13,6 +13,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.luthesca.mobile.core.network.dto.ClientMeResponse
 import dev.luthesca.mobile.ui.theme.AppThemeMode
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.json.Json
@@ -99,18 +100,26 @@ class ServerCredentialsStore @Inject constructor(
     var cachedRateLimitRpm: Int = 120
         private set
 
-    val credentialsFlow: Flow<ServerCredentials?> = dataStore.data.map { prefs ->
-        val url = prefs[KEY_SERVER_URL]?.takeIf { it.isNotBlank() } ?: return@map null
-        val encryptedToken = prefs[KEY_API_TOKEN_ENC] ?: return@map null
-        val token = crypto.decrypt(encryptedToken)?.takeIf { it.isNotBlank() } ?: return@map null
-        val me = prefs[KEY_CLIENT_ME_JSON]?.let { raw ->
-            runCatching { json.decodeFromString<ClientMeResponse>(raw) }.getOrNull()
+    val credentialsFlow: Flow<ServerCredentials?> = dataStore.data
+        .map { prefs ->
+            Triple(
+                prefs[KEY_SERVER_URL]?.takeIf { it.isNotBlank() },
+                prefs[KEY_API_TOKEN_ENC],
+                prefs[KEY_CLIENT_ME_JSON],
+            )
         }
-        cachedUrl = url
-        cachedToken = token
-        cachedRateLimitRpm = me?.rateLimit?.requestsPerMinute?.coerceAtLeast(10) ?: 120
-        ServerCredentials(url, token, me)
-    }
+        .distinctUntilChanged()
+        .map { (url, encryptedToken, meJson) ->
+            if (url == null || encryptedToken == null) return@map null
+            val token = crypto.decrypt(encryptedToken)?.takeIf { it.isNotBlank() } ?: return@map null
+            val me = meJson?.let { raw ->
+                runCatching { json.decodeFromString<ClientMeResponse>(raw) }.getOrNull()
+            }
+            cachedUrl = url
+            cachedToken = token
+            cachedRateLimitRpm = me?.rateLimit?.requestsPerMinute?.coerceAtLeast(10) ?: 120
+            ServerCredentials(url, token, me)
+        }
 
     val uiPrefsFlow: Flow<AppUiPrefs> = dataStore.data.map { prefs ->
         AppUiPrefs(
@@ -119,7 +128,7 @@ class ServerCredentialsStore @Inject constructor(
             dynamicColor = prefs[KEY_DYNAMIC_COLOR] ?: false,
             coverDerivedColor = prefs[KEY_COVER_DERIVED_COLOR] ?: true,
         )
-    }
+    }.distinctUntilChanged()
 
     val mangaPrefsFlow: Flow<MangaReaderPrefs> = dataStore.data.map { p ->
         MangaReaderPrefs(
@@ -142,7 +151,7 @@ class ServerCredentialsStore @Inject constructor(
             webtoonSidePaddingPercent = p[KEY_MANGA_WEBTOON_PAD] ?: 0,
             showPageIndicator = p[KEY_MANGA_PAGE_IND] ?: true,
         )
-    }
+    }.distinctUntilChanged()
 
     val novelPrefsFlow: Flow<NovelReaderPrefs> = dataStore.data.map { p ->
         NovelReaderPrefs(
@@ -158,7 +167,7 @@ class ServerCredentialsStore @Inject constructor(
             volumeKeysEnabled = p[KEY_NOVEL_VOL_KEYS] ?: true,
             keepScreenOn = p[KEY_NOVEL_KEEP_SCREEN] ?: true,
         )
-    }
+    }.distinctUntilChanged()
 
     suspend fun primeCache() {
         credentialsFlow.first()
@@ -180,6 +189,14 @@ class ServerCredentialsStore @Inject constructor(
         dataStore.edit { prefs ->
             prefs[KEY_SERVER_URL] = normalized
             prefs[KEY_API_TOKEN_ENC] = encrypted
+            prefs[KEY_CLIENT_ME_JSON] = meJson
+        }
+    }
+
+    suspend fun updateClientMe(clientMe: ClientMeResponse) {
+        val meJson = json.encodeToString(ClientMeResponse.serializer(), clientMe)
+        cachedRateLimitRpm = clientMe.rateLimit?.requestsPerMinute?.coerceAtLeast(10) ?: 120
+        dataStore.edit { prefs ->
             prefs[KEY_CLIENT_ME_JSON] = meJson
         }
     }

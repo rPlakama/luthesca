@@ -1,6 +1,7 @@
 package dev.luthesca.mobile.core.rust
 
 import android.content.Context
+import android.util.LruCache
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -91,10 +92,14 @@ class RustBackend @Inject constructor(
     @Volatile
     private var initialized = false
 
-    // Fast L1 in-memory cache so UI reads never even cross JNI or disk on warm paths
+    // Fast bounded L1 in-memory caches so UI reads never cross JNI/disk on warm paths
+    // without growing JVM heap unboundedly.
     private data class MemEntry(val payload: String, val expiresAtMs: Long)
-    private val memJsonCache = ConcurrentHashMap<String, MemEntry>()
-    private val memChapterCache = ConcurrentHashMap<String, ParsedNovelChapter>()
+    private val memJsonCache = object : LruCache<String, MemEntry>(8 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: MemEntry): Int =
+            (value.payload.length * 2).coerceAtLeast(1)
+    }
+    private val memChapterCache = LruCache<String, ParsedNovelChapter>(12)
 
     val isNativeActive: Boolean get() = RustBackendBridge.isLoaded
 
@@ -116,7 +121,7 @@ class RustBackend @Inject constructor(
     }
 
     fun syncAuth(baseUrl: String, apiKey: String) {
-        memJsonCache.clear()
+        memJsonCache.evictAll()
         if (RustBackendBridge.isLoaded && initialized) {
             RustBackendBridge.nativeUpdateAuth(baseUrl, apiKey)
         }
@@ -135,7 +140,7 @@ class RustBackend @Inject constructor(
         val now = System.currentTimeMillis()
         val memKey = "${store.cachedUrl.orEmpty()}|$path"
         if (!forceRefresh) {
-            memJsonCache[memKey]?.let { entry ->
+            memJsonCache.get(memKey)?.let { entry ->
                 if (entry.expiresAtMs > now) {
                     return entry.payload
                 }
@@ -147,7 +152,7 @@ class RustBackend @Inject constructor(
                 RustBackendBridge.nativeFetchJson(path, category, ttlSecs, forceRefresh)
             }
             if (!raw.contains("\"__rust_error\"")) {
-                memJsonCache[memKey] = MemEntry(raw, now + ttlSecs * 1000L)
+                memJsonCache.put(memKey, MemEntry(raw, now + ttlSecs * 1000L))
                 return raw
             }
         }
@@ -185,7 +190,7 @@ class RustBackend @Inject constructor(
     ): ParsedNovelChapter {
         val memKey = "$source:$workId:$chapterIdx"
         if (!forceRefresh) {
-            memChapterCache[memKey]?.let { return it }
+            memChapterCache.get(memKey)?.let { return it }
         }
 
         if (RustBackendBridge.isLoaded) {
@@ -196,7 +201,7 @@ class RustBackend @Inject constructor(
             val parsedDto = runCatching { json.decodeFromString<RustParsedChapterDto>(raw) }.getOrNull()
             if (parsedDto != null && parsedDto.rustError == null) {
                 val result = parsedDto.toDomain()
-                memChapterCache[memKey] = result
+                memChapterCache.put(memKey, result)
                 return result
             }
         }
@@ -230,12 +235,12 @@ class RustBackend @Inject constructor(
                 )
             }
         }
-        memChapterCache[memKey] = parsed
+        memChapterCache.put(memKey, parsed)
         return parsed
     }
 
     suspend fun invalidatePrefix(prefix: String) {
-        val keys = memJsonCache.keys.filter { it.contains(prefix) }
+        val keys = memJsonCache.snapshot().keys.filter { it.contains(prefix) }
         keys.forEach { memJsonCache.remove(it) }
         if (RustBackendBridge.isLoaded) {
             withContext(Dispatchers.IO) {
@@ -247,10 +252,11 @@ class RustBackend @Inject constructor(
 
     suspend fun cacheStats(): RustCacheStatsDto {
         if (!RustBackendBridge.isLoaded) {
+            val snap = memJsonCache.snapshot()
             return RustCacheStatsDto(
-                httpEntries = memJsonCache.size.toLong(),
-                chapterEntries = memChapterCache.size.toLong(),
-                totalBytes = memJsonCache.values.sumOf { it.payload.length.toLong() },
+                httpEntries = snap.size.toLong(),
+                chapterEntries = memChapterCache.size().toLong(),
+                totalBytes = snap.values.sumOf { it.payload.length.toLong() },
             )
         }
         return withContext(Dispatchers.IO) {
@@ -263,10 +269,10 @@ class RustBackend @Inject constructor(
 
     suspend fun clearCache(category: String = "all"): Long {
         if (category == "all" || category == "chapters") {
-            memChapterCache.clear()
+            memChapterCache.evictAll()
         }
         if (category == "all") {
-            memJsonCache.clear()
+            memJsonCache.evictAll()
         }
         if (!RustBackendBridge.isLoaded) return 0L
         return withContext(Dispatchers.IO) {
@@ -339,10 +345,14 @@ class RustBackend @Inject constructor(
     }
 
     private fun blockWordCount(block: NovelBlock): Int = when (block) {
-        is NovelBlock.Heading -> block.text.text.split(Regex("\\s+")).count { it.isNotBlank() }
-        is NovelBlock.Paragraph -> block.text.text.split(Regex("\\s+")).count { it.isNotBlank() }
-        is NovelBlock.BlockQuote -> block.text.text.split(Regex("\\s+")).count { it.isNotBlank() }
-        is NovelBlock.ListItem -> block.text.text.split(Regex("\\s+")).count { it.isNotBlank() }
+        is NovelBlock.Heading -> block.text.text.split(WHITESPACE_REGEX).count { it.isNotBlank() }
+        is NovelBlock.Paragraph -> block.text.text.split(WHITESPACE_REGEX).count { it.isNotBlank() }
+        is NovelBlock.BlockQuote -> block.text.text.split(WHITESPACE_REGEX).count { it.isNotBlank() }
+        is NovelBlock.ListItem -> block.text.text.split(WHITESPACE_REGEX).count { it.isNotBlank() }
         else -> 0
+    }
+
+    companion object {
+        private val WHITESPACE_REGEX = Regex("\\s+")
     }
 }

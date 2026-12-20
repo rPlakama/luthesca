@@ -80,6 +80,9 @@ interface LuthescaApi {
 
     @GET("api/v1/series")
     suspend fun series(
+        @Query("library_id") libraryId: String? = null,
+        @Query("media_type") mediaType: String? = null,
+        @Query("sort") sort: String? = null,
         @Query("cursor") cursor: String? = null,
         @Query("limit") limit: Int = 50,
     ): CursorPageResponse<SeriesSummaryDto>

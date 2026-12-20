@@ -307,7 +307,7 @@ fn connect_options(path: &Path, durability: Durability) -> SqliteConnectOptions 
         .pragma("mmap_size", "268435456")
         .pragma("temp_store", "MEMORY")
         .pragma("journal_size_limit", "16777216")
-        .statement_cache_capacity(32)
+        .statement_cache_capacity(96)
         .optimize_on_close(true, 400)
 }
 

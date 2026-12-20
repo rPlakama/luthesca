@@ -69,9 +69,13 @@ import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.compose.foundation.layout.FlowRow
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.produceState
@@ -370,19 +374,13 @@ class NovelReaderViewModel @Inject constructor(
         val st = _state.value
         if (st.workId.isBlank()) return
         if (st.source == "ao3") {
-            viewModelScope.launch(Dispatchers.IO) {
-                runCatching {
-                    repository.ao3UpsertProgress(
-                        st.workId,
-                        Ao3ProgressUpdateRequest(
-                            chapterIdx = st.chapterIdx,
-                            blockIdx = st.currentBlockIdx,
-                            charOffset = st.currentCharOffset,
-                            pct = st.chapterPct,
-                        ),
-                    )
-                }
-            }
+            progressSync.flushAo3ProgressNow(
+                workId = st.workId,
+                chapterIdx = st.chapterIdx,
+                blockIdx = st.currentBlockIdx,
+                charOffset = st.currentCharOffset,
+                pct = st.chapterPct,
+            )
             return
         }
         progressSync.flushNow(
@@ -418,8 +416,8 @@ fun NovelReaderScreen(
     source: String = "local",
     viewModel: NovelReaderViewModel = hiltViewModel(),
 ) {
-    val state by viewModel.state.collectAsState()
-    val prefs by viewModel.prefsFlow.collectAsState(initial = NovelReaderPrefs())
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val prefs by viewModel.prefsFlow.collectAsStateWithLifecycle(initialValue = NovelReaderPrefs())
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -469,9 +467,12 @@ fun NovelReaderScreen(
         }
     }
 
+    // Aligned with client/web/css/tokens.css reading presets + Material You option.
     val palette = when (prefs.theme) {
-        "SEPIA" -> NovelPalette(Color(0xFFF6EFE2), Color(0xFF33291E), Color(0xFF6E5C49))
-        "DARK" -> NovelPalette(Color(0xFF141218), Color(0xFFE6E0E9), Color(0xFFCAC4D0))
+        "WARM_PAPER" -> NovelPalette(Color(0xFFFAF6EE), Color(0xFF231F1A), Color(0xFF6B6257))
+        "SEPIA" -> NovelPalette(Color(0xFFF3E7D3), Color(0xFF332619), Color(0xFF6F5943))
+        "SOFT_SAGE" -> NovelPalette(Color(0xFFEAF0E6), Color(0xFF1F2B21), Color(0xFF546657))
+        "DEEP_SLATE", "DARK" -> NovelPalette(Color(0xFF171A21), Color(0xFFE4E7EE), Color(0xFF9EA6B8))
         "OLED" -> NovelPalette(Color(0xFF000000), Color(0xFFDCDCDC), Color(0xFF8C8C8C))
         else -> NovelPalette(
             MaterialTheme.colorScheme.background,
@@ -1068,10 +1069,13 @@ private fun NovelSettingsSheet(
             }
 
             Text("Theme", style = MaterialTheme.typography.labelLarge)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("MATERIAL_YOU" to "Material You", "SEPIA" to "Sepia", "DARK" to "Dark", "OLED" to "OLED").forEach { (id, label) ->
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                NOVEL_THEME_OPTIONS.forEach { (id, label) ->
                     FilterChip(
-                        selected = prefs.theme == id,
+                        selected = prefs.theme == id || (id == "DEEP_SLATE" && prefs.theme == "DARK"),
                         onClick = { onUpdate { it.copy(theme = id) } },
                         label = { Text(label) },
                     )
@@ -1079,8 +1083,11 @@ private fun NovelSettingsSheet(
             }
 
             Text("Font Family", style = MaterialTheme.typography.labelLarge)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("SERIF" to "Serif", "SANS" to "Sans", "MONO" to "Mono", "SYSTEM" to "System").forEach { (id, label) ->
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                NOVEL_FONT_OPTIONS.forEach { (id, label) ->
                     FilterChip(
                         selected = prefs.fontFamily == id,
                         onClick = { onUpdate { it.copy(fontFamily = id) } },
@@ -1089,24 +1096,30 @@ private fun NovelSettingsSheet(
                 }
             }
 
-            Text("Font Size (${prefs.fontSizeSp.toInt()} sp)", style = MaterialTheme.typography.labelLarge)
+            var fontSizeDraft by remember(prefs.fontSizeSp) { mutableStateOf(prefs.fontSizeSp) }
+            Text("Font Size (${fontSizeDraft.toInt()} sp)", style = MaterialTheme.typography.labelLarge)
             Slider(
-                value = prefs.fontSizeSp,
-                onValueChange = { v -> onUpdate { it.copy(fontSizeSp = v) } },
+                value = fontSizeDraft,
+                onValueChange = { fontSizeDraft = it },
+                onValueChangeFinished = { onUpdate { it.copy(fontSizeSp = fontSizeDraft) } },
                 valueRange = 13f..28f,
             )
 
-            Text("Line Height (${String.format("%.2f", prefs.lineHeightMultiplier)}x)", style = MaterialTheme.typography.labelLarge)
+            var lineHeightDraft by remember(prefs.lineHeightMultiplier) { mutableStateOf(prefs.lineHeightMultiplier) }
+            Text("Line Height (${String.format(java.util.Locale.ROOT, "%.2f", lineHeightDraft)}x)", style = MaterialTheme.typography.labelLarge)
             Slider(
-                value = prefs.lineHeightMultiplier,
-                onValueChange = { v -> onUpdate { it.copy(lineHeightMultiplier = v) } },
+                value = lineHeightDraft,
+                onValueChange = { lineHeightDraft = it },
+                onValueChangeFinished = { onUpdate { it.copy(lineHeightMultiplier = lineHeightDraft) } },
                 valueRange = 1.2f..2.2f,
             )
 
-            Text("Margins (${prefs.horizontalMarginDp.toInt()} dp)", style = MaterialTheme.typography.labelLarge)
+            var marginDraft by remember(prefs.horizontalMarginDp) { mutableStateOf(prefs.horizontalMarginDp) }
+            Text("Margins (${marginDraft.toInt()} dp)", style = MaterialTheme.typography.labelLarge)
             Slider(
-                value = prefs.horizontalMarginDp,
-                onValueChange = { v -> onUpdate { it.copy(horizontalMarginDp = v) } },
+                value = marginDraft,
+                onValueChange = { marginDraft = it },
+                onValueChangeFinished = { onUpdate { it.copy(horizontalMarginDp = marginDraft) } },
                 valueRange = 8f..40f,
             )
 
@@ -1131,3 +1144,19 @@ private fun NovelSettingsSheet(
         }
     }
 }
+
+private val NOVEL_THEME_OPTIONS = listOf(
+    "MATERIAL_YOU" to "Material You",
+    "WARM_PAPER" to "Warm Paper",
+    "SEPIA" to "Sepia",
+    "SOFT_SAGE" to "Soft Sage",
+    "DEEP_SLATE" to "Deep Slate",
+    "OLED" to "OLED Black",
+)
+
+private val NOVEL_FONT_OPTIONS = listOf(
+    "SERIF" to "Serif",
+    "SANS" to "Sans",
+    "MONO" to "Mono",
+    "SYSTEM" to "System",
+)

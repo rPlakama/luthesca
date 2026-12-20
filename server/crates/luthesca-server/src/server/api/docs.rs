@@ -342,17 +342,28 @@ mod tests {
         let rendered = render_markdown(API_DOCS_MARKDOWN);
         assert_eq!(rendered.title, "API access and capabilities");
         assert!(
-            rendered.toc.iter().any(|entry| entry.id == "endpoint-reference" && entry.level == 2),
+            rendered
+                .toc
+                .iter()
+                .any(|entry| entry.id == "endpoint-reference" && entry.level == 2),
             "expected endpoint-reference in TOC: {:?}",
             rendered.toc
         );
-        assert!(rendered.html.contains("<div class=\"table-wrap\"><table class=\"data-table\">"));
+        assert!(
+            rendered
+                .html
+                .contains("<div class=\"table-wrap\"><table class=\"data-table\">")
+        );
         assert!(rendered.html.contains("</tbody></table></div>"));
         assert!(
             !rendered.html.contains("href=\"../"),
             "relative repo links should be stripped to avoid 404s"
         );
-        assert!(rendered.html.contains("<pre class=\"api-docs__pre\" data-lang=\"sh\">"));
+        assert!(
+            rendered
+                .html
+                .contains("<pre class=\"api-docs__pre\" data-lang=\"sh\">")
+        );
     }
 
     #[test]

@@ -6,6 +6,7 @@
 //! verify the referenced works through the catalog ACL, so a collection can
 //! never expose another library's content (threat T5).
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::Router;
@@ -312,8 +313,13 @@ async fn collection_detail(
         } else {
             None
         };
+        let ao3_ids: Vec<String> = ao3_rows.iter().map(|(id, _)| id.clone()).collect();
+        let ao3_meta = lookup_ao3_meta_batch(ao3_svc.as_deref(), &ao3_ids).await;
         for (ao3_work_id, position) in ao3_rows {
-            let (title, author) = lookup_ao3_meta(ao3_svc.as_deref(), &ao3_work_id).await;
+            let (title, author) = ao3_meta
+                .get(&ao3_work_id)
+                .cloned()
+                .unwrap_or_else(|| (format!("AO3 #{ao3_work_id}"), None));
             items.push(CollectionItemView {
                 source_kind: "ao3instance",
                 ao3_work_id: Some(ao3_work_id.clone()),
@@ -333,29 +339,37 @@ async fn collection_detail(
     Ok(Json(CollectionDetailResponse { collection, items }))
 }
 
-async fn lookup_ao3_meta(
+async fn lookup_ao3_meta_batch(
     svc: Option<&luthesca_ao3::Ao3Service>,
-    work_id: &str,
-) -> (String, Option<String>) {
-    if let Some(svc) = svc {
-        let row: Option<(String, String)> =
-            sqlx::query_as("SELECT title, authors_json FROM ao3_works WHERE work_id = ?")
-                .bind(work_id)
-                .fetch_optional(svc.db().pool())
-                .await
-                .ok()
-                .flatten();
-        if let Some((title, authors_json)) = row {
-            let authors: Vec<String> = serde_json::from_str(&authors_json).unwrap_or_default();
-            let author = if authors.is_empty() {
-                None
-            } else {
-                Some(authors.join(", "))
-            };
-            return (title, author);
+    work_ids: &[String],
+) -> HashMap<String, (String, Option<String>)> {
+    let mut out = HashMap::with_capacity(work_ids.len());
+    let Some(svc) = svc else {
+        return out;
+    };
+    for chunk in work_ids.chunks(crate::db::IN_BATCH) {
+        let mut placeholders = String::new();
+        push_placeholders(&mut placeholders, chunk.len());
+        let sql = format!(
+            "SELECT work_id, title, authors_json FROM ao3_works WHERE work_id IN ({placeholders})"
+        );
+        let mut q = sqlx::query_as::<_, (String, String, String)>(AssertSqlSafe(sql));
+        for wid in chunk {
+            q = q.bind(wid);
+        }
+        if let Ok(rows) = q.fetch_all(svc.db().pool()).await {
+            for (wid, title, authors_json) in rows {
+                let authors: Vec<String> = serde_json::from_str(&authors_json).unwrap_or_default();
+                let author = if authors.is_empty() {
+                    None
+                } else {
+                    Some(authors.join(", "))
+                };
+                out.insert(wid, (title, author));
+            }
         }
     }
-    (format!("AO3 #{work_id}"), None)
+    out
 }
 
 /// `PATCH /api/v1/collections/{id}`: rename, re-describe and/or reorder items.

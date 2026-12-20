@@ -180,25 +180,31 @@ pub(super) async fn search_works(
             // Review A5: ranking happens before ACL/tag filtering, so an account
             // that can only see a subset of libraries (or when tag filters are
             // active) must over-fetch up to the bounded search window.
-            let total_libraries: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM library_roots")
-                .fetch_one(&state.databases.library_read)
-                .await
-                .map_err(|error| ApiError::database("count libraries", error))?;
-            let fetch_limit =
-                if has_tags || i64::try_from(allowed.len()).unwrap_or(i64::MAX) < total_libraries {
-                    crate::search::MAX_SEARCH_LIMIT
-                } else {
-                    limit
-                };
+            let needs_overfetch = if has_tags {
+                true
+            } else if account.role.is_admin() {
+                false
+            } else {
+                let total_libraries: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM library_roots")
+                    .fetch_one(&state.databases.library_read)
+                    .await
+                    .map_err(|error| ApiError::database("count libraries", error))?;
+                i64::try_from(allowed.len()).unwrap_or(i64::MAX) < total_libraries
+            };
+            let fetch_limit = if needs_overfetch {
+                crate::search::MAX_SEARCH_LIMIT
+            } else {
+                limit
+            };
             let catalog = services
                 .catalog_snapshot(
                     &state.databases,
                     u64::from(state.config.search.nucleo_budget_mib),
                 )
                 .await;
-            let found = crate::search::search(
+            let found = crate::search::search_arc(
                 &state.databases.search,
-                catalog.as_deref(),
+                catalog,
                 &parsed.text,
                 fetch_limit,
                 engine,

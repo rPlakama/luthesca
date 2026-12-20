@@ -119,17 +119,33 @@ class LuthescaRepository @Inject constructor(
     }
 
     suspend fun series(
+        libraryId: String? = null,
+        mediaType: String? = null,
+        sort: String? = null,
         cursor: String? = null,
         limit: Int = 50,
         forceRefresh: Boolean = false,
     ): CursorPageResponse<SeriesSummaryDto> {
-        val path = buildPath("/api/v1/series", mapOf("cursor" to cursor, "limit" to limit.toString()))
+        val seriesSort = when (sort) {
+            "title", "updated" -> sort
+            else -> "updated"
+        }
+        val path = buildPath(
+            "/api/v1/series",
+            mapOf(
+                "library_id" to libraryId,
+                "media_type" to mediaType,
+                "sort" to seriesSort,
+                "cursor" to cursor,
+                "limit" to limit.toString(),
+            ),
+        )
         return rustBackend.cachedJson(
             path = path,
             category = "catalog",
             ttlSecs = 180,
             forceRefresh = forceRefresh,
-        ) { api.series(cursor, limit) }
+        ) { api.series(libraryId, mediaType, seriesSort, cursor, limit) }
     }
 
     suspend fun seriesDetail(
@@ -146,7 +162,10 @@ class LuthescaRepository @Inject constructor(
         ) { api.seriesDetail(seriesId, cursor) }
     }
 
-    suspend fun search(query: String): SearchResponse = api.search(query = query)
+    suspend fun search(
+        query: String,
+        scope: String = "series,works",
+    ): SearchResponse = api.search(query = query, scope = scope)
 
     suspend fun pageManifest(workId: String, forceRefresh: Boolean = false): PageManifestDto =
         rustBackend.cachedJson(

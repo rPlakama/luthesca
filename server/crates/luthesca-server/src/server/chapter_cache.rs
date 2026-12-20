@@ -111,25 +111,30 @@ pub(crate) async fn get_chapter(
     let compressed: Vec<u8> = row.try_get("html_zstd")?;
     let css_compressed: Vec<u8> = row.try_get("css_zstd")?;
 
-    let html_bytes = zstd::stream::decode_all(compressed.as_slice())
-        .context("chapter_cache: zstd decompress failed")?;
-    let html = String::from_utf8(html_bytes).context("chapter_cache: non-utf8 chapter html")?;
-    let css = if css_compressed.is_empty() {
-        String::new()
-    } else {
-        let css_bytes = zstd::stream::decode_all(css_compressed.as_slice())
-            .context("chapter_cache: zstd css decompress failed")?;
-        String::from_utf8(css_bytes).context("chapter_cache: non-utf8 chapter css")?
-    };
-    let stored_blocks: Vec<StoredBlock> =
-        serde_json::from_str(&blocks_json).context("chapter_cache: decode blocks_json")?;
-    let mut chapter = SanitizedChapter::new(chapter_idx, title, html);
-    chapter.css = css;
-    chapter.word_count = u32::try_from(word_count_raw).unwrap_or(0);
-    chapter.blocks = stored_blocks
-        .into_iter()
-        .map(|block| BlockRef::new(block.i, block.o))
-        .collect();
+    let chapter = tokio::task::spawn_blocking(move || -> Result<SanitizedChapter> {
+        let html_bytes = zstd::stream::decode_all(compressed.as_slice())
+            .context("chapter_cache: zstd decompress failed")?;
+        let html = String::from_utf8(html_bytes).context("chapter_cache: non-utf8 chapter html")?;
+        let css = if css_compressed.is_empty() {
+            String::new()
+        } else {
+            let css_bytes = zstd::stream::decode_all(css_compressed.as_slice())
+                .context("chapter_cache: zstd css decompress failed")?;
+            String::from_utf8(css_bytes).context("chapter_cache: non-utf8 chapter css")?
+        };
+        let stored_blocks: Vec<StoredBlock> =
+            serde_json::from_str(&blocks_json).context("chapter_cache: decode blocks_json")?;
+        let mut chapter = SanitizedChapter::new(chapter_idx, title, html);
+        chapter.css = css;
+        chapter.word_count = u32::try_from(word_count_raw).unwrap_or(0);
+        chapter.blocks = stored_blocks
+            .into_iter()
+            .map(|block| BlockRef::new(block.i, block.o))
+            .collect();
+        Ok(chapter)
+    })
+    .await
+    .context("chapter_cache: decode task panicked")??;
     Ok(Some(CachedChapter { chapter, etag }))
 }
 
@@ -144,7 +149,10 @@ pub(crate) async fn put_chapters(
     if chapters.is_empty() {
         return Ok(());
     }
-    let prepared = encode_chapters(chapters)?;
+    let chapters_owned = chapters.to_vec();
+    let prepared = tokio::task::spawn_blocking(move || encode_chapters(&chapters_owned))
+        .await
+        .context("chapter_cache: encode chapters task panicked")??;
     let cached_at = now_ms();
     let max_idx = prepared
         .iter()
@@ -196,7 +204,10 @@ pub(crate) async fn put_chapter(
     fs_size: i64,
     chapter: &SanitizedChapter,
 ) -> Result<()> {
-    let encoded = encode_one(chapter)?;
+    let chapter_owned = chapter.clone();
+    let encoded = tokio::task::spawn_blocking(move || encode_one(&chapter_owned))
+        .await
+        .context("chapter_cache: encode chapter task panicked")??;
     let cached_at = now_ms();
     sqlx::query(
         "INSERT OR REPLACE INTO chapter_cache \
@@ -319,9 +330,24 @@ pub(crate) struct BlockView {
 /// Builds the JSON wire payload from a [`SanitizedChapter`].
 #[must_use]
 pub(crate) fn chapter_response(work_id: String, chapter: SanitizedChapter) -> ChapterResponse {
-    let prefix = format!("/api/v1/works/{work_id}/resources/");
-    let html = chapter.html.replace("__LUTHESCA_RES__/", &prefix);
-    let css = chapter.css.replace("__LUTHESCA_RES__/", &prefix);
+    let has_res_html = chapter.html.contains("__LUTHESCA_RES__/");
+    let has_res_css = chapter.css.contains("__LUTHESCA_RES__/");
+    let (html, css) = if has_res_html || has_res_css {
+        let prefix = format!("/api/v1/works/{work_id}/resources/");
+        let html = if has_res_html {
+            chapter.html.replace("__LUTHESCA_RES__/", &prefix)
+        } else {
+            chapter.html
+        };
+        let css = if has_res_css {
+            chapter.css.replace("__LUTHESCA_RES__/", &prefix)
+        } else {
+            chapter.css
+        };
+        (html, css)
+    } else {
+        (chapter.html, chapter.css)
+    };
     ChapterResponse {
         chapter: ChapterView {
             work_id,

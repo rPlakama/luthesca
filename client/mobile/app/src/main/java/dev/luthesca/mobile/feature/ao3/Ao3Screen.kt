@@ -44,6 +44,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
@@ -442,17 +443,18 @@ class Ao3WorkDetailViewModel @Inject constructor(
     private val _state = MutableStateFlow(Ao3WorkDetailUiState())
     val state: StateFlow<Ao3WorkDetailUiState> = _state.asStateFlow()
 
-    fun load(workId: String) {
+    fun load(workId: String, refresh: Boolean = false) {
         viewModelScope.launch {
-            _state.update { it.copy(isLoading = true, error = null) }
+            _state.update { it.copy(isLoading = !refresh || it.work == null, error = null) }
             runCatching {
-                val resp = repository.ao3WorkDetail(workId)
+                val resp = repository.ao3WorkDetail(workId, forceRefresh = refresh)
                 _state.update {
                     it.copy(
                         isLoading = false,
                         work = resp.work,
                         progress = resp.progress,
                         kudosed = resp.userState?.kudosed == true,
+                        message = if (refresh) "Refreshed from AO3" else it.message,
                     )
                 }
             }.onFailure { err ->
@@ -522,6 +524,16 @@ fun Ao3WorkDetailScreen(
             state.work != null -> {
                 val work = state.work!!
                 val totalChapters = work.chapterCount.coerceAtLeast(work.chapters.size).coerceAtLeast(1)
+                val allTags = remember(work) {
+                    (work.fandoms + work.relationships + work.characters + work.additionalTags).distinct()
+                }
+                val chapters = remember(work.chapters, totalChapters) {
+                    if (work.chapters.isNotEmpty()) {
+                        work.chapters
+                    } else {
+                        (1..totalChapters).map { dev.luthesca.mobile.core.network.dto.Ao3ChapterSummaryDto(index = it) }
+                    }
+                }
                 LazyColumn(
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -575,10 +587,13 @@ fun Ao3WorkDetailScreen(
                     }
 
                     if (!work.summary.isNullOrBlank()) {
-                        item(key = "ao3_summary") {
+                        item(key = "ao3_summary", contentType = "summary") {
+                            val cleanSummary = remember(work.summary) {
+                                org.jsoup.Jsoup.parseBodyFragment(work.summary).text()
+                            }
                             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
                                 Text(
-                                    text = work.summary,
+                                    text = cleanSummary,
                                     style = MaterialTheme.typography.bodyMedium,
                                     modifier = Modifier.padding(14.dp),
                                 )
@@ -586,9 +601,8 @@ fun Ao3WorkDetailScreen(
                         }
                     }
 
-                    val allTags = (work.fandoms + work.relationships + work.characters + work.additionalTags).distinct()
                     if (allTags.isNotEmpty()) {
-                        item(key = "ao3_tags") {
+                        item(key = "ao3_tags", contentType = "tags") {
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -600,14 +614,17 @@ fun Ao3WorkDetailScreen(
                         }
                     }
 
-                    item(key = "ao3_ch_header") {
-                        Text("Chapters ($totalChapters)", style = MaterialTheme.typography.titleLarge)
-                    }
-
-                    val chapters = if (work.chapters.isNotEmpty()) {
-                        work.chapters
-                    } else {
-                        (1..totalChapters).map { dev.luthesca.mobile.core.network.dto.Ao3ChapterSummaryDto(index = it) }
+                    item(key = "ao3_ch_header", contentType = "header") {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Chapters ($totalChapters)", style = MaterialTheme.typography.titleLarge)
+                            TextButton(onClick = { viewModel.load(workId, refresh = true) }) {
+                                Text("Refresh")
+                            }
+                        }
                     }
 
                     items(chapters, key = { it.index }) { ch ->

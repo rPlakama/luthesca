@@ -187,9 +187,13 @@ fun LuthescaAppShell(
                     onSelectLibrary = { libId ->
                         selectedLibraryId = libId
                         navController.navigate(TopDestination.LIBRARY.route) {
+                            popUpTo(TopDestination.HOME.route) { saveState = true }
                             launchSingleTop = true
+                            restoreState = true
                         }
                     },
+                    onOpenAo3Work = { id -> navController.navigate("ao3/work/$id") },
+                    onResumeAo3Work = { id, ch -> navController.navigate("reader/ao3/$id?chapter=$ch") },
                 )
             }
 
@@ -211,8 +215,11 @@ fun LuthescaAppShell(
             composable(TopDestination.SEARCH.route) {
                 SearchScreen(
                     initialQuery = pendingSearchQuery,
+                    ao3Enabled = ao3Enabled,
+                    onConsumeInitialQuery = { pendingSearchQuery = null },
                     onOpenWork = { id -> navController.navigate("work/$id") },
                     onOpenSeries = { id -> navController.navigate("series/$id") },
+                    onOpenAo3Work = { id -> navController.navigate("ao3/work/$id") },
                 )
             }
 
@@ -295,6 +302,7 @@ fun LuthescaAppShell(
                     collectionId = id,
                     onBack = { navController.popBackStack() },
                     onOpenWork = { wid -> navController.navigate("work/$wid") },
+                    onOpenAo3Work = { aid -> navController.navigate("ao3/work/$aid") },
                 )
             }
 

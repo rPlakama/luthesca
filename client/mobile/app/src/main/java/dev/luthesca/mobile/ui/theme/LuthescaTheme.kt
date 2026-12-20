@@ -103,12 +103,13 @@ val LuthescaRestingLightScheme = lightColorScheme(
     surfaceTint = Color(0xFF6750A4),
 )
 
+// Aligned with client/web/css/tokens.css (--md-sys-shape-corner-*).
 val LuthescaShapes = Shapes(
-    extraSmall = RoundedCornerShape(6.dp),
-    small = RoundedCornerShape(10.dp),
-    medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(24.dp),
-    extraLarge = RoundedCornerShape(32.dp),
+    extraSmall = RoundedCornerShape(4.dp),
+    small = RoundedCornerShape(8.dp),
+    medium = RoundedCornerShape(12.dp),
+    large = RoundedCornerShape(16.dp),
+    extraLarge = RoundedCornerShape(28.dp),
 )
 
 enum class AppThemeMode {

@@ -15,6 +15,8 @@
 //! [`list_select`](super::list_select) + [`build_summaries`](super::build_summaries),
 //! keeping the work projection, tag batching and progress mapping in one place.
 
+use std::collections::HashMap;
+
 use axum::Router;
 use axum::extract::{Path, Query, State};
 use axum::response::Json;
@@ -138,26 +140,6 @@ struct SeriesRow {
 }
 
 impl SeriesRow {
-    /// Serializes the row for the series index (no long summary).
-    fn summary_view(&self) -> SeriesSummary {
-        SeriesSummary {
-            id: self.id.clone(),
-            library_id: self.library_id.clone(),
-            title: self.title.clone(),
-            author: self.author.clone(),
-            work_count: self.work_count,
-            cover_work_id: self.cover_work_id.clone(),
-            cover_url: resolved_series_cover_url(
-                &self.id,
-                self.cover_id.as_deref(),
-                self.cover_work_id.as_deref(),
-            ),
-            media_types: self.media_types.clone(),
-            formats: self.formats.clone(),
-            updated_at: self.updated_at,
-        }
-    }
-
     /// Serializes the row for the series detail hero.
     fn detail_view(
         &self,
@@ -245,9 +227,10 @@ async fn list_series(
         }));
     }
 
-    let mut sql = series_select(allowed.len());
-    sql.push_str(
-        " WHERE EXISTS (SELECT 1 FROM works v WHERE v.series_id = s.id AND v.library_id IN (",
+    let mut sql = String::from(
+        "SELECT s.id, s.library_id, s.title, s.sort_title, s.author, s.cover_id, s.updated_at \
+         FROM series s \
+         WHERE EXISTS (SELECT 1 FROM works v WHERE v.series_id = s.id AND v.library_id IN (",
     );
     push_placeholders(&mut sql, allowed.len());
     sql.push(')');
@@ -261,9 +244,7 @@ async fn list_series(
     sql.push_str(&sort.order_by());
     sql.push_str(" LIMIT ?");
 
-    let statement = sqlx::query(AssertSqlSafe(sql));
-    // Five `IN (...)` placeholder sets in the projection + the visibility EXISTS.
-    let mut statement = bind_library_sets(statement, &allowed, 5);
+    let mut statement = bind_library_sets(sqlx::query(AssertSqlSafe(sql)), &allowed, 1);
     if let Some(media_type) = media_type {
         statement = statement.bind(media_type);
     }
@@ -280,15 +261,111 @@ async fn list_series(
         page.truncate(limit as usize);
     }
     let next_cursor = if has_more {
-        page.last().map(|row| series_cursor(row, sort)).transpose()?
+        page.last()
+            .map(|row| series_cursor(row, sort))
+            .transpose()?
     } else {
         None
     };
+    let series_ids: Vec<String> = page
+        .iter()
+        .map(|row| decode::<String>(row, "id"))
+        .collect::<Result<_, _>>()?;
+    let stats = load_series_batch_stats(&state, &series_ids, &allowed).await?;
     let mut items = Vec::with_capacity(page.len());
     for row in &page {
-        items.push(parse_series_row(row)?.summary_view());
+        let id: String = decode(row, "id")?;
+        let cover_id: Option<String> = decode_opt(row, "cover_id")?;
+        let stat = stats.get(&id);
+        let cover_work_id = stat.and_then(|s| s.cover_work_id.clone());
+        items.push(SeriesSummary {
+            cover_url: resolved_series_cover_url(
+                &id,
+                cover_id.as_deref(),
+                cover_work_id.as_deref(),
+            ),
+            id,
+            library_id: decode(row, "library_id")?,
+            title: decode(row, "title")?,
+            author: decode_opt(row, "author")?,
+            work_count: stat.map_or(0, |s| s.work_count),
+            cover_work_id,
+            media_types: stat.map_or_else(Vec::new, |s| s.media_types.clone()),
+            formats: stat.map_or_else(Vec::new, |s| s.formats.clone()),
+            updated_at: decode(row, "updated_at")?,
+        });
     }
     Ok(Json(SeriesListResponse { items, next_cursor }))
+}
+
+#[derive(Default)]
+struct SeriesBatchStat {
+    work_count: i64,
+    cover_work_id: Option<String>,
+    media_types: Vec<String>,
+    formats: Vec<String>,
+}
+
+async fn load_series_batch_stats(
+    state: &AppState,
+    series_ids: &[String],
+    allowed: &[String],
+) -> Result<HashMap<String, SeriesBatchStat>, ApiError> {
+    let mut stats: HashMap<String, SeriesBatchStat> = HashMap::with_capacity(series_ids.len());
+    if series_ids.is_empty() || allowed.is_empty() {
+        return Ok(stats);
+    }
+    let (mut sid_in, mut lib_in) = (String::new(), String::new());
+    push_placeholders(&mut sid_in, series_ids.len());
+    push_placeholders(&mut lib_in, allowed.len());
+
+    let agg_sql = format!(
+        "SELECT w.series_id, COUNT(*) AS work_count, \
+                GROUP_CONCAT(DISTINCT w.media_type) AS media_types, \
+                GROUP_CONCAT(DISTINCT w.format) AS formats \
+         FROM works w WHERE w.series_id IN ({sid_in}) AND w.library_id IN ({lib_in}) \
+         GROUP BY w.series_id"
+    );
+    let agg_q = bind_library_sets(
+        bind_library_sets(sqlx::query(AssertSqlSafe(agg_sql)), series_ids, 1),
+        allowed,
+        1,
+    );
+    for row in agg_q
+        .fetch_all(&state.databases.library_read)
+        .await
+        .map_err(|e| ApiError::database("batch series stats", e))?
+    {
+        stats.insert(
+            decode(&row, "series_id")?,
+            SeriesBatchStat {
+                work_count: decode(&row, "work_count")?,
+                cover_work_id: None,
+                media_types: split_summary_list(decode_opt::<String>(&row, "media_types")?),
+                formats: split_summary_list(decode_opt::<String>(&row, "formats")?),
+            },
+        );
+    }
+    let cover_sql = format!(
+        "SELECT series_id, id FROM (SELECT w.series_id, w.id, \
+         ROW_NUMBER() OVER (PARTITION BY w.series_id ORDER BY {SERIES_ORDER_KEY_SQL} ASC, w.id ASC) AS rn \
+         FROM works w WHERE w.series_id IN ({sid_in}) AND w.library_id IN ({lib_in}) AND w.cover_id IS NOT NULL) WHERE rn = 1"
+    );
+    let cover_q = bind_library_sets(
+        bind_library_sets(sqlx::query(AssertSqlSafe(cover_sql)), series_ids, 1),
+        allowed,
+        1,
+    );
+    for row in cover_q
+        .fetch_all(&state.databases.library_read)
+        .await
+        .map_err(|e| ApiError::database("batch series covers", e))?
+    {
+        if let Some(entry) = stats.get_mut(&decode::<String>(&row, "series_id")?) {
+            entry.cover_work_id = Some(decode(&row, "id")?);
+        }
+    }
+    Ok(stats)
 }
 
 /// `GET /api/v1/series/{id}`: series hero + the first page of its works,

@@ -8,6 +8,7 @@ import coil3.gif.AnimatedImageDecoder
 import coil3.gif.GifDecoder
 import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
+import coil3.request.allowRgb565
 import coil3.request.crossfade
 import dagger.Module
 import dagger.Provides
@@ -34,6 +35,7 @@ import retrofit2.Retrofit
 import retrofit2.converter.kotlinx.serialization.asConverterFactory
 import java.io.File
 import java.util.concurrent.TimeUnit
+import javax.inject.Named
 import javax.inject.Singleton
 
 @Module
@@ -99,14 +101,20 @@ object NetworkModule {
 
     @Provides
     @Singleton
+    @Named("image")
+    fun provideImageOkHttpClient(
+        okHttpClient: OkHttpClient,
+    ): OkHttpClient = okHttpClient.newBuilder()
+        // Mihon pattern: image/page client without OkHttp disk cache so media never evicts API responses.
+        .cache(null)
+        .build()
+
+    @Provides
+    @Singleton
     fun provideImageLoader(
         @ApplicationContext context: Context,
-        okHttpClient: OkHttpClient,
+        @Named("image") imageHttpClient: OkHttpClient,
     ): ImageLoader {
-        // Mihon pattern: image client without OkHttp disk cache so covers don't evict API responses
-        val imageHttpClient = okHttpClient.newBuilder()
-            .cache(null)
-            .build()
         return ImageLoader.Builder(context)
             .components {
                 add(OkHttpNetworkFetcherFactory(callFactory = { imageHttpClient }))
@@ -118,6 +126,7 @@ object NetworkModule {
             }
             .fetcherCoroutineContext(Dispatchers.IO.limitedParallelism(8))
             .decoderCoroutineContext(Dispatchers.IO.limitedParallelism(3))
+            .allowRgb565(true)
             .crossfade(200)
             .memoryCache {
                 MemoryCache.Builder()

@@ -23,7 +23,11 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material3.FilterChip
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.luthesca.mobile.core.network.dto.SearchHitDto
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -50,11 +54,22 @@ import javax.inject.Inject
 
 data class SearchUiState(
     val query: String = "",
+    val includeSeries: Boolean = true,
+    val includeWorks: Boolean = true,
+    val includeAo3: Boolean = false,
     val isLoading: Boolean = false,
     val error: String? = null,
     val works: List<WorkSummaryDto> = emptyList(),
     val series: List<SeriesSummaryDto> = emptyList(),
-)
+    val ao3Hits: List<SearchHitDto> = emptyList(),
+    val engine: String? = null,
+) {
+    fun scopeParam(ao3Enabled: Boolean): String = buildList {
+        if (includeSeries) add("series")
+        if (includeWorks) add("works")
+        if (ao3Enabled && includeAo3) add("ao3")
+    }.ifEmpty { listOf("series", "works") }.joinToString(",")
+}
 
 @HiltViewModel
 class SearchViewModel @Inject constructor(
@@ -65,14 +80,48 @@ class SearchViewModel @Inject constructor(
     private val _state = MutableStateFlow(SearchUiState())
     val state: StateFlow<SearchUiState> = _state.asStateFlow()
     private var searchJob: Job? = null
+    private var ao3Enabled: Boolean = false
 
     val baseUrl: String get() = store.cachedUrl.orEmpty()
+
+    fun setAo3Enabled(enabled: Boolean) {
+        ao3Enabled = enabled
+    }
+
+    fun toggleScope(series: Boolean? = null, works: Boolean? = null, ao3: Boolean? = null) {
+        _state.update {
+            val next = it.copy(
+                includeSeries = series ?: it.includeSeries,
+                includeWorks = works ?: it.includeWorks,
+                includeAo3 = ao3 ?: it.includeAo3,
+            )
+            // Keep at least one scope active.
+            if (!next.includeSeries && !next.includeWorks && !(ao3Enabled && next.includeAo3)) {
+                it
+            } else {
+                next
+            }
+        }
+        val q = _state.value.query.trim()
+        if (q.isNotEmpty()) {
+            searchJob?.cancel()
+            searchJob = viewModelScope.launch { executeSearch(q) }
+        }
+    }
 
     fun setQuery(q: String) {
         _state.update { it.copy(query = q, error = null) }
         searchJob?.cancel()
         if (q.trim().isEmpty()) {
-            _state.update { it.copy(works = emptyList(), series = emptyList(), isLoading = false) }
+            _state.update {
+                it.copy(
+                    works = emptyList(),
+                    series = emptyList(),
+                    ao3Hits = emptyList(),
+                    engine = null,
+                    isLoading = false,
+                )
+            }
             return
         }
         searchJob = viewModelScope.launch {
@@ -89,14 +138,17 @@ class SearchViewModel @Inject constructor(
     }
 
     private suspend fun executeSearch(q: String) {
+        val scope = _state.value.scopeParam(ao3Enabled)
         _state.update { it.copy(isLoading = true, error = null) }
-        runCatching { repository.search(q) }
+        runCatching { repository.search(q, scope = scope) }
             .onSuccess { res ->
                 _state.update {
                     it.copy(
                         isLoading = false,
                         works = res.effectiveWorks,
-                        series = res.series,
+                        series = res.effectiveSeries,
+                        ao3Hits = res.effectiveAo3,
+                        engine = res.engine,
                     )
                 }
             }
@@ -109,15 +161,23 @@ class SearchViewModel @Inject constructor(
 @Composable
 fun SearchScreen(
     initialQuery: String? = null,
+    ao3Enabled: Boolean = false,
+    onConsumeInitialQuery: () -> Unit = {},
     onOpenWork: (String) -> Unit,
     onOpenSeries: (String) -> Unit,
+    onOpenAo3Work: (String) -> Unit = {},
     viewModel: SearchViewModel = hiltViewModel(),
 ) {
-    val state by viewModel.state.collectAsState()
+    val state by viewModel.state.collectAsStateWithLifecycle()
+
+    LaunchedEffect(ao3Enabled) {
+        viewModel.setAo3Enabled(ao3Enabled)
+    }
 
     LaunchedEffect(initialQuery) {
         if (!initialQuery.isNullOrBlank() && state.query != initialQuery) {
             viewModel.setQuery(initialQuery)
+            onConsumeInitialQuery()
         }
     }
 
@@ -148,10 +208,28 @@ fun SearchScreen(
                     .padding(horizontal = 16.dp),
             )
 
-            Row(
+            FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
                 modifier = Modifier.padding(horizontal = 16.dp),
             ) {
+                FilterChip(
+                    selected = state.includeSeries,
+                    onClick = { viewModel.toggleScope(series = !state.includeSeries) },
+                    label = { Text("Series") },
+                )
+                FilterChip(
+                    selected = state.includeWorks,
+                    onClick = { viewModel.toggleScope(works = !state.includeWorks) },
+                    label = { Text("Works") },
+                )
+                if (ao3Enabled) {
+                    FilterChip(
+                        selected = state.includeAo3,
+                        onClick = { viewModel.toggleScope(ao3 = !state.includeAo3) },
+                        label = { Text("AO3") },
+                    )
+                }
                 AssistChip(
                     onClick = { viewModel.setQuery((state.query + " @").trimStart()) },
                     label = { Text("+ @tag") },
@@ -172,21 +250,73 @@ fun SearchScreen(
                 state.query.isBlank() -> EmptyState(
                     icon = Icons.Rounded.Search,
                     title = "Hybrid Search",
-                    subtitle = "Fuzzy + full-text search across works and series. Use @tag to filter or !@tag to exclude.",
+                    subtitle = "Fuzzy + full-text search across series, works, and cached AO3. Use @tag to filter or !@tag to exclude.",
                 )
 
-                state.works.isEmpty() && state.series.isEmpty() -> EmptyState(
+                state.works.isEmpty() && state.series.isEmpty() && state.ao3Hits.isEmpty() -> EmptyState(
                     icon = Icons.Rounded.Search,
                     title = "No results",
                     subtitle = "Nothing matched \"${state.query}\".",
                 )
 
                 else -> {
+                    val totalCount = state.series.size + state.works.size + state.ao3Hits.size
                     LazyColumn(
                         contentPadding = PaddingValues(bottom = 24.dp),
                         verticalArrangement = Arrangement.spacedBy(20.dp),
                         modifier = Modifier.fillMaxSize(),
                     ) {
+                        item(key = "status", contentType = "status") {
+                            Text(
+                                text = buildString {
+                                    append("$totalCount result")
+                                    if (totalCount != 1) append("s")
+                                    state.engine?.takeIf { it.isNotBlank() }?.let { append(" · $it") }
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                            )
+                        }
+                        if (state.ao3Hits.isNotEmpty()) {
+                            item(key = "ao3-header", contentType = "header") {
+                                Text(
+                                    text = "AO3 (${state.ao3Hits.size})",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    modifier = Modifier.padding(horizontal = 16.dp),
+                                )
+                            }
+                            items(
+                                items = state.ao3Hits,
+                                key = { "ao3-${it.ao3WorkId ?: it.workId}" },
+                                contentType = { "ao3-hit" },
+                            ) { hit ->
+                                val ao3Id = hit.ao3WorkId ?: hit.workId.removePrefix("ao3:")
+                                androidx.compose.material3.ListItem(
+                                    headlineContent = { Text(hit.title) },
+                                    supportingContent = {
+                                        Text(
+                                            listOfNotNull(
+                                                hit.author,
+                                                hit.fandoms.firstOrNull(),
+                                                hit.wordCount?.let { "$it words" },
+                                            ).joinToString(" · "),
+                                        )
+                                    },
+                                    trailingContent = {
+                                        Text(
+                                            text = "AO3",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                        )
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 8.dp)
+                                        .clickable { onOpenAo3Work(ao3Id) },
+                                )
+                            }
+                        }
                         if (state.series.isNotEmpty()) {
                             item {
                                 Text(

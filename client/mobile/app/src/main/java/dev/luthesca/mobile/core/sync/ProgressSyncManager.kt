@@ -16,6 +16,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -55,8 +56,31 @@ class ProgressSyncManager @Inject constructor(
     private val debounceJobs = mutableMapOf<String, Job>()
     private val outboxSerializer = MapSerializer(String.serializer(), PendingProgressEntry.serializer())
 
-    val pendingCountFlow: Flow<Int> = context.outboxDataStore.data.map { prefs ->
-        decodeOutbox(prefs[KEY_OUTBOX]).size
+    val pendingCountFlow: Flow<Int> = context.outboxDataStore.data
+        .map { it[KEY_OUTBOX] }
+        .distinctUntilChanged()
+        .map { decodeOutbox(it).size }
+
+    fun flushAo3ProgressNow(
+        workId: String,
+        chapterIdx: Int,
+        blockIdx: Int,
+        charOffset: Int,
+        pct: Double,
+    ) {
+        appScope.launch {
+            runCatching {
+                api.ao3UpsertProgress(
+                    workId = workId,
+                    body = dev.luthesca.mobile.core.network.dto.Ao3ProgressUpdateRequest(
+                        chapterIdx = chapterIdx,
+                        blockIdx = blockIdx,
+                        charOffset = charOffset,
+                        pct = pct,
+                    ),
+                )
+            }
+        }
     }
 
     fun startConnectivityObserver() {

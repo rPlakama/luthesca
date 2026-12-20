@@ -48,13 +48,16 @@ impl CoverStore {
         source_dir: impl Into<PathBuf>,
         thumb_dir: impl Into<PathBuf>,
     ) -> Result<Self, CoverError> {
-        let store = Self {
-            source_dir: source_dir.into(),
-            thumb_dir: thumb_dir.into(),
-        };
-        std::fs::create_dir_all(&store.source_dir)?;
-        std::fs::create_dir_all(&store.thumb_dir)?;
-        Ok(store)
+        let source_raw = source_dir.into();
+        let thumb_raw = thumb_dir.into();
+        std::fs::create_dir_all(&source_raw)?;
+        std::fs::create_dir_all(&thumb_raw)?;
+        let source_dir = std::fs::canonicalize(&source_raw).unwrap_or(source_raw);
+        let thumb_dir = std::fs::canonicalize(&thumb_raw).unwrap_or(thumb_raw);
+        Ok(Self {
+            source_dir,
+            thumb_dir,
+        })
     }
 
     /// Directory holding full-size cover sources.

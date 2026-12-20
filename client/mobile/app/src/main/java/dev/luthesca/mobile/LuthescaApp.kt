@@ -4,38 +4,42 @@ import android.app.Application
 import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
+import dagger.Lazy
 import dagger.hilt.android.HiltAndroidApp
 import dev.luthesca.mobile.core.rust.RustBackend
 import dev.luthesca.mobile.core.sync.ProgressSyncManager
+import dev.luthesca.mobile.feature.reader.manga.loader.LuthescaPageLoader
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import java.io.File
 import javax.inject.Inject
 
 @HiltAndroidApp
 class LuthescaApp : Application(), SingletonImageLoader.Factory {
 
     @Inject
-    lateinit var imageLoader: ImageLoader
+    lateinit var imageLoader: Lazy<ImageLoader>
 
     @Inject
-    lateinit var progressSyncManager: ProgressSyncManager
+    lateinit var progressSyncManager: Lazy<ProgressSyncManager>
 
     @Inject
-    lateinit var rustBackend: RustBackend
+    lateinit var rustBackend: Lazy<RustBackend>
 
     @Inject
     lateinit var appScope: CoroutineScope
 
     override fun onCreate() {
         super.onCreate()
-        progressSyncManager.startConnectivityObserver()
-        // Mihon cold-start pattern: warm Rust SQLite cache & Dispatchers.Main off the UI thread
+        // Mihon cold-start pattern: defer heavy Hilt singletons & cache pruning off the main thread.
         appScope.launch(Dispatchers.IO) {
-            rustBackend.ensureInitialized()
-            rustBackend.pruneCache()
+            progressSyncManager.get().startConnectivityObserver()
+            rustBackend.get().ensureInitialized()
+            rustBackend.get().pruneCache()
+            LuthescaPageLoader.pruneCacheDir(File(cacheDir, "manga_pages"))
         }
     }
 
-    override fun newImageLoader(context: PlatformContext): ImageLoader = imageLoader
+    override fun newImageLoader(context: PlatformContext): ImageLoader = imageLoader.get()
 }

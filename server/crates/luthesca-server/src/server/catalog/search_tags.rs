@@ -219,29 +219,100 @@ pub(super) async fn search_works_by_tags_only(
     filter: &TagFilter,
     limit: i64,
 ) -> Result<Vec<super::search::SearchHitView>, ApiError> {
-    if filter.impossible || allowed_ids.is_empty() {
+    if filter.impossible || allowed_ids.is_empty() || limit <= 0 {
         return Ok(Vec::new());
     }
     let mut lib_in = String::new();
     push_placeholders(&mut lib_in, allowed_ids.len());
-    let sql = format!(
-        "SELECT w.id, w.library_id, w.media_type, w.title, w.author, w.cover_id, \
-                s.title AS series_title \
-         FROM works w \
-         LEFT JOIN series s ON s.id = w.series_id \
-         WHERE w.library_id IN ({lib_in}) \
-         ORDER BY w.sort_title ASC, w.id ASC"
-    );
-    let mut q = sqlx::query(AssertSqlSafe(sql));
-    for lid in allowed_ids {
-        q = q.bind(lid);
-    }
-    let rows = q
-        .fetch_all(&state.databases.library_read)
-        .await
-        .map_err(|error| ApiError::database("search works by tags", error))?;
 
-    let mut out = Vec::new();
+    // When include_works is known, fetch only candidate rows in bounded IN_BATCH
+    // chunks (excluding excluded IDs up front) instead of scanning the entire
+    // `works` table.
+    let mut rows = Vec::new();
+    if let Some(include_set) = filter.include_works.as_ref() {
+        let candidates: Vec<&String> = include_set
+            .iter()
+            .filter(|id| !filter.exclude_works.contains(*id))
+            .collect();
+        if candidates.is_empty() {
+            return Ok(Vec::new());
+        }
+        for chunk in candidates.chunks(IN_BATCH) {
+            let mut id_in = String::new();
+            push_placeholders(&mut id_in, chunk.len());
+            let sql = format!(
+                "SELECT w.id, w.library_id, w.media_type, w.title, w.sort_title, w.author, w.cover_id, \
+                        s.title AS series_title \
+                 FROM works w \
+                 LEFT JOIN series s ON s.id = w.series_id \
+                 WHERE w.library_id IN ({lib_in}) AND w.id IN ({id_in}) \
+                 ORDER BY w.sort_title ASC, w.id ASC \
+                 LIMIT ?"
+            );
+            let mut q = sqlx::query(AssertSqlSafe(sql));
+            for lid in allowed_ids {
+                q = q.bind(lid);
+            }
+            for wid in chunk {
+                q = q.bind(*wid);
+            }
+            q = q.bind(limit);
+            let chunk_rows = q
+                .fetch_all(&state.databases.library_read)
+                .await
+                .map_err(|error| ApiError::database("search works by tags", error))?;
+            rows.extend(chunk_rows);
+        }
+        rows.sort_by(|a, b| {
+            let a_sort: String = decode(a, "sort_title").unwrap_or_default();
+            let b_sort: String = decode(b, "sort_title").unwrap_or_default();
+            a_sort.cmp(&b_sort).then_with(|| {
+                let a_id: String = decode(a, "id").unwrap_or_default();
+                let b_id: String = decode(b, "id").unwrap_or_default();
+                a_id.cmp(&b_id)
+            })
+        });
+        rows.truncate(limit as usize);
+    } else {
+        // Pure-exclusion tag search (`!@tag`): push exclusion into SQL when it
+        // fits in one batch, and bound the query with LIMIT.
+        let excluded: Vec<&String> = filter.exclude_works.iter().collect();
+        let mut sql = format!(
+            "SELECT w.id, w.library_id, w.media_type, w.title, w.author, w.cover_id, \
+                    s.title AS series_title \
+             FROM works w \
+             LEFT JOIN series s ON s.id = w.series_id \
+             WHERE w.library_id IN ({lib_in})"
+        );
+        let inline_exclude = !excluded.is_empty() && excluded.len() <= IN_BATCH;
+        if inline_exclude {
+            sql.push_str(" AND w.id NOT IN (");
+            push_placeholders(&mut sql, excluded.len());
+            sql.push(')');
+        }
+        sql.push_str(" ORDER BY w.sort_title ASC, w.id ASC LIMIT ?");
+        let fetch_limit = if inline_exclude {
+            limit
+        } else {
+            limit.saturating_add(excluded.len() as i64)
+        };
+        let mut q = sqlx::query(AssertSqlSafe(sql));
+        for lid in allowed_ids {
+            q = q.bind(lid);
+        }
+        if inline_exclude {
+            for wid in &excluded {
+                q = q.bind(*wid);
+            }
+        }
+        q = q.bind(fetch_limit);
+        rows = q
+            .fetch_all(&state.databases.library_read)
+            .await
+            .map_err(|error| ApiError::database("search works by tags", error))?;
+    }
+
+    let mut out = Vec::with_capacity((limit as usize).min(rows.len()));
     for row in rows {
         let wid: String = decode(&row, "id")?;
         if !filter.matches_work(&wid) {

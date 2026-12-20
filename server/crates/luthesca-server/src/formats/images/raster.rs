@@ -342,13 +342,18 @@ fn decode_raster(bytes: &[u8], mime: &str) -> FormatResult<DynamicImage> {
     let reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|error| FormatError::invalid(format!("image format probe failed: {error}")))?;
+    let detected_format = reader.format();
     let (width, height) = reader
         .into_dimensions()
         .map_err(|error| FormatError::invalid(format!("image header is invalid: {error}")))?;
     check_decode_limits(width, height)?;
-    let image = ImageReader::new(Cursor::new(bytes))
-        .with_guessed_format()
-        .map_err(|error| FormatError::invalid(format!("image format probe failed: {error}")))?
+    let decode_reader = match detected_format {
+        Some(fmt) => ImageReader::with_format(Cursor::new(bytes), fmt),
+        None => ImageReader::new(Cursor::new(bytes))
+            .with_guessed_format()
+            .map_err(|error| FormatError::invalid(format!("image format probe failed: {error}")))?,
+    };
+    let image = decode_reader
         .decode()
         .map_err(|error| FormatError::invalid(format!("image decode failed: {error}")))?;
     check_decode_limits(image.width(), image.height())?;

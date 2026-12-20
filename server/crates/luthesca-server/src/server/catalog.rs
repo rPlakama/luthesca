@@ -206,7 +206,13 @@ pub(crate) async fn ensure_works_readable(
     account: &Account,
     work_ids: &[String],
 ) -> Result<(), ApiError> {
-    let mut verified_libraries = HashSet::new();
+    if work_ids.is_empty() {
+        return Ok(());
+    }
+    let readable: HashSet<String> = readable_library_ids(state, account)
+        .await?
+        .into_iter()
+        .collect();
     for chunk in work_ids.chunks(IN_BATCH) {
         let mut sql = String::from("SELECT id, library_id FROM works WHERE id IN (");
         push_placeholders(&mut sql, chunk.len());
@@ -223,11 +229,8 @@ pub(crate) async fn ensure_works_readable(
         for row in &rows {
             let id: String = decode(row, "id")?;
             let library_id: String = decode(row, "library_id")?;
-            if !verified_libraries.contains(&library_id) {
-                if !is_library_readable(state, account, &library_id).await? {
-                    return Err(ApiError::Forbidden);
-                }
-                verified_libraries.insert(library_id);
+            if !readable.contains(&library_id) {
+                return Err(ApiError::Forbidden);
             }
             found.insert(id);
         }

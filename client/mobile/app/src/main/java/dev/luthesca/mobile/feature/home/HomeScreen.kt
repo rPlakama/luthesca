@@ -24,7 +24,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.remember
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.luthesca.mobile.core.network.dto.Ao3ContinueItemDto
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,6 +60,7 @@ data class HomeUiState(
     val accountName: String = "",
     val libraries: List<LibraryDto> = emptyList(),
     val continueReading: List<WorkSummaryDto> = emptyList(),
+    val ao3Continue: List<Ao3ContinueItemDto> = emptyList(),
     val recentlyAdded: List<WorkSummaryDto> = emptyList(),
 )
 
@@ -92,6 +95,11 @@ class HomeViewModel @Inject constructor(
                 val recentDeferred = async { repository.works(sort = "added", limit = 20, forceRefresh = force).items }
 
                 val me = meDeferred.await()
+                val ao3Cont = if (me?.features?.ao3Enabled == true) {
+                    runCatching { repository.ao3Continue(forceRefresh = force) }.getOrDefault(emptyList())
+                } else {
+                    emptyList()
+                }
                 val libs = libsDeferred.await().ifEmpty { me?.libraries.orEmpty() }
                 val cont = contDeferred.await()
                 val recent = recentDeferred.await()
@@ -102,6 +110,7 @@ class HomeViewModel @Inject constructor(
                         accountName = me?.account?.label.orEmpty(),
                         libraries = libs,
                         continueReading = cont,
+                        ao3Continue = ao3Cont,
                         recentlyAdded = recent,
                     )
                 }
@@ -123,9 +132,11 @@ fun HomeScreen(
     onOpenWork: (String) -> Unit,
     onResumeWork: (WorkSummaryDto) -> Unit,
     onSelectLibrary: (String) -> Unit,
+    onOpenAo3Work: (String) -> Unit = {},
+    onResumeAo3Work: (String, Int) -> Unit = { _, _ -> },
     viewModel: HomeViewModel = hiltViewModel(),
 ) {
-    val state by viewModel.state.collectAsState()
+    val state by viewModel.state.collectAsStateWithLifecycle()
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
 
     Scaffold(
@@ -166,6 +177,17 @@ fun HomeScreen(
                         .fillMaxSize()
                         .padding(innerPadding),
                 ) {
+                    val groupedContinue = remember(state.continueReading, state.libraries) {
+                        val libNames = state.libraries.associate { it.id to it.name }
+                        if (state.libraries.size <= 1) {
+                            listOf("Continue reading" to state.continueReading)
+                        } else {
+                            state.continueReading.groupBy { it.libraryId }.entries.map { (libId, works) ->
+                                val label = libNames[libId]?.let { "Continue reading ($it)" } ?: "Continue reading"
+                                label to works
+                            }
+                        }
+                    }
                     LazyColumn(
                         contentPadding = PaddingValues(bottom = 32.dp),
                         verticalArrangement = Arrangement.spacedBy(24.dp),
@@ -191,40 +213,84 @@ fun HomeScreen(
                         }
 
                         if (state.continueReading.isNotEmpty()) {
-                            item {
-                                SectionHeader(title = "Continue reading")
+                            groupedContinue.forEach { (shelfTitle, shelfWorks) ->
+                                item(key = "continue-$shelfTitle", contentType = "continue-shelf") {
+                                    SectionHeader(title = shelfTitle)
+                                    LazyRow(
+                                        contentPadding = PaddingValues(horizontal = 16.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        items(shelfWorks, key = { it.id }, contentType = { "continue-card" }) { work ->
+                                            Column(
+                                                modifier = Modifier.width(152.dp),
+                                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                CoverCard(
+                                                    title = work.title,
+                                                    subtitle = work.seriesTitle ?: work.author,
+                                                    coverUrl = work.resolveCoverUrl(state.baseUrl),
+                                                    badgeText = work.mediaType,
+                                                    progressFraction = work.progress?.displayFraction,
+                                                    onClick = { onOpenWork(work.id) },
+                                                )
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                ) {
+                                                    val pct = ((work.progress?.displayFraction ?: 0f) * 100).toInt()
+                                                    Text(
+                                                        text = if (pct > 0) "$pct% read" else "Resume",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    )
+                                                    FilledTonalIconButton(
+                                                        onClick = { onResumeWork(work) },
+                                                    ) {
+                                                        Icon(Icons.Rounded.PlayArrow, contentDescription = "Resume")
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (state.ao3Continue.isNotEmpty()) {
+                            item(key = "continue-ao3", contentType = "continue-shelf") {
+                                SectionHeader(title = "Continue reading (AO3)")
                                 LazyRow(
                                     contentPadding = PaddingValues(horizontal = 16.dp),
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
-                                    items(state.continueReading, key = { it.id }) { work ->
+                                    items(state.ao3Continue, key = { "ao3-${it.progress.workId}" }, contentType = { "ao3-continue" }) { item ->
                                         Column(
                                             modifier = Modifier.width(152.dp),
                                             verticalArrangement = Arrangement.spacedBy(6.dp),
                                         ) {
                                             CoverCard(
-                                                title = work.title,
-                                                subtitle = work.seriesTitle ?: work.author,
-                                                coverUrl = work.resolveCoverUrl(state.baseUrl),
-                                                badgeText = work.mediaType,
-                                                progressFraction = work.progress?.displayFraction,
-                                                onClick = { onOpenWork(work.id) },
+                                                title = item.title,
+                                                subtitle = item.authors.joinToString(", ").ifBlank { null },
+                                                coverUrl = null,
+                                                badgeText = "AO3",
+                                                progressFraction = item.progress.pct.toFloat().coerceIn(0f, 1f),
+                                                onClick = { onOpenAo3Work(item.progress.workId) },
                                             )
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
                                                 horizontalArrangement = Arrangement.SpaceBetween,
                                                 verticalAlignment = Alignment.CenterVertically,
                                             ) {
-                                                val pct = ((work.progress?.displayFraction ?: 0f) * 100).toInt()
                                                 Text(
-                                                    text = if (pct > 0) "$pct% read" else "Resume",
+                                                    text = "Ch. ${item.progress.chapterIdx}",
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 )
                                                 FilledTonalIconButton(
-                                                    onClick = { onResumeWork(work) },
+                                                    onClick = { onResumeAo3Work(item.progress.workId, item.progress.chapterIdx) },
                                                 ) {
-                                                    Icon(Icons.Rounded.PlayArrow, contentDescription = "Resume")
+                                                    Icon(Icons.Rounded.PlayArrow, contentDescription = "Resume AO3")
                                                 }
                                             }
                                         }

@@ -56,6 +56,7 @@ sealed interface NovelBlock {
  * Preserves deterministic `block_idx` anchors so progress syncs cleanly with the web reader.
  */
 object ChapterHtmlParser {
+    private val WHITESPACE_REGEX = Regex("\\s+")
 
     fun parse(
         html: String,
@@ -186,7 +187,7 @@ object ChapterHtmlParser {
         fun walk(node: Node) {
             when (node) {
                 is TextNode -> {
-                    val normalized = node.text().replace(Regex("\\s+"), " ")
+                    val normalized = node.text().replace(WHITESPACE_REGEX, " ")
                     append(normalized)
                 }
 

@@ -5,10 +5,18 @@
 //! is synchronous and lock-free for readers because the scan swaps a whole new
 //! snapshot in.
 
+use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering as AtomicOrdering};
 
-use parking_lot::{Mutex, RwLock};
+use parking_lot::RwLock;
+
+thread_local! {
+    /// Per-thread `nucleo::Matcher` scratch space so concurrent searches run
+    /// in parallel without contending on a shared mutex.
+    static NUCLEO_MATCHER: RefCell<nucleo::Matcher> =
+        RefCell::new(nucleo::Matcher::new(nucleo::Config::DEFAULT));
+}
 
 use super::fuzzy::{NormalizedField, PreparedQuery, score_normalized_fields};
 
@@ -101,9 +109,6 @@ pub struct FuzzyCatalog {
     estimated_bytes: usize,
     truncated: bool,
     revision: i64,
-    /// Reused matching scratch space; a `Mutex` because both the matcher and
-    /// its scratch buffers are `!Sync` and searches run on the HTTP runtime.
-    matcher: Mutex<nucleo::Matcher>,
 }
 
 impl std::fmt::Debug for FuzzyCatalog {
@@ -180,13 +185,15 @@ impl FuzzyCatalog {
             nucleo::pattern::CaseMatching::Ignore,
             nucleo::pattern::Normalization::Smart,
         );
-        let mut matcher = self.matcher.lock();
         let mut scored: Vec<(u32, &FuzzyEntry)> = Vec::new();
-        for entry in &self.entries {
-            if let Some(score) = score_entry(&query, &pattern, &mut matcher, entry) {
-                scored.push((score, entry));
+        NUCLEO_MATCHER.with(|cell| {
+            let mut matcher = cell.borrow_mut();
+            for entry in &self.entries {
+                if let Some(score) = score_entry(&query, &pattern, &mut matcher, entry) {
+                    scored.push((score, entry));
+                }
             }
-        }
+        });
         scored.sort_by(|(a_score, a), (b_score, b)| {
             b_score
                 .cmp(a_score)
@@ -255,7 +262,6 @@ impl CatalogBuilder {
             estimated_bytes: self.estimated_bytes,
             truncated: self.truncated,
             revision: self.revision,
-            matcher: Mutex::new(nucleo::Matcher::new(nucleo::Config::DEFAULT)),
         }
     }
 }

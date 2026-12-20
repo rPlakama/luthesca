@@ -55,26 +55,39 @@ impl OpenArchiveCache {
         }
     }
 
-    fn get_or_open(&mut self, path: &Path) -> FormatResult<Arc<File>> {
-        let key = OpenKey::from_path(path)?;
-        if let Some(pos) = self.entries.iter().position(|(k, _)| *k == key)
+    fn get(&mut self, key: &OpenKey) -> Option<Arc<File>> {
+        if let Some(pos) = self.entries.iter().position(|(k, _)| *k == *key)
             && let Some(item) = self.entries.remove(pos)
         {
             let file = Arc::clone(&item.1);
             self.entries.push_back(item);
-            return Ok(file);
+            return Some(file);
         }
-        let file = Arc::new(File::open(path).map_err(FormatError::Io)?);
-        if self.entries.len() >= MAX_OPEN_ARCHIVES {
+        None
+    }
+
+    fn insert(&mut self, key: OpenKey, file: Arc<File>) {
+        if let Some(pos) = self.entries.iter().position(|(k, _)| *k == key) {
+            let _ = self.entries.remove(pos);
+        } else if self.entries.len() >= MAX_OPEN_ARCHIVES {
             let _ = self.entries.pop_front();
         }
-        self.entries.push_back((key, Arc::clone(&file)));
-        Ok(file)
+        self.entries.push_back((key, file));
     }
 }
 
 static OPEN_ARCHIVES: LazyLock<Mutex<OpenArchiveCache>> =
     LazyLock::new(|| Mutex::new(OpenArchiveCache::new()));
+
+fn open_cached_archive(path: &Path) -> FormatResult<Arc<File>> {
+    let key = OpenKey::from_path(path)?;
+    if let Some(file) = OPEN_ARCHIVES.lock().get(&key) {
+        return Ok(file);
+    }
+    let file = Arc::new(File::open(path).map_err(FormatError::Io)?);
+    OPEN_ARCHIVES.lock().insert(key, Arc::clone(&file));
+    Ok(file)
+}
 
 /// Reads one archive page in O(1) via `pread` when `data_start > 0`, falling
 /// back to `ZipArchive::by_index` only for exotic compression methods.
@@ -96,7 +109,7 @@ pub(super) fn read_page_pread(
             }
             let len = usize::try_from(page.uncompressed)
                 .map_err(|_| FormatError::too_large("archive entry size overflow"))?;
-            let file = OPEN_ARCHIVES.lock().get_or_open(path)?;
+            let file = open_cached_archive(path)?;
             let mut buf = vec![0u8; len];
             file.read_exact_at(&mut buf, page.data_start)
                 .map_err(FormatError::Io)?;
@@ -111,7 +124,7 @@ pub(super) fn read_page_pread(
             }
             let comp_len = usize::try_from(page.compressed)
                 .map_err(|_| FormatError::too_large("compressed entry size overflow"))?;
-            let file = OPEN_ARCHIVES.lock().get_or_open(path)?;
+            let file = open_cached_archive(path)?;
             let mut compressed = vec![0u8; comp_len];
             file.read_exact_at(&mut compressed, page.data_start)
                 .map_err(FormatError::Io)?;

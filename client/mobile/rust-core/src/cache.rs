@@ -139,8 +139,8 @@ impl CacheDb {
             .optional()?;
         if row.is_some() {
             let _ = conn.execute(
-                "UPDATE http_cache SET last_accessed = ?1 WHERE cache_key = ?2",
-                params![now, cache_key],
+                "UPDATE http_cache SET last_accessed = ?1 WHERE cache_key = ?2 AND last_accessed < ?3",
+                params![now, cache_key, now - 300],
             );
         }
         Ok(row)
@@ -185,7 +185,7 @@ impl CacheDb {
 
     pub fn invalidate_prefix(&self, prefix: &str) -> Result<usize, CacheError> {
         let conn = self.conn.lock().map_err(|_| CacheError::LockPoisoned)?;
-        let pattern = format!("{prefix}%");
+        let pattern = format!("%|{prefix}%");
         let n = conn.execute("DELETE FROM http_cache WHERE cache_key LIKE ?1", params![pattern])?;
         Ok(n)
     }
@@ -219,8 +219,8 @@ impl CacheDb {
         if row.is_some() {
             let _ = conn.execute(
                 "UPDATE chapter_cache SET last_accessed = ?1
-                 WHERE source = ?2 AND work_id = ?3 AND chapter_idx = ?4",
-                params![now, source, work_id, chapter_idx],
+                 WHERE source = ?2 AND work_id = ?3 AND chapter_idx = ?4 AND last_accessed < ?5",
+                params![now, source, work_id, chapter_idx, now - 300],
             );
         }
         Ok(row)

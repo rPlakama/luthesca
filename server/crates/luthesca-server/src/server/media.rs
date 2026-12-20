@@ -770,15 +770,12 @@ async fn read_cached_file(directory: &FsPath, file: &str) -> Result<Vec<u8>, Api
         tracing::warn!("cover cache row contains an unsafe filename; refusing to open it");
         return Err(ApiError::NotFound);
     }
-    let canonical_dir = tokio::fs::canonicalize(directory).await.map_err(|error| {
-        tracing::error!(%error, directory = %directory.display(), "cover cache directory vanished");
-        ApiError::Internal
-    })?;
-    let candidate = canonical_dir.join(file);
+    // `CoverStore::new` canonicalizes both cover cache directories at startup.
+    let candidate = directory.join(file);
     let canonical = tokio::fs::canonicalize(&candidate)
         .await
         .map_err(|_| ApiError::NotFound)?;
-    if !canonical.starts_with(&canonical_dir) {
+    if !canonical.starts_with(directory) {
         tracing::warn!("cover cache path escaped its directory; refusing to open it");
         return Err(ApiError::NotFound);
     }

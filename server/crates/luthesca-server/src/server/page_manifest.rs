@@ -302,25 +302,44 @@ fn probe_archive_dimensions(path: &Path) -> Result<ManifestCached, String> {
                 }
             }
             (ArchiveKind::Zip, EntryCompression::Deflated) if entry.data_start > 0 => {
-                let comp_len = usize::try_from(entry.compressed).unwrap_or(0);
-                if comp_len > 0 && comp_len <= 64 * 1024 * 1024 {
-                    let mut comp = vec![0u8; comp_len];
-                    if file.read_exact_at(&mut comp, entry.data_start).is_ok() {
-                        let mut decoder = DeflateDecoder::new(&comp[..]);
-                        let mut filled = 0;
-                        while filled < HEADER_PROBE_BYTES {
-                            match decoder.read(&mut header_buf[filled..]) {
-                                Ok(0) | Err(_) => break,
-                                Ok(n) => filled += n,
-                            }
+                struct PreadSlice<'a> {
+                    file: &'a std::fs::File,
+                    offset: u64,
+                    remaining: u64,
+                }
+                impl std::io::Read for PreadSlice<'_> {
+                    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                        if self.remaining == 0 || buf.is_empty() {
+                            return Ok(0);
                         }
-                        let mime = sniff_image_mime(&header_buf[..filled], &entry.name);
-                        let (w, h) =
-                            probe_dimensions(&header_buf[..filled], mime).unwrap_or((0, 0));
-                        (w, h, mime.to_owned())
-                    } else {
-                        (0, 0, String::new())
+                        let cap = usize::try_from(self.remaining).unwrap_or(usize::MAX);
+                        let want = buf.len().min(cap);
+                        let n = self.file.read_at(&mut buf[..want], self.offset)?;
+                        self.offset = self.offset.saturating_add(n as u64);
+                        self.remaining = self.remaining.saturating_sub(n as u64);
+                        Ok(n)
                     }
+                }
+                if entry.compressed > 0 && entry.compressed <= 64 * 1024 * 1024 {
+                    let reader = std::io::BufReader::with_capacity(
+                        8192,
+                        PreadSlice {
+                            file: &file,
+                            offset: entry.data_start,
+                            remaining: entry.compressed,
+                        },
+                    );
+                    let mut decoder = DeflateDecoder::new(reader);
+                    let mut filled = 0;
+                    while filled < HEADER_PROBE_BYTES {
+                        match decoder.read(&mut header_buf[filled..]) {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => filled += n,
+                        }
+                    }
+                    let mime = sniff_image_mime(&header_buf[..filled], &entry.name);
+                    let (w, h) = probe_dimensions(&header_buf[..filled], mime).unwrap_or((0, 0));
+                    (w, h, mime.to_owned())
                 } else {
                     (0, 0, String::new())
                 }
