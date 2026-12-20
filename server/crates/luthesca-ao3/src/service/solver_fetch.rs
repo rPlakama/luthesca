@@ -18,6 +18,7 @@ use crate::solver::{Solver, SolverMode};
 use crate::time::now_secs;
 
 use super::Ao3Service;
+use super::mirrors::RequestLane;
 
 /// Clearance lifetime (30 minutes) matching Cloudflare's typical `cf_clearance` window.
 const CLEARANCE_TTL_SECS: i64 = 30 * 60;
@@ -109,6 +110,137 @@ impl Ao3Service {
     }
 
     pub(crate) async fn fetch_get(&self, account_id: Option<i64>, path: &str) -> Result<Response> {
+        self.fetch_get_lane(RequestLane::Actions, account_id, path)
+            .await
+    }
+
+    /// Executes an AO3 `GET` routed through the mirror assigned to `lane`.
+    ///
+    /// - [`RequestLane::Search`] and [`RequestLane::Work`] run anonymously on their
+    ///   dedicated mirrors (with independent per-mirror spacing and cooldown-aware
+    ///   failover). If a work or page triggers a restricted/login redirect and
+    ///   `account_id` is present, the request automatically escalates to
+    ///   [`RequestLane::Actions`] using the signed-in session.
+    /// - [`RequestLane::Actions`] runs on the primary `base_url` with full session
+    ///   cookies, auto-refresh, and FlareSolverr clearance.
+    pub(crate) async fn fetch_get_lane(
+        &self,
+        lane: RequestLane,
+        account_id: Option<i64>,
+        path: &str,
+    ) -> Result<Response> {
+        if lane == RequestLane::Actions {
+            return self.fetch_get_actions(account_id, path).await;
+        }
+
+        let cfg = self.config();
+        let primary_origin = cfg.normalized_base_url();
+        let candidates = self.mirror_pool.ordered_candidates(&cfg, lane);
+        let spacing = cfg.min_spacing();
+        let solver_ua = self.solver_user_agent.read().clone();
+
+        let mut last_resp: Option<Response> = None;
+        let mut last_err: Option<crate::error::Ao3Error> = None;
+
+        for (idx, origin) in candidates.iter().enumerate() {
+            let result = if origin.eq_ignore_ascii_case(&primary_origin) {
+                let mut anon = self.anon_client.lock().await;
+                anon.get(path).await
+            } else {
+                let client_arc = self.mirror_pool.client_for_origin(
+                    origin,
+                    spacing,
+                    &self.error_sink,
+                    solver_ua.as_deref(),
+                )?;
+                let mut client = client_arc.lock().await;
+                client.get(path).await
+            };
+
+            match result {
+                Ok(resp) => {
+                    if account_id.is_some() && is_expired_session_redirect(&resp, path) {
+                        tracing::info!(
+                            lane = lane.as_str(),
+                            mirror = %origin,
+                            path = %sanitize_path(path),
+                            "AO3 mirror returned auth/restricted redirect; escalating to signed-in actions mirror"
+                        );
+                        return self.fetch_get_actions(account_id, path).await;
+                    }
+                    if resp.status == 403 || resp.status == 429 || resp.status >= 500 {
+                        self.mirror_pool.record_failure(
+                            origin,
+                            Some(resp.status),
+                            resp.retry_after,
+                            Some(&format!("HTTP {}", resp.status)),
+                        );
+                        tracing::warn!(
+                            lane = lane.as_str(),
+                            mirror = %origin,
+                            status = resp.status,
+                            retry_after = ?resp.retry_after,
+                            path = %sanitize_path(path),
+                            attempt = idx + 1,
+                            total_mirrors = candidates.len(),
+                            "AO3 read mirror unavailable; trying fallback mirror"
+                        );
+                        last_resp = Some(resp);
+                        continue;
+                    }
+                    self.mirror_pool.record_success(origin, resp.status);
+                    return Ok(resp);
+                }
+                Err(err) => {
+                    let retry_after = match &err {
+                        crate::error::Ao3Error::RateLimited { retry_after } => *retry_after,
+                        _ => None,
+                    };
+                    let status_hint = match &err {
+                        crate::error::Ao3Error::RateLimited { .. } => Some(429),
+                        crate::error::Ao3Error::BlockedByEdge { status, .. } => Some(*status),
+                        _ => None,
+                    };
+                    self.mirror_pool.record_failure(
+                        origin,
+                        status_hint,
+                        retry_after,
+                        Some(&err.to_string()),
+                    );
+                    tracing::warn!(
+                        lane = lane.as_str(),
+                        mirror = %origin,
+                        error = %err,
+                        path = %sanitize_path(path),
+                        attempt = idx + 1,
+                        total_mirrors = candidates.len(),
+                        "AO3 read mirror request failed; trying fallback mirror"
+                    );
+                    last_err = Some(err);
+                }
+            }
+        }
+
+        // If every direct read mirror was blocked/errored and FlareSolverr is enabled,
+        // give the primary FlareSolverr path a final chance to solve the challenge.
+        if SolverMode::parse_str(&cfg.flaresolverr_mode).is_enabled()
+            && let Some(solved) = self.try_solve_get(account_id, path, &cfg).await
+        {
+            self.mirror_pool
+                .record_success(&primary_origin, solved.status);
+            return Ok(solved);
+        }
+
+        if let Some(resp) = last_resp {
+            return Ok(resp);
+        }
+        Err(last_err.unwrap_or_else(|| {
+            crate::error::Ao3Error::Http("all AO3 mirrors failed without response".into())
+        }))
+    }
+
+    async fn fetch_get_actions(&self, account_id: Option<i64>, path: &str) -> Result<Response> {
+        let primary_origin = self.config().normalized_base_url();
         if let Some(aid) = account_id {
             let needs_pre_refresh = match self.get_or_load_session(aid).await {
                 Ok(sess_arc) => {
@@ -122,19 +254,47 @@ impl Ao3Service {
             }
         }
 
-        let resp = self.fetch_get_once(account_id, path).await?;
+        let resp = match self.fetch_get_once(account_id, path).await {
+            Ok(r) => r,
+            Err(err) => {
+                self.mirror_pool.record_failure(
+                    &primary_origin,
+                    None,
+                    None,
+                    Some(&err.to_string()),
+                );
+                return Err(err);
+            }
+        };
         if let Some(aid) = account_id
             && is_expired_session_redirect(&resp, path)
             && self.try_auto_refresh_session(aid).await
         {
             tracing::info!(
                 account_id = aid,
+                mirror = %primary_origin,
                 path = %sanitize_path(path),
                 "AO3 cookie expired; obtained a new token and retrying request"
             );
-            return self.fetch_get_once(account_id, path).await;
+            let retried = self.fetch_get_once(account_id, path).await?;
+            self.record_actions_health(&primary_origin, &retried);
+            return Ok(retried);
         }
+        self.record_actions_health(&primary_origin, &resp);
         Ok(resp)
+    }
+
+    fn record_actions_health(&self, origin: &str, resp: &Response) {
+        if resp.status == 403 || resp.status == 429 || resp.status >= 500 {
+            self.mirror_pool.record_failure(
+                origin,
+                Some(resp.status),
+                resp.retry_after,
+                Some(&format!("HTTP {}", resp.status)),
+            );
+        } else {
+            self.mirror_pool.record_success(origin, resp.status);
+        }
     }
 
     async fn try_auto_refresh_session(&self, account_id: i64) -> bool {

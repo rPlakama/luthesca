@@ -71,6 +71,7 @@ import dev.luthesca.mobile.core.auth.ServerCredentialsStore
 import dev.luthesca.mobile.core.download.WorkDownloadManager
 import dev.luthesca.mobile.core.download.WorkDownloadState
 import dev.luthesca.mobile.core.network.LuthescaRepository
+import dev.luthesca.mobile.core.translation.TranslationMonitor
 import dev.luthesca.mobile.core.network.dto.SeriesDetailResponse
 import dev.luthesca.mobile.core.network.dto.WorkSummaryDto
 import dev.luthesca.mobile.ui.components.ErrorRetryState
@@ -100,6 +101,7 @@ class SeriesDetailViewModel @Inject constructor(
     private val repository: LuthescaRepository,
     private val store: ServerCredentialsStore,
     private val downloadManager: WorkDownloadManager,
+    private val translationMonitor: TranslationMonitor,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(SeriesDetailUiState())
@@ -182,7 +184,10 @@ class SeriesDetailViewModel @Inject constructor(
     fun translateWork(work: WorkSummaryDto) {
         viewModelScope.launch {
             runCatching { repository.translateLocalWork(work.effectiveId) }
-                .onSuccess { _state.update { it.copy(message = "Translation started for ${work.title}") } }
+                .onSuccess {
+                    translationMonitor.trackStarted(work.title)
+                    _state.update { it.copy(message = "Translation started for ${work.title}") }
+                }
                 .onFailure { err -> _state.update { it.copy(message = repository.formatError(err)) } }
         }
     }
@@ -218,6 +223,7 @@ fun SeriesDetailScreen(
 
     LuthescaTheme(
         themeMode = uiPrefs.themeMode,
+        amoledDark = uiPrefs.amoledDark,
         dynamicColor = uiPrefs.dynamicColor,
         seedColor = coverSeed,
     ) {

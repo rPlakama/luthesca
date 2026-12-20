@@ -43,6 +43,8 @@ function normalizeConfig(raw) {
     enabled: Boolean(src.enabled ?? src.ao3_enabled),
     allowWrites: Boolean(src.allow_writes ?? src.allowWrites ?? src.ao3_writes_enabled),
     baseUrl: String(src.base_url ?? src.baseUrl ?? "https://archiveofourown.org"),
+    searchBaseUrl: String(src.search_base_url ?? src.searchBaseUrl ?? ""),
+    workBaseUrl: String(src.work_base_url ?? src.workBaseUrl ?? ""),
     minSpacingMs: Number(src.min_spacing_ms ?? src.minSpacingMs ?? 2000) || 2000,
     cacheImages: src.cache_images !== undefined ? Boolean(src.cache_images) : (src.cacheImages !== undefined ? Boolean(src.cacheImages) : true),
     userAgent: String(src.user_agent ?? src.userAgent ?? ""),
@@ -69,6 +71,7 @@ function normalizeDiagnostics(raw) {
     ? (diag.recent_errors ?? diag.recentErrors)
     : [];
   const solver = diag.solver && typeof diag.solver === "object" ? diag.solver : {};
+  const mirrors = Array.isArray(diag.mirrors) ? diag.mirrors : [];
   return {
     governorState: String(gov.state ?? diag.governor_state ?? diag.governorState ?? "idle"),
     spacingMs: Number(gov.min_spacing_ms ?? diag.min_spacing_ms ?? raw?.config?.min_spacing_ms ?? raw?.min_spacing_ms ?? 2000) || 2000,
@@ -77,6 +80,7 @@ function normalizeDiagnostics(raw) {
     errorCount: Number(diag.recent_error_count ?? diag.recentErrorCount ?? recentErrors.length) || 0,
     recentErrors,
     auditEntries: Number(diag.audit_entries ?? diag.auditEntries ?? diag.audit_count ?? 0) || 0,
+    mirrors,
     solver: {
       mode: String(solver.mode ?? raw?.config?.flaresolverr_mode ?? "off"),
       reachable: Boolean(solver.reachable),
@@ -202,11 +206,27 @@ export async function renderAdminExternal({ panel, section = "translations", ctx
 
   const baseUrlField = textField({
     id: "ao3-base-url",
-    label: "Base URL",
+    label: "Actions / Primary Mirror URL",
     type: "url",
     value: cfg.baseUrl,
     placeholder: "https://archiveofourown.org",
-    hint: "Upstream AO3 origin or mirror.",
+    hint: "Primary mirror for signed-in actions, writes, personal lists, and restricted works.",
+  });
+  const searchBaseUrlField = textField({
+    id: "ao3-search-base-url",
+    label: "Search / Browse Mirror URL",
+    type: "url",
+    value: cfg.searchBaseUrl,
+    placeholder: "https://archiveofourown.gay (default)",
+    hint: "Optional override for Search, Tags, and Autocomplete. Leave blank for automatic mirror splitting.",
+  });
+  const workBaseUrlField = textField({
+    id: "ao3-work-base-url",
+    label: "Work / Fanfic Load Mirror URL",
+    type: "url",
+    value: cfg.workBaseUrl,
+    placeholder: "https://archive.transformativeworks.org (default)",
+    hint: "Optional override for Work & Chapter loads. Leave blank for automatic mirror splitting.",
   });
   const normalizedInitUrl = cfg.baseUrl.trim().replace(/\/+$/, "");
   const matchedMirror = AO3_MIRRORS.find((m) => m.value === normalizedInitUrl)?.value ?? "__custom__";
@@ -286,7 +306,15 @@ export async function renderAdminExternal({ panel, section = "translations", ctx
   });
   const solverPingRow = h("div", { class: "ao3-actions-row" }, pingButton, pingStatus);
 
-  const upstreamGrid = h("div", { class: "ao3-form-grid" }, mirrorField, baseUrlField.wrapper, spacingField.wrapper);
+  const upstreamGrid = h(
+    "div",
+    { class: "ao3-form-grid" },
+    mirrorField,
+    baseUrlField.wrapper,
+    searchBaseUrlField.wrapper,
+    workBaseUrlField.wrapper,
+    spacingField.wrapper,
+  );
   ao3Card.append(
     enabledSwitch.row,
     writesSwitch.row,
@@ -491,6 +519,14 @@ export async function renderAdminExternal({ panel, section = "translations", ctx
       ["Recent HTTP errors", formatCount(diag.errorCount)],
       ["Audit log entries", formatCount(diag.auditEntries)],
     ];
+    for (const m of diag.mirrors) {
+      const laneName = String(m?.lane ?? "mirror").replace(/^./, (c) => c.toUpperCase());
+      const host = String(m?.origin ?? "").replace(/^https?:\/\//, "");
+      const statusText = m?.healthy
+        ? (m?.last_status ? `ok (${m.last_status})` : "ready")
+        : `cooldown ${Number(m?.cooldown_remaining_secs ?? 0)}s`;
+      stats.push([`Mirror (${laneName})`, `${host} · ${statusText}`]);
+    }
     for (const [label, value] of stats) {
       diagGrid.append(h("div", { class: "stat-card" }, h("dt", { text: label }), h("dd", { text: value })));
     }
@@ -551,6 +587,8 @@ export async function renderAdminExternal({ panel, section = "translations", ctx
       enabled: enabledSwitch.input.checked,
       allow_writes: writesSwitch.input.checked,
       base_url: baseUrl,
+      search_base_url: String(searchBaseUrlField.input.value ?? "").trim(),
+      work_base_url: String(workBaseUrlField.input.value ?? "").trim(),
       min_spacing_ms: Math.round(minSpacingMs),
       cache_images: cacheImagesSwitch.input.checked,
       translation_enabled: trEnabledSwitch.input.checked,

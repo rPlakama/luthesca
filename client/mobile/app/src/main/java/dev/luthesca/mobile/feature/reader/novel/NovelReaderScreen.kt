@@ -19,13 +19,17 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.systemBarsIgnoringVisibility
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -127,6 +131,7 @@ import dev.luthesca.mobile.core.network.dto.ChapterSummaryDto
 import dev.luthesca.mobile.core.network.dto.CreateBookmarkRequest
 import dev.luthesca.mobile.core.network.dto.ProgressUpdateRequest
 import dev.luthesca.mobile.core.sync.ProgressSyncManager
+import dev.luthesca.mobile.core.translation.TranslationMonitor
 import dev.luthesca.mobile.feature.reader.novel.layout.NovelPage
 import dev.luthesca.mobile.feature.reader.novel.layout.NovelPageItem
 import dev.luthesca.mobile.feature.reader.novel.layout.NovelPaginator
@@ -174,6 +179,7 @@ class NovelReaderViewModel @Inject constructor(
     private val repository: LuthescaRepository,
     private val store: ServerCredentialsStore,
     private val progressSync: ProgressSyncManager,
+    private val translationMonitor: TranslationMonitor,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(NovelReaderUiState())
@@ -183,9 +189,41 @@ class NovelReaderViewModel @Inject constructor(
 
     private var ao3ProgressJob: Job? = null
 
-    fun openWork(workId: String, initialChapter: Int, source: String = "local") {
+    init {
         viewModelScope.launch {
-            _state.update { it.copy(isLoading = true, error = null, workId = workId, source = source) }
+            translationMonitor.completedWorkIds.collect { finishedId ->
+                val st = _state.value
+                if (st.workId.isNotBlank() && finishedId == st.workId && !st.showOriginal) {
+                    loadChapterInternal(
+                        st.source,
+                        st.workId,
+                        st.chapterIdx,
+                        st.currentBlockIdx,
+                        st.currentCharOffset,
+                        forceRefresh = true,
+                        preferOriginal = false,
+                    )
+                }
+            }
+        }
+    }
+
+    fun openWork(
+        workId: String,
+        initialChapter: Int,
+        source: String = "local",
+        preferOriginal: Boolean = false,
+    ) {
+        viewModelScope.launch {
+            _state.update {
+                it.copy(
+                    isLoading = true,
+                    error = null,
+                    workId = workId,
+                    source = source,
+                    showOriginal = preferOriginal,
+                )
+            }
             runCatching {
                 if (source == "ao3") {
                     val detail = repository.ao3WorkDetail(workId)
@@ -284,6 +322,7 @@ class NovelReaderViewModel @Inject constructor(
                 }
             }.onSuccess {
                 _state.update { it.copy(showOriginal = false) }
+                translationMonitor.trackStarted(st.workTitle)
                 loadChapterInternal(
                     st.source,
                     st.workId,
@@ -470,6 +509,7 @@ fun NovelReaderScreen(
     initialChapter: Int,
     onBack: () -> Unit,
     source: String = "local",
+    initialOriginal: Boolean = false,
     viewModel: NovelReaderViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -480,8 +520,8 @@ fun NovelReaderScreen(
     val context = LocalContext.current
     val focusRequester = remember { FocusRequester() }
 
-    LaunchedEffect(workId, source) {
-        viewModel.openWork(workId, initialChapter, source)
+    LaunchedEffect(workId, source, initialOriginal) {
+        viewModel.openWork(workId, initialChapter, source, initialOriginal)
     }
 
     // Mihon-style immersive reader mode synced with HUD visibility
@@ -526,6 +566,7 @@ fun NovelReaderScreen(
 
     LuthescaTheme(
         themeMode = uiPrefs.themeMode,
+        amoledDark = uiPrefs.amoledDark,
         dynamicColor = uiPrefs.dynamicColor,
         seedColor = uiPrefs.effectiveSeedColor(state.coverSeed),
     ) {
@@ -823,24 +864,31 @@ private fun NovelScrollBody(
     val listState = rememberLazyListState()
 
     LaunchedEffect(state.chapterIdx, state.blocks) {
-        val targetIndex = state.blocks.indexOfFirst { it.blockIdx >= state.currentBlockIdx }.coerceAtLeast(0)
+        val targetIndex = if (state.currentBlockIdx <= 0) {
+            0
+        } else {
+            val idx = state.blocks.indexOfFirst { it.blockIdx >= state.currentBlockIdx }
+            if (idx >= 0) idx + 1 else 0
+        }
         listState.scrollToItem(targetIndex)
     }
 
     val firstVisible by remember { derivedStateOf { listState.firstVisibleItemIndex } }
     LaunchedEffect(firstVisible, state.blocks) {
-        val block = state.blocks.getOrNull(firstVisible) ?: return@LaunchedEffect
-        val pct = if (state.blocks.size <= 1) 1.0 else (firstVisible + 1).toDouble() / state.blocks.size.toDouble()
+        val blockListIdx = (firstVisible - 1).coerceAtLeast(0)
+        val block = state.blocks.getOrNull(blockListIdx) ?: return@LaunchedEffect
+        val pct = if (state.blocks.size <= 1) 1.0 else (blockListIdx + 1).toDouble() / state.blocks.size.toDouble()
         onAnchorChanged(block.blockIdx, 0, pct)
     }
 
+    val safeInsets = WindowInsets.systemBarsIgnoringVisibility.asPaddingValues()
     LazyColumn(
         state = listState,
         contentPadding = PaddingValues(
             start = prefs.horizontalMarginDp.dp,
             end = prefs.horizontalMarginDp.dp,
-            top = 48.dp,
-            bottom = 72.dp,
+            top = safeInsets.calculateTopPadding() + 24.dp,
+            bottom = safeInsets.calculateBottomPadding() + 48.dp,
         ),
         verticalArrangement = Arrangement.spacedBy(prefs.paragraphSpacingDp.dp),
         modifier = Modifier
@@ -905,11 +953,12 @@ private fun NovelPaginatedBody(
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
 
+    // Use systemBarsIgnoringVisibility so toggling the floating HUD & system bars
+    // NEVER changes reader height, NEVER re-paginates, and NEVER jumps pages.
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .statusBarsPadding()
-            .navigationBarsPadding(),
+            .windowInsetsPadding(WindowInsets.systemBarsIgnoringVisibility),
     ) {
         val horizontalPadPx = with(density) { (prefs.horizontalMarginDp.dp * 2).roundToPx() }
         val verticalPadPx = with(density) { 80.dp.roundToPx() }

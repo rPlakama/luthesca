@@ -2,8 +2,14 @@
 
 use std::time::Duration;
 
-/// Default AO3 upstream origin.
+/// Default AO3 upstream origin (Actions / Auth primary mirror).
 pub const BASE_URL: &str = "https://archiveofourown.org";
+/// Default AO3 mirror for Search / Browse / Autocomplete traffic.
+pub const DEFAULT_SEARCH_BASE_URL: &str = "https://archiveofourown.gay";
+/// Default AO3 mirror for Work / Fanfic content & comments traffic.
+pub const DEFAULT_WORK_BASE_URL: &str = "https://archive.transformativeworks.org";
+/// Default cooldown (seconds) when a read mirror returns 403, 5xx, or a transport error.
+pub const MIRROR_ERROR_COOLDOWN_SECS: u64 = 30;
 
 /// Official AO3 primary and alias/mirror hostnames permitted for cross-origin
 /// login redirects.

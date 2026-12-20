@@ -43,6 +43,7 @@ data class ServerCredentials(
 
 data class AppUiPrefs(
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
+    val amoledDark: Boolean = false,
     val dynamicColor: Boolean = false,
     val coverDerivedColor: Boolean = true,
     val customSeedColorArgb: Long? = null,
@@ -137,6 +138,7 @@ class ServerCredentialsStore @Inject constructor(
         AppUiPrefs(
             themeMode = prefs[KEY_THEME_MODE]?.let { runCatching { AppThemeMode.valueOf(it) }.getOrNull() }
                 ?: AppThemeMode.SYSTEM,
+            amoledDark = prefs[KEY_AMOLED_DARK] ?: false,
             dynamicColor = prefs[KEY_DYNAMIC_COLOR] ?: false,
             coverDerivedColor = prefs[KEY_COVER_DERIVED_COLOR] ?: true,
             customSeedColorArgb = prefs[KEY_CUSTOM_SEED_COLOR],
@@ -233,6 +235,7 @@ class ServerCredentialsStore @Inject constructor(
         val updated = transform(current)
         dataStore.edit { p ->
             p[KEY_THEME_MODE] = updated.themeMode.name
+            p[KEY_AMOLED_DARK] = updated.amoledDark
             p[KEY_DYNAMIC_COLOR] = updated.dynamicColor
             p[KEY_COVER_DERIVED_COLOR] = updated.coverDerivedColor
             if (updated.customSeedColorArgb != null) {
@@ -308,6 +311,7 @@ class ServerCredentialsStore @Inject constructor(
         private val KEY_CLIENT_ME_JSON = stringPreferencesKey("client_me_json")
 
         private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
+        private val KEY_AMOLED_DARK = booleanPreferencesKey("amoled_dark")
         private val KEY_DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
         private val KEY_COVER_DERIVED_COLOR = booleanPreferencesKey("cover_derived_color")
         private val KEY_CUSTOM_SEED_COLOR = longPreferencesKey("custom_seed_color")

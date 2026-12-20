@@ -184,6 +184,7 @@ data class WorkSummaryDto(
     @SerialName("updated_at") val updatedAt: Long? = null,
     val progress: ProgressDto? = null,
     val chapters: List<ChapterSummaryDto> = emptyList(),
+    val translation: WorkTranslationDto? = null,
 ) {
     val effectiveId: String
         get() = id.ifBlank { workId.orEmpty() }
@@ -469,6 +470,53 @@ data class Ao3SearchResponse(
 )
 
 @Serializable
+data class Ao3AutocompleteHitDto(
+    val id: String = "",
+    val name: String = "",
+)
+
+@Serializable
+data class Ao3AutocompleteResponse(
+    val items: List<Ao3AutocompleteHitDto> = emptyList(),
+)
+
+data class Ao3SearchFilters(
+    val sort: String = "best_match", // best_match, revised_at, kudos, hits, bookmarks, comments, words
+    val direction: String = "desc",
+    val rating: String? = null, // 9, 10, 11, 12, 13
+    val category: String? = null, // 21, 22, 23, 116, 2246, 24
+    val complete: String? = null, // "T" (complete), "F" (in progress), null (any)
+    val crossover: String? = null, // "F" (exclude), "T" (only), null (any)
+    val singleChapter: Boolean = false,
+    val fandom: String = "",
+    val characters: String = "",
+    val relationships: String = "",
+    val includeTags: List<String> = emptyList(),
+    val excludeTags: List<String> = emptyList(),
+    val wordsFrom: String = "",
+    val wordsTo: String = "",
+    val language: String = "",
+) {
+    val activeCount: Int
+        get() {
+            var count = 0
+            if (sort != "best_match") count++
+            if (!rating.isNullOrBlank()) count++
+            if (!category.isNullOrBlank()) count++
+            if (!complete.isNullOrBlank()) count++
+            if (!crossover.isNullOrBlank()) count++
+            if (singleChapter) count++
+            if (fandom.isNotBlank()) count++
+            if (characters.isNotBlank()) count++
+            if (relationships.isNotBlank()) count++
+            count += includeTags.size + excludeTags.size
+            if (wordsFrom.isNotBlank() || wordsTo.isNotBlank()) count++
+            if (language.isNotBlank()) count++
+            return count
+        }
+}
+
+@Serializable
 data class Ao3ProgressDto(
     @SerialName("work_id") val workId: String = "",
     @SerialName("chapter_idx") val chapterIdx: Int = 1,
@@ -548,6 +596,7 @@ data class Ao3WorkDetailResponse(
     val work: Ao3WorkDetailDto,
     val progress: Ao3ProgressDto? = null,
     @SerialName("user_state") val userState: Ao3UserStateDto? = null,
+    val translation: WorkTranslationDto? = null,
 )
 
 @Serializable
@@ -710,17 +759,69 @@ data class PatchTranslationPrefsRequest(
 )
 
 @Serializable
+data class WorkTranslationDto(
+    @SerialName("target_lang") val targetLang: String = "",
+    val title: String? = null,
+    @SerialName("summary_html") val summaryHtml: String? = null,
+    @SerialName("translated_chapters") val translatedChapters: List<Int> = emptyList(),
+) {
+    val hasTranslation: Boolean
+        get() = translatedChapters.isNotEmpty() || !title.isNullOrBlank() || !summaryHtml.isNullOrBlank()
+
+    val plainSummary: String?
+        get() = summaryHtml
+            ?.replace(Regex("<[^>]+>"), " ")
+            ?.replace(Regex("\\s+"), " ")
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+}
+
+@Serializable
 data class TranslationActiveJobDto(
     @SerialName("work_id") val workId: String = "",
     @SerialName("chapter_idx") val chapterIdx: Int = 1,
     @SerialName("target_lang") val targetLang: String = "",
     val status: String = "",
-    @SerialName("done_chunks") val doneChunks: Int = 0,
+    val state: String = "",
+    @SerialName("completed_chunks") val completedChunks: Int = 0,
+    @SerialName("done_blocks") val doneBlocks: Int = 0,
+    @SerialName("done_chunks") val doneChunksLegacy: Int = 0,
     @SerialName("total_chunks") val totalChunks: Int = 0,
+    @SerialName("total_blocks") val totalBlocks: Int = 0,
+    val pct: Int? = null,
     val error: String? = null,
 ) {
+    val doneChunks: Int
+        get() = maxOf(completedChunks, doneBlocks, doneChunksLegacy)
+
+    val effectiveTotalChunks: Int
+        get() = maxOf(totalChunks, totalBlocks)
+
+    val effectiveStatus: String
+        get() = status.ifBlank { state }.lowercase()
+
+    val isRunning: Boolean
+        get() = effectiveStatus == "running"
+
+    val isCompleted: Boolean
+        get() = effectiveStatus == "completed" || effectiveStatus == "done"
+
+    val isCancelled: Boolean
+        get() = effectiveStatus == "cancelled"
+
+    val isFailed: Boolean
+        get() = effectiveStatus == "failed"
+
     val progressFraction: Float
-        get() = if (totalChunks > 0) (doneChunks.toFloat() / totalChunks.toFloat()).coerceIn(0f, 1f) else 0f
+        get() = when {
+            effectiveTotalChunks > 0 -> (doneChunks.toFloat() / effectiveTotalChunks.toFloat()).coerceIn(0f, 1f)
+            pct != null -> (pct.toFloat() / 100f).coerceIn(0f, 1f)
+            isCompleted -> 1f
+            else -> 0f
+        }
+
+    val progressPercent: Int
+        get() = pct ?: (progressFraction * 100f).toInt().coerceIn(0, 100)
 }
 
 @Serializable

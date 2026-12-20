@@ -1,5 +1,6 @@
 package dev.luthesca.mobile.core.network
 
+import dev.luthesca.mobile.core.network.dto.Ao3AutocompleteResponse
 import dev.luthesca.mobile.core.network.dto.Ao3CachedWorksResponse
 import dev.luthesca.mobile.core.network.dto.Ao3ChapterResponseDto
 import dev.luthesca.mobile.core.network.dto.Ao3ContinueResponse
@@ -213,8 +214,29 @@ interface LuthescaApi {
     @GET("api/v1/ao3/search")
     suspend fun ao3Search(
         @Query("q") query: String? = null,
+        @Query("fandom") fandom: String? = null,
+        @Query("characters") characters: String? = null,
+        @Query("relationships") relationships: String? = null,
+        @Query("rating") rating: String? = null,
+        @Query("category") category: String? = null,
+        @Query("include_tag") includeTags: List<String>? = null,
+        @Query("exclude_tag") excludeTags: List<String>? = null,
+        @Query("language") language: String? = null,
+        @Query("words_from") wordsFrom: String? = null,
+        @Query("words_to") wordsTo: String? = null,
+        @Query("complete") complete: String? = null,
+        @Query("crossover") crossover: String? = null,
+        @Query("single_chapter") singleChapter: Boolean? = null,
+        @Query("sort") sort: String? = null,
+        @Query("direction") direction: String? = null,
         @Query("page") page: Int = 1,
     ): Ao3SearchResponse
+
+    @GET("api/v1/ao3/autocomplete")
+    suspend fun ao3Autocomplete(
+        @Query("kind") kind: String = "tag",
+        @Query("term") term: String,
+    ): Ao3AutocompleteResponse
 
     @GET("api/v1/ao3/works/{id}")
     suspend fun ao3WorkDetail(

@@ -23,7 +23,10 @@ pub mod translate;
 pub mod writes;
 pub mod writes_author;
 
-pub use config::{AdminTranslationDefault, Ao3Config, normalize_base_url};
+pub use config::{
+    AdminTranslationDefault, Ao3Config, is_official_ao3_origin, normalize_base_url,
+    normalize_optional_mirror_url,
+};
 pub use crypto::{SecretCipher, SecretString, wipe_string};
 pub use db::{Ao3Db, CheckpointMode};
 pub use diag::{Ao3Diagnostics, HttpDirection, HttpErrorEvent};
@@ -52,7 +55,7 @@ pub use parser::work::{Chapter, WorkPage};
 pub use service::{
     Ao3Service, AutocompleteHit, BookmarkCreateRequest, CachedFacets, CachedWorkSummary,
     CachedWorksFilter, CommentEditGuard, ContinueReadingItem, LiveListKind, LiveListPayload,
-    ReadingProgress, TagWorksResult, unescape_ao3_tag_param,
+    MirrorHealthStatus, ReadingProgress, RequestLane, TagWorksResult, unescape_ao3_tag_param,
 };
 pub use session::{SessionPingResult, SessionState, SessionStatus, SessionTokenRefreshResult};
 pub use session_store::{SessionCookie, SessionStore, StoredSession};

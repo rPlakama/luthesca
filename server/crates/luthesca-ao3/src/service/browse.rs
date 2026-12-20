@@ -20,7 +20,7 @@ use crate::parser::search::{
 use crate::solver::extract_json_body;
 use crate::time::now_secs;
 
-use super::{Ao3Service, status_to_error};
+use super::{Ao3Service, RequestLane, status_to_error};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AutocompleteHit {
@@ -130,7 +130,9 @@ impl Ao3Service {
         }
 
         let _cfg = self.ensure_enabled()?;
-        let resp = self.fetch_get(account_id, &path).await?;
+        let resp = self
+            .fetch_get_lane(RequestLane::Search, account_id, &path)
+            .await?;
         let outcome = if resp.status == 200 {
             let mut results = parse_search_results(&resp.body)?;
             ensure_facets(&mut results);
@@ -143,7 +145,9 @@ impl Ao3Service {
             && let Some(next_path) = extract_tag_redirect_path(loc)
         {
             let canonical_tag = extract_canonical_tag_from_path(&next_path);
-            let resp2 = self.fetch_get(account_id, &next_path).await?;
+            let resp2 = self
+                .fetch_get_lane(RequestLane::Search, account_id, &next_path)
+                .await?;
             if resp2.status == 404 {
                 let mut results = self
                     .tag_works_search_fallback(
@@ -264,7 +268,9 @@ impl Ao3Service {
         if page > 1 {
             path.push_str(&format!("&page={page}"));
         }
-        let resp = self.fetch_get(account_id, &path).await?;
+        let resp = self
+            .fetch_get_lane(RequestLane::Search, account_id, &path)
+            .await?;
         if resp.status != 200 {
             return Err(status_to_error(&resp, "tag search"));
         }
@@ -273,7 +279,9 @@ impl Ao3Service {
 
     pub async fn media_index(&self, account_id: Option<i64>) -> Result<Vec<LiveMedium>> {
         let _cfg = self.ensure_enabled()?;
-        let resp = self.fetch_get(account_id, "/media").await?;
+        let resp = self
+            .fetch_get_lane(RequestLane::Search, account_id, "/media")
+            .await?;
         if resp.status != 200 {
             return Err(status_to_error(&resp, "media index"));
         }
@@ -287,7 +295,9 @@ impl Ao3Service {
     ) -> Result<LiveMediumFandoms> {
         let _cfg = self.ensure_enabled()?;
         let path = format!("/media/{}/fandoms", ao3_tag_param(slug));
-        let resp = self.fetch_get(account_id, &path).await?;
+        let resp = self
+            .fetch_get_lane(RequestLane::Search, account_id, &path)
+            .await?;
         if resp.status != 200 {
             return Err(status_to_error(&resp, "medium fandoms"));
         }
@@ -341,7 +351,9 @@ impl Ao3Service {
                 "/autocomplete/{kind}.json?term={}",
                 percent_encode(trimmed, SpaceMode::Percent20)
             );
-            if let Ok(resp) = self.fetch_get(account_id, &path).await
+            if let Ok(resp) = self
+                .fetch_get_lane(RequestLane::Search, account_id, &path)
+                .await
                 && resp.status == 200
             {
                 let json_body = extract_json_body(&resp.body);
@@ -567,7 +579,9 @@ impl Ao3Service {
         }
 
         let _cfg = self.ensure_enabled()?;
-        let resp = self.fetch_get(account_id, path).await?;
+        let resp = self
+            .fetch_get_lane(RequestLane::Search, account_id, path)
+            .await?;
         if resp.status != 200 {
             return Err(status_to_error(&resp, "live search"));
         }

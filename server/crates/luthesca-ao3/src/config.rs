@@ -34,6 +34,10 @@ pub struct Ao3Config {
     pub enabled: bool,
     pub writes_enabled: bool,
     pub base_url: String,
+    #[serde(default)]
+    pub search_base_url: Option<String>,
+    #[serde(default)]
+    pub work_base_url: Option<String>,
     pub min_spacing_ms: u64,
     pub image_cache_enabled: bool,
     pub user_agent: String,
@@ -54,6 +58,8 @@ impl Default for Ao3Config {
             enabled: true,
             writes_enabled: false,
             base_url: consts::BASE_URL.to_string(),
+            search_base_url: None,
+            work_base_url: None,
             min_spacing_ms: consts::DEFAULT_MIN_SPACING_MS,
             image_cache_enabled: true,
             user_agent: consts::USER_AGENT.to_string(),
@@ -75,6 +81,67 @@ impl Ao3Config {
     pub fn normalized_base_url(&self) -> String {
         normalize_base_url(&self.base_url)
             .unwrap_or_else(|_| self.base_url.trim().trim_end_matches('/').to_string())
+    }
+
+    /// Effective mirror origin for Search / Browse / Autocomplete requests.
+    ///
+    /// When `search_base_url` is unset and `base_url` points to an official AO3
+    /// host, defaults to [`consts::DEFAULT_SEARCH_BASE_URL`] (or [`consts::BASE_URL`]
+    /// if `base_url` already uses that host). Non-official / local test origins stay
+    /// unified on `base_url` unless explicitly overridden.
+    pub fn normalized_search_base_url(&self) -> String {
+        if let Some(raw) = self.search_base_url.as_deref().map(str::trim)
+            && !raw.is_empty()
+            && let Ok(norm) = normalize_base_url(raw)
+        {
+            return norm;
+        }
+        let primary = self.normalized_base_url();
+        if !is_official_ao3_origin(&primary) {
+            return primary;
+        }
+        if primary.eq_ignore_ascii_case(consts::DEFAULT_SEARCH_BASE_URL) {
+            consts::BASE_URL.to_string()
+        } else {
+            consts::DEFAULT_SEARCH_BASE_URL.to_string()
+        }
+    }
+
+    /// Effective mirror origin for Work / Fanfic load & comments requests.
+    pub fn normalized_work_base_url(&self) -> String {
+        if let Some(raw) = self.work_base_url.as_deref().map(str::trim)
+            && !raw.is_empty()
+            && let Ok(norm) = normalize_base_url(raw)
+        {
+            return norm;
+        }
+        let primary = self.normalized_base_url();
+        if !is_official_ao3_origin(&primary) {
+            return primary;
+        }
+        if primary.eq_ignore_ascii_case(consts::DEFAULT_WORK_BASE_URL) {
+            consts::BASE_URL.to_string()
+        } else {
+            consts::DEFAULT_WORK_BASE_URL.to_string()
+        }
+    }
+}
+
+/// Returns `true` when `origin` parses as an HTTP(S) URL whose host is an
+/// official AO3 primary or mirror hostname.
+pub fn is_official_ao3_origin(origin: &str) -> bool {
+    Url::parse(origin)
+        .ok()
+        .and_then(|u| u.host_str().map(consts::is_official_ao3_host))
+        .unwrap_or(false)
+}
+
+/// Validates and normalizes an optional mirror override URL.
+/// Empty or whitespace-only strings return `Ok(None)` (reverting to default).
+pub fn normalize_optional_mirror_url(raw: Option<&str>) -> Result<Option<String>> {
+    match raw.map(str::trim) {
+        None | Some("") => Ok(None),
+        Some(v) => normalize_base_url(v).map(Some),
     }
 }
 

@@ -706,6 +706,10 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch { store.updateUiPrefs { it.copy(themeMode = mode) } }
     }
 
+    fun setAmoledDark(enabled: Boolean) {
+        viewModelScope.launch { store.updateUiPrefs { it.copy(amoledDark = enabled) } }
+    }
+
     fun setDynamicColor(enabled: Boolean) {
         viewModelScope.launch { store.updateUiPrefs { it.copy(dynamicColor = enabled) } }
     }
@@ -797,7 +801,7 @@ fun SettingsScreen(
             item {
                 Text("Theme Color", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    text = "Pick a seed color for your global Material 3 palette",
+                    text = "Pick a preset or custom hex/HSV seed color for your Material 3 palette",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 2.dp, bottom = 10.dp),
@@ -808,6 +812,13 @@ fun SettingsScreen(
                 )
             }
             item {
+                ListItem(
+                    headlineContent = { Text("OLED Pure Black") },
+                    supportingContent = { Text("Use pure #000000 black surfaces in dark mode") },
+                    trailingContent = {
+                        Switch(checked = uiPrefs.amoledDark, onCheckedChange = viewModel::setAmoledDark)
+                    },
+                )
                 ListItem(
                     headlineContent = { Text("Material You Dynamic Color") },
                     supportingContent = { Text("Adapt app palette to your wallpaper (Android 12+)") },

@@ -3,6 +3,7 @@ package dev.luthesca.mobile.ui.theme
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.MotionScheme
 import androidx.compose.material3.Shapes
@@ -118,9 +119,21 @@ enum class AppThemeMode {
     DARK,
 }
 
+private fun ColorScheme.toAmoledDark(): ColorScheme = copy(
+    background = Color.Black,
+    surface = Color.Black,
+    surfaceDim = Color.Black,
+    surfaceContainerLowest = Color.Black,
+    surfaceContainerLow = Color(0xFF0A0A0D),
+    surfaceContainer = Color(0xFF121216),
+    surfaceContainerHigh = Color(0xFF1A1A20),
+    surfaceContainerHighest = Color(0xFF22222A),
+)
+
 @Composable
 fun LuthescaTheme(
     themeMode: AppThemeMode = AppThemeMode.SYSTEM,
+    amoledDark: Boolean = false,
     dynamicColor: Boolean = false,
     seedColor: Color? = null,
     content: @Composable () -> Unit,
@@ -132,11 +145,11 @@ fun LuthescaTheme(
     }
 
     val context = LocalContext.current
-    val colorScheme = when {
+    val baseScheme = when {
         seedColor != null -> rememberDynamicColorScheme(
             seedColor = seedColor,
             isDark = darkTheme,
-            isAmoled = false,
+            isAmoled = amoledDark && darkTheme,
             style = PaletteStyle.Expressive,
         )
 
@@ -146,6 +159,11 @@ fun LuthescaTheme(
 
         darkTheme -> LuthescaRestingDarkScheme
         else -> LuthescaRestingLightScheme
+    }
+    val colorScheme = if (darkTheme && amoledDark && seedColor == null) {
+        baseScheme.toAmoledDark()
+    } else {
+        baseScheme
     }
 
     MaterialExpressiveTheme(

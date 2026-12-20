@@ -58,6 +58,8 @@ pub struct Ao3ConfigView {
     pub enabled: bool,
     pub allow_writes: bool,
     pub base_url: String,
+    pub search_base_url: Option<String>,
+    pub work_base_url: Option<String>,
     pub min_spacing_ms: u64,
     pub cache_images: bool,
     pub user_agent: String,
@@ -78,6 +80,8 @@ pub struct Ao3ConfigPatch {
     pub enabled: Option<bool>,
     pub allow_writes: Option<bool>,
     pub base_url: Option<String>,
+    pub search_base_url: Option<String>,
+    pub work_base_url: Option<String>,
     pub min_spacing_ms: Option<u64>,
     pub cache_images: Option<bool>,
     pub user_agent: Option<String>,
@@ -98,6 +102,10 @@ pub struct Ao3ConfigPatch {
 struct PersistedAo3Config {
     #[serde(default)]
     allow_writes: bool,
+    #[serde(default)]
+    search_base_url: Option<String>,
+    #[serde(default)]
+    work_base_url: Option<String>,
     #[serde(default = "default_spacing_ms")]
     min_spacing_ms: u64,
     #[serde(default = "default_true")]
@@ -150,6 +158,8 @@ impl Default for PersistedAo3Config {
     fn default() -> Self {
         Self {
             allow_writes: false,
+            search_base_url: None,
+            work_base_url: None,
             min_spacing_ms: default_spacing_ms(),
             cache_images: true,
             user_agent: default_user_agent(),
@@ -285,6 +295,16 @@ impl Ao3Runtime {
             writes_enabled: persisted.allow_writes,
             base_url: luthesca_ao3::normalize_base_url(&base_url)
                 .unwrap_or_else(|_| luthesca_ao3::consts::BASE_URL.to_owned()),
+            search_base_url: luthesca_ao3::normalize_optional_mirror_url(
+                persisted.search_base_url.as_deref(),
+            )
+            .ok()
+            .flatten(),
+            work_base_url: luthesca_ao3::normalize_optional_mirror_url(
+                persisted.work_base_url.as_deref(),
+            )
+            .ok()
+            .flatten(),
             min_spacing_ms: persisted.min_spacing_ms.clamp(500, 60_000),
             image_cache_enabled: persisted.cache_images,
             user_agent: luthesca_ao3::consts::USER_AGENT.to_owned(),
@@ -371,6 +391,18 @@ impl Ao3Runtime {
                 ApiError::BadRequest("base_url must be a valid http:// or https:// origin")
             })?,
             None => current.base_url.clone(),
+        };
+        let search_base_url = match patch.search_base_url {
+            Some(raw) => luthesca_ao3::normalize_optional_mirror_url(Some(&raw)).map_err(|_| {
+                ApiError::BadRequest("search_base_url must be a valid http:// or https:// origin")
+            })?,
+            None => current.search_base_url.clone(),
+        };
+        let work_base_url = match patch.work_base_url {
+            Some(raw) => luthesca_ao3::normalize_optional_mirror_url(Some(&raw)).map_err(|_| {
+                ApiError::BadRequest("work_base_url must be a valid http:// or https:// origin")
+            })?,
+            None => current.work_base_url.clone(),
         };
         let min_spacing_ms = match patch.min_spacing_ms {
             Some(ms) if ms < 500 => {
@@ -470,6 +502,8 @@ impl Ao3Runtime {
             enabled,
             writes_enabled,
             base_url: base_url.clone(),
+            search_base_url: search_base_url.clone(),
+            work_base_url: work_base_url.clone(),
             min_spacing_ms,
             image_cache_enabled,
             user_agent: user_agent.clone(),
@@ -483,6 +517,8 @@ impl Ao3Runtime {
 
         let persisted = PersistedAo3Config {
             allow_writes: writes_enabled,
+            search_base_url,
+            work_base_url,
             min_spacing_ms,
             cache_images: image_cache_enabled,
             user_agent,
@@ -597,6 +633,8 @@ fn config_view_from(cfg: &Ao3Config) -> Ao3ConfigView {
         enabled: cfg.enabled,
         allow_writes: cfg.writes_enabled,
         base_url: cfg.base_url.clone(),
+        search_base_url: cfg.search_base_url.clone(),
+        work_base_url: cfg.work_base_url.clone(),
         min_spacing_ms: cfg.min_spacing_ms,
         cache_images: cfg.image_cache_enabled,
         user_agent: cfg.user_agent.clone(),

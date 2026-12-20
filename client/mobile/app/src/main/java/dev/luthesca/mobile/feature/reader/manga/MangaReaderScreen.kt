@@ -387,6 +387,7 @@ fun MangaReaderScreen(
 
     LuthescaTheme(
         themeMode = uiPrefs.themeMode,
+        amoledDark = uiPrefs.amoledDark,
         dynamicColor = uiPrefs.dynamicColor,
         seedColor = uiPrefs.effectiveSeedColor(state.coverSeed),
     ) {

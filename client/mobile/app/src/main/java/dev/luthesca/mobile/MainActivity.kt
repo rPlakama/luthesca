@@ -1,11 +1,16 @@
 package dev.luthesca.mobile
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -40,10 +45,20 @@ class MainActivity : ComponentActivity() {
 
     private var primed by mutableStateOf(false)
 
+    private val requestNotificationsLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { /* optional notification permission */ }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         val splashScreen = installSplashScreen()
         splashScreen.setKeepOnScreenCondition { !primed }
         super.onCreate(savedInstanceState)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestNotificationsLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
 
         setContent {
             val uiPrefs by credentialsStore.uiPrefsFlow.collectAsStateWithLifecycle(initialValue = AppUiPrefs())
@@ -87,6 +102,7 @@ class MainActivity : ComponentActivity() {
 
             LuthescaTheme(
                 themeMode = uiPrefs.themeMode,
+                amoledDark = uiPrefs.amoledDark,
                 dynamicColor = uiPrefs.dynamicColor,
                 seedColor = uiPrefs.customSeedColor,
             ) {

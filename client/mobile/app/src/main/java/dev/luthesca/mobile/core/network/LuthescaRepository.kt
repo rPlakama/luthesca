@@ -3,10 +3,12 @@ package dev.luthesca.mobile.core.network
 import dev.luthesca.mobile.core.rust.ParsedNovelChapter
 import dev.luthesca.mobile.core.rust.RustBackend
 import dev.luthesca.mobile.core.rust.RustCacheStatsDto
+import dev.luthesca.mobile.core.network.dto.Ao3AutocompleteHitDto
 import dev.luthesca.mobile.core.network.dto.Ao3CachedWorksResponse
 import dev.luthesca.mobile.core.network.dto.Ao3ContinueItemDto
 import dev.luthesca.mobile.core.network.dto.Ao3ContinueResponse
 import dev.luthesca.mobile.core.network.dto.Ao3ProgressUpdateRequest
+import dev.luthesca.mobile.core.network.dto.Ao3SearchFilters
 import dev.luthesca.mobile.core.network.dto.Ao3SearchResponse
 import dev.luthesca.mobile.core.network.dto.Ao3WorkDetailResponse
 import dev.luthesca.mobile.core.network.dto.BookmarkDto
@@ -336,8 +338,35 @@ class LuthescaRepository @Inject constructor(
             forceRefresh = forceRefresh,
         ) { api.ao3Continue() }.items
 
-    suspend fun ao3Search(query: String, page: Int = 1): Ao3SearchResponse =
-        api.ao3Search(query = query.takeIf { it.isNotBlank() }, page = page)
+    suspend fun ao3Search(
+        query: String,
+        filters: Ao3SearchFilters = Ao3SearchFilters(),
+        page: Int = 1,
+    ): Ao3SearchResponse = api.ao3Search(
+        query = query.trim().takeIf { it.isNotEmpty() },
+        fandom = filters.fandom.trim().takeIf { it.isNotEmpty() },
+        characters = filters.characters.trim().takeIf { it.isNotEmpty() },
+        relationships = filters.relationships.trim().takeIf { it.isNotEmpty() },
+        rating = filters.rating?.takeIf { it.isNotBlank() },
+        category = filters.category?.takeIf { it.isNotBlank() },
+        includeTags = filters.includeTags.takeIf { it.isNotEmpty() },
+        excludeTags = filters.excludeTags.takeIf { it.isNotEmpty() },
+        language = filters.language.trim().takeIf { it.isNotEmpty() },
+        wordsFrom = filters.wordsFrom.trim().takeIf { it.isNotEmpty() },
+        wordsTo = filters.wordsTo.trim().takeIf { it.isNotEmpty() },
+        complete = filters.complete?.takeIf { it.isNotBlank() },
+        crossover = filters.crossover?.takeIf { it.isNotBlank() },
+        singleChapter = if (filters.singleChapter) true else null,
+        sort = filters.sort.takeIf { it != "best_match" },
+        direction = filters.direction.takeIf { filters.sort != "best_match" },
+        page = page,
+    )
+
+    suspend fun ao3Autocomplete(kind: String = "tag", term: String): List<Ao3AutocompleteHitDto> {
+        val trimmed = term.trim()
+        if (trimmed.length < 2) return emptyList()
+        return runCatching { api.ao3Autocomplete(kind = kind, term = trimmed).items }.getOrDefault(emptyList())
+    }
 
     suspend fun ao3WorkDetail(workId: String, forceRefresh: Boolean = false): Ao3WorkDetailResponse =
         rustBackend.cachedJson(
@@ -368,27 +397,41 @@ class LuthescaRepository @Inject constructor(
         api.translationJobs(limit)
 
     suspend fun cancelActiveTranslation() {
-        api.cancelActiveTranslation()
+        val resp = api.cancelActiveTranslation()
+        if (!resp.isSuccessful) throw HttpException(resp)
     }
 
     suspend fun translateLocalWork(workId: String, chapterIdx: Int? = null, scope: String? = null) {
-        api.translateLocalWork(workId, TranslateWorkRequest(chapterIdx = chapterIdx, scope = scope))
+        val resp = api.translateLocalWork(workId, TranslateWorkRequest(chapterIdx = chapterIdx, scope = scope))
+        if (!resp.isSuccessful) throw HttpException(resp)
         rustBackend.invalidatePrefix("/api/v1/works/$workId")
     }
 
     suspend fun translateLocalChapter(workId: String, chapterIdx: Int) {
-        api.translateLocalChapter(workId, chapterIdx)
+        val resp = api.translateLocalChapter(workId, chapterIdx)
+        if (!resp.isSuccessful) throw HttpException(resp)
         rustBackend.invalidatePrefix("/api/v1/works/$workId")
     }
 
     suspend fun translateAo3Work(workId: String, chapterIdx: Int? = null, scope: String? = null) {
-        api.translateAo3Work(workId, TranslateWorkRequest(chapterIdx = chapterIdx, scope = scope))
+        val resp = api.translateAo3Work(workId, TranslateWorkRequest(chapterIdx = chapterIdx, scope = scope))
+        if (!resp.isSuccessful) throw HttpException(resp)
         rustBackend.invalidatePrefix("/api/v1/ao3/works/$workId")
     }
 
     suspend fun translateAo3Chapter(workId: String, chapterIdx: Int) {
-        api.translateAo3Chapter(workId, chapterIdx)
+        val resp = api.translateAo3Chapter(workId, chapterIdx)
+        if (!resp.isSuccessful) throw HttpException(resp)
         rustBackend.invalidatePrefix("/api/v1/ao3/works/$workId")
+    }
+
+    suspend fun invalidateTranslationCaches(workId: String? = null) {
+        if (!workId.isNullOrBlank()) {
+            val clean = workId.removePrefix("local:")
+            rustBackend.invalidatePrefix("/api/v1/works/$clean")
+            rustBackend.invalidatePrefix("/api/v1/ao3/works/$clean")
+        }
+        rustBackend.clearCache("chapters")
     }
 
     // Systematic cache controls

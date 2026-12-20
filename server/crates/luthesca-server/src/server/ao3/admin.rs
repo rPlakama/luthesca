@@ -7,7 +7,8 @@ use axum::Router;
 use axum::extract::{Extension, Json};
 use axum::routing::{get, post};
 use luthesca_ao3::{
-    Solver, SolverDiagnostics, SolverMode, TranslationProbe, probe_translation_engine,
+    MirrorHealthStatus, Solver, SolverDiagnostics, SolverMode, TranslationProbe,
+    probe_translation_engine,
 };
 use serde::{Deserialize, Serialize};
 
@@ -47,6 +48,7 @@ struct AdminAo3Diagnostics {
     recent_errors: Vec<luthesca_ao3::HttpErrorEvent>,
     audit_entries: i64,
     solver: SolverDiagnostics,
+    mirrors: Vec<MirrorHealthStatus>,
 }
 
 #[derive(Debug, Serialize)]
@@ -197,6 +199,33 @@ async fn ping_translation(
 
 async fn collect_diagnostics(services: &Services, config: &Ao3ConfigView) -> AdminAo3Diagnostics {
     let Some(svc) = services.ao3.service_if_open().await else {
+        let cfg = services.ao3.config_snapshot().await;
+        let idle_mirrors = vec![
+            MirrorHealthStatus {
+                lane: "search".to_owned(),
+                origin: cfg.normalized_search_base_url(),
+                healthy: true,
+                cooldown_remaining_secs: 0,
+                last_status: None,
+                last_error: None,
+            },
+            MirrorHealthStatus {
+                lane: "work".to_owned(),
+                origin: cfg.normalized_work_base_url(),
+                healthy: true,
+                cooldown_remaining_secs: 0,
+                last_status: None,
+                last_error: None,
+            },
+            MirrorHealthStatus {
+                lane: "actions".to_owned(),
+                origin: cfg.normalized_base_url(),
+                healthy: true,
+                cooldown_remaining_secs: 0,
+                last_status: None,
+                last_error: None,
+            },
+        ];
         return AdminAo3Diagnostics {
             governor: GovernorDiag {
                 state: if config.enabled { "idle" } else { "disabled" },
@@ -218,6 +247,7 @@ async fn collect_diagnostics(services: &Services, config: &Ao3ConfigView) -> Adm
                 cooldown_remaining_secs: 0,
                 last_error: None,
             },
+            mirrors: idle_mirrors,
         };
     };
 
@@ -250,5 +280,6 @@ async fn collect_diagnostics(services: &Services, config: &Ao3ConfigView) -> Adm
         recent_errors,
         audit_entries,
         solver,
+        mirrors: svc.mirror_health(),
     }
 }

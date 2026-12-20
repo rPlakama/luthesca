@@ -250,8 +250,8 @@ fun LuthescaAppShell(
                     onOpenMangaReader = { id, page ->
                         navController.navigate("reader/manga/$id?page=$page")
                     },
-                    onOpenNovelReader = { id, chapter ->
-                        navController.navigate("reader/novel/$id?chapter=$chapter")
+                    onOpenNovelReader = { id, chapter, preferOriginal ->
+                        navController.navigate("reader/novel/$id?chapter=$chapter&original=$preferOriginal")
                     },
                 )
             }
@@ -261,8 +261,8 @@ fun LuthescaAppShell(
                 Ao3WorkDetailScreen(
                     workId = workId,
                     onBack = { navController.popBackStack() },
-                    onOpenAo3Reader = { id, chapter ->
-                        navController.navigate("reader/ao3/$id?chapter=$chapter")
+                    onOpenAo3Reader = { id, chapter, preferOriginal ->
+                        navController.navigate("reader/ao3/$id?chapter=$chapter&original=$preferOriginal")
                     },
                 )
             }
@@ -366,10 +366,11 @@ fun LuthescaAppShell(
             }
 
             composable(
-                route = "reader/novel/{workId}?chapter={chapter}",
+                route = "reader/novel/{workId}?chapter={chapter}&original={original}",
                 arguments = listOf(
                     navArgument("workId") { type = NavType.StringType },
                     navArgument("chapter") { type = NavType.IntType; defaultValue = 1 },
+                    navArgument("original") { type = NavType.BoolType; defaultValue = false },
                 ),
                 enterTransition = { fadeIn(animationSpec = effectsSpec) },
                 exitTransition = { fadeOut(animationSpec = fastEffectsSpec) },
@@ -378,19 +379,22 @@ fun LuthescaAppShell(
             ) { entry ->
                 val workId = entry.arguments?.getString("workId").orEmpty()
                 val chapter = entry.arguments?.getInt("chapter") ?: 1
+                val original = entry.arguments?.getBoolean("original") ?: false
                 NovelReaderScreen(
                     workId = workId,
                     initialChapter = chapter,
                     source = "local",
+                    initialOriginal = original,
                     onBack = { navController.popBackStack() },
                 )
             }
 
             composable(
-                route = "reader/ao3/{workId}?chapter={chapter}",
+                route = "reader/ao3/{workId}?chapter={chapter}&original={original}",
                 arguments = listOf(
                     navArgument("workId") { type = NavType.StringType },
                     navArgument("chapter") { type = NavType.IntType; defaultValue = 1 },
+                    navArgument("original") { type = NavType.BoolType; defaultValue = false },
                 ),
                 enterTransition = { fadeIn(animationSpec = effectsSpec) },
                 exitTransition = { fadeOut(animationSpec = fastEffectsSpec) },
@@ -399,10 +403,12 @@ fun LuthescaAppShell(
             ) { entry ->
                 val workId = entry.arguments?.getString("workId").orEmpty()
                 val chapter = entry.arguments?.getInt("chapter") ?: 1
+                val original = entry.arguments?.getBoolean("original") ?: false
                 NovelReaderScreen(
                     workId = workId,
                     initialChapter = chapter,
                     source = "ao3",
+                    initialOriginal = original,
                     onBack = { navController.popBackStack() },
                 )
             }

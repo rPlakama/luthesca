@@ -3,6 +3,7 @@
 mod author_api;
 mod browse;
 mod handoff;
+mod mirrors;
 mod solver_fetch;
 mod translate_api;
 mod works_db;
@@ -36,6 +37,7 @@ use crate::translate::jobs::TranslationRunner;
 pub use browse::{
     AutocompleteHit, LiveListKind, LiveListPayload, TagWorksResult, unescape_ao3_tag_param,
 };
+pub use mirrors::{MirrorHealthStatus, RequestLane};
 pub use works_db::{CachedFacets, CachedWorksFilter};
 pub use writes_api::{BookmarkCreateRequest, CommentEditGuard};
 
@@ -94,6 +96,7 @@ pub struct Ao3Service {
     governor: WriteGovernor,
     sessions: AsyncMutex<HashMap<i64, Arc<AsyncMutex<AccountSession>>>>,
     anon_client: AsyncMutex<Ao3Client>,
+    mirror_pool: mirrors::MirrorPool,
     solver_lock: AsyncMutex<()>,
     solver_gate: AsyncMutex<SolverGate>,
     solver_user_agent: RwLock<Option<String>>,
@@ -141,6 +144,7 @@ impl Ao3Service {
             governor,
             sessions: AsyncMutex::new(HashMap::new()),
             anon_client: AsyncMutex::new(anon_client),
+            mirror_pool: mirrors::MirrorPool::new(),
             solver_lock: AsyncMutex::new(()),
             solver_gate: AsyncMutex::new(SolverGate::default()),
             solver_user_agent: RwLock::new(None),
@@ -183,6 +187,7 @@ impl Ao3Service {
             anon.set_user_agent(crate::consts::USER_AGENT);
             anon.set_spacing(spacing);
         }
+        self.mirror_pool.update_spacing(spacing).await;
         let sessions: Vec<Arc<AsyncMutex<AccountSession>>> = {
             let map = self.sessions.lock().await;
             map.values().cloned().collect()
@@ -193,6 +198,11 @@ impl Ao3Service {
             client.set_base_url(&base_url);
             client.set_spacing(spacing);
         }
+    }
+
+    pub fn mirror_health(&self) -> Vec<MirrorHealthStatus> {
+        let cfg = self.config();
+        self.mirror_pool.snapshot(&cfg)
     }
 
     pub async fn diagnostics(&self, limit: i64) -> Result<Vec<HttpErrorEvent>> {
@@ -650,13 +660,17 @@ impl Ao3Service {
 
         let cfg = self.ensure_enabled()?;
         let full_path = format!("/works/{work_id}?view_adult=true&view_full_work=true");
-        let resp = match self.fetch_get(account_id, &full_path).await {
+        let resp = match self
+            .fetch_get_lane(RequestLane::Work, account_id, &full_path)
+            .await
+        {
             Ok(r) if r.status != 403 => r,
             Ok(_) | Err(Ao3Error::BlockedByEdge { .. }) => {
                 // AO3 edge rules occasionally block `?view_full_work=true`; retry
                 // the standard single-chapter work URL before surfacing 403/502.
                 let fallback_path = format!("/works/{work_id}?view_adult=true");
-                self.fetch_get(account_id, &fallback_path).await?
+                self.fetch_get_lane(RequestLane::Work, account_id, &fallback_path)
+                    .await?
             }
             Err(err) => return Err(err),
         };
@@ -873,7 +887,9 @@ impl Ao3Service {
 
         let _cfg = self.ensure_enabled()?;
         let path = format!("/works/{work_id}?show_comments=true&view_adult=true");
-        let resp = self.fetch_get(account_id, &path).await?;
+        let resp = self
+            .fetch_get_lane(RequestLane::Work, account_id, &path)
+            .await?;
         if resp.status != 200 {
             return Err(status_to_error(&resp, "comments fetch"));
         }

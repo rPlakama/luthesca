@@ -66,6 +66,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dev.luthesca.mobile.core.auth.AppUiPrefs
 import dev.luthesca.mobile.core.auth.ServerCredentialsStore
 import dev.luthesca.mobile.core.network.LuthescaRepository
+import dev.luthesca.mobile.core.translation.TranslationMonitor
 import dev.luthesca.mobile.core.network.dto.CollectionDto
 import dev.luthesca.mobile.core.network.dto.CreateBookmarkRequest
 import dev.luthesca.mobile.core.network.dto.ProgressUpdateRequest
@@ -96,6 +97,7 @@ data class WorkDetailUiState(
 class WorkDetailViewModel @Inject constructor(
     private val repository: LuthescaRepository,
     private val store: ServerCredentialsStore,
+    private val translationMonitor: TranslationMonitor,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(WorkDetailUiState())
@@ -103,11 +105,22 @@ class WorkDetailViewModel @Inject constructor(
     val uiPrefsFlow = store.uiPrefsFlow
     val baseUrl: String get() = store.cachedUrl.orEmpty()
 
-    fun load(workId: String) {
+    init {
         viewModelScope.launch {
-            _state.update { it.copy(isLoading = true, error = null) }
+            translationMonitor.completedWorkIds.collect { finishedId ->
+                val currentId = _state.value.work?.id
+                if (currentId != null && finishedId == currentId) {
+                    load(currentId, forceRefresh = true)
+                }
+            }
+        }
+    }
+
+    fun load(workId: String, forceRefresh: Boolean = true) {
+        viewModelScope.launch {
+            _state.update { it.copy(isLoading = it.work == null, error = null) }
             runCatching {
-                val workDef = async { repository.workDetail(workId) }
+                val workDef = async { repository.workDetail(workId, forceRefresh = forceRefresh) }
                 val likeDef = async { runCatching { repository.likeStatus(workId) }.getOrDefault(false) }
                 val colsDef = async { runCatching { repository.collections() }.getOrDefault(emptyList()) }
                 _state.update {
@@ -220,7 +233,10 @@ class WorkDetailViewModel @Inject constructor(
         val work = _state.value.work ?: return
         viewModelScope.launch {
             runCatching { repository.translateLocalWork(work.id) }
-                .onSuccess { _state.update { it.copy(message = "Translation started") } }
+                .onSuccess {
+                    translationMonitor.trackStarted(work.title)
+                    _state.update { it.copy(message = "Translation started") }
+                }
                 .onFailure { err -> _state.update { it.copy(message = repository.formatError(err)) } }
         }
     }
@@ -237,7 +253,7 @@ fun WorkDetailScreen(
     onOpenSeries: (String) -> Unit,
     onSearchTag: (String) -> Unit,
     onOpenMangaReader: (String, Int) -> Unit,
-    onOpenNovelReader: (String, Int) -> Unit,
+    onOpenNovelReader: (String, Int, Boolean) -> Unit,
     viewModel: WorkDetailViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -259,6 +275,7 @@ fun WorkDetailScreen(
 
     LuthescaTheme(
         themeMode = uiPrefs.themeMode,
+        amoledDark = uiPrefs.amoledDark,
         dynamicColor = uiPrefs.dynamicColor,
         seedColor = coverSeed,
     ) {
@@ -321,7 +338,23 @@ fun WorkDetailScreen(
                                         verticalArrangement = Arrangement.spacedBy(6.dp),
                                         modifier = Modifier.weight(1f),
                                     ) {
-                                        Text(work.title, style = MaterialTheme.typography.headlineSmall)
+                                        val tr = work.translation
+                                        val displayTitle = tr?.title?.takeIf { it.isNotBlank() } ?: work.title
+                                        Text(displayTitle, style = MaterialTheme.typography.headlineSmall)
+                                        if (tr?.title != null && tr.title != work.title) {
+                                            Text(
+                                                text = work.title,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                        if (tr?.hasTranslation == true) {
+                                            Text(
+                                                text = "Translated (${tr.targetLang.uppercase()}) • ${tr.translatedChapters.size} ch.",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.tertiary,
+                                            )
+                                        }
                                         if (!work.author.isNullOrBlank()) {
                                             Text(
                                                 text = work.author,
@@ -370,22 +403,24 @@ fun WorkDetailScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Button(
-                                    onClick = {
+                                val tr = work.translation
+                                val isTranslated = !work.isFixedPage && tr?.hasTranslation == true
+                                dev.luthesca.mobile.ui.components.TranslatedReadSplitButton(
+                                    label = if (work.progress != null) "Continue" else "Start reading",
+                                    isTranslated = isTranslated,
+                                    targetLang = tr?.targetLang,
+                                    onReadPrimary = {
                                         if (work.isFixedPage) {
                                             onOpenMangaReader(work.id, work.progress?.pageIdx ?: 0)
                                         } else {
-                                            onOpenNovelReader(work.id, work.progress?.chapterIdx ?: 1)
+                                            onOpenNovelReader(work.id, work.progress?.chapterIdx ?: 1, false)
                                         }
                                     },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(50.dp),
-                                ) {
-                                    Icon(Icons.Rounded.PlayArrow, contentDescription = null)
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(if (work.progress != null) "Continue" else "Start reading")
-                                }
+                                    onReadOriginal = {
+                                        onOpenNovelReader(work.id, work.progress?.chapterIdx ?: 1, true)
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                )
                                 FilledTonalIconButton(onClick = viewModel::toggleLike) {
                                     Icon(
                                         imageVector = if (state.liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
@@ -431,9 +466,10 @@ fun WorkDetailScreen(
                             }
                         }
 
-                        if (!work.summary.isNullOrBlank()) {
+                        val displaySummary = work.translation?.plainSummary ?: work.summary
+                        if (!displaySummary.isNullOrBlank()) {
                             item(key = "summary", contentType = "summary") {
-                                ExpandableDescription(text = work.summary)
+                                ExpandableDescription(text = displaySummary)
                             }
                         }
 
@@ -471,7 +507,7 @@ fun WorkDetailScreen(
                                         if (work.isFixedPage) {
                                             onOpenMangaReader(work.id, 0)
                                         } else {
-                                            onOpenNovelReader(work.id, chapter.idx)
+                                            onOpenNovelReader(work.id, chapter.idx, false)
                                         }
                                     },
                                 )

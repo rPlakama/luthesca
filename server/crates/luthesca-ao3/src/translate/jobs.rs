@@ -63,6 +63,7 @@ pub struct TranslationProgress {
 
 struct ActiveJob {
     cancel: Arc<AtomicBool>,
+    abort_handle: Option<tokio::task::AbortHandle>,
     progress: TranslationProgress,
 }
 
@@ -102,6 +103,9 @@ impl TranslationRunner {
         let mut jobs = self.jobs.lock();
         if let Some(job) = jobs.get_mut(&account_id) {
             job.cancel.store(true, Ordering::SeqCst);
+            if let Some(handle) = job.abort_handle.take() {
+                handle.abort();
+            }
             if job.progress.state == TranslationJobState::Running {
                 job.progress.state = TranslationJobState::Cancelled;
                 job.progress.updated_at = now_secs();
@@ -226,13 +230,17 @@ impl TranslationRunner {
 
         {
             let mut jobs = self.jobs.lock();
-            if let Some(prev) = jobs.get(&account_id) {
+            if let Some(prev) = jobs.get_mut(&account_id) {
                 prev.cancel.store(true, Ordering::SeqCst);
+                if let Some(handle) = prev.abort_handle.take() {
+                    handle.abort();
+                }
             }
             jobs.insert(
                 account_id,
                 ActiveJob {
                     cancel: Arc::clone(&cancel),
+                    abort_handle: None,
                     progress: initial.clone(),
                 },
             );
@@ -241,7 +249,8 @@ impl TranslationRunner {
 
         let jobs_ref = Arc::clone(&self.jobs);
         let tx = self.tx.clone();
-        tokio::spawn(async move {
+        let cancel_for_store = Arc::clone(&cancel);
+        let join = tokio::spawn(async move {
             let outcome: Result<()> = async {
                 if let Some((ref title, ref summary)) = meta_to_translate {
                     if cancel.load(Ordering::SeqCst) {
@@ -351,6 +360,18 @@ impl TranslationRunner {
                 let _ = tx.send(job.progress.clone());
             }
         });
+        {
+            let mut map = self.jobs.lock();
+            if let Some(job) = map.get_mut(&account_id)
+                && Arc::ptr_eq(&job.cancel, &cancel_for_store)
+            {
+                if job.cancel.load(Ordering::SeqCst) {
+                    join.abort();
+                } else {
+                    job.abort_handle = Some(join.abort_handle());
+                }
+            }
+        }
 
         Ok(initial)
     }

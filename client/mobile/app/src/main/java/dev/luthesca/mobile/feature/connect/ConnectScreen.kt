@@ -264,6 +264,17 @@ fun ConnectScreen(
                         selectedArgb = uiPrefs.customSeedColorArgb,
                         onSelect = { argb -> viewModel.updateUiPrefs { it.copy(customSeedColorArgb = argb) } },
                     )
+                    ListItem(
+                        headlineContent = { Text("OLED pure black") },
+                        supportingContent = { Text("Pure #000000 surfaces in dark mode") },
+                        trailingContent = {
+                            Switch(
+                                checked = uiPrefs.amoledDark,
+                                onCheckedChange = { v -> viewModel.updateUiPrefs { it.copy(amoledDark = v) } },
+                            )
+                        },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    )
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                         ListItem(
                             headlineContent = { Text("Material You wallpaper color") },

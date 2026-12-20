@@ -53,6 +53,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dev.luthesca.mobile.core.network.LuthescaRepository
+import dev.luthesca.mobile.core.translation.TranslationMonitor
 import dev.luthesca.mobile.core.network.dto.PatchTranslationPrefsRequest
 import dev.luthesca.mobile.core.network.dto.TranslationActiveJobDto
 import dev.luthesca.mobile.core.network.dto.TranslationAuditItemDto
@@ -103,12 +104,25 @@ data class TranslationsUiState(
 @HiltViewModel
 class TranslationsViewModel @Inject constructor(
     private val repository: LuthescaRepository,
+    private val monitor: TranslationMonitor,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(TranslationsUiState())
     val state: StateFlow<TranslationsUiState> = _state.asStateFlow()
 
     init {
+        viewModelScope.launch {
+            monitor.activeJob.collect { job ->
+                _state.update { it.copy(activeJob = job) }
+            }
+        }
+        viewModelScope.launch {
+            monitor.audit.collect { audit ->
+                if (audit.isNotEmpty()) {
+                    _state.update { it.copy(audit = audit) }
+                }
+            }
+        }
         load()
     }
 
@@ -128,6 +142,9 @@ class TranslationsViewModel @Inject constructor(
                         activeJob = jobsResp.active,
                         audit = jobsResp.audit,
                     )
+                }
+                if (jobsResp.active?.isRunning == true) {
+                    monitor.startPolling()
                 }
             }.onFailure { err ->
                 _state.update { it.copy(isLoading = false, error = repository.formatError(err)) }
@@ -157,10 +174,9 @@ class TranslationsViewModel @Inject constructor(
 
     fun cancelActive() {
         viewModelScope.launch {
-            runCatching { repository.cancelActiveTranslation() }
+            monitor.cancelActive()
                 .onSuccess {
                     _state.update { it.copy(message = "Translation cancelled") }
-                    load()
                 }
                 .onFailure { err ->
                     _state.update { it.copy(message = repository.formatError(err)) }
@@ -226,11 +242,28 @@ fun TranslationsScreen(
                         .fillMaxSize()
                         .padding(pad),
                 ) {
-                    // Active job status
+                    // Active / latest job status
                     state.activeJob?.let { job ->
                         item(key = "active-job", contentType = "active-job") {
+                            val containerColor = when {
+                                job.isFailed -> MaterialTheme.colorScheme.errorContainer
+                                job.isRunning -> MaterialTheme.colorScheme.secondaryContainer
+                                else -> MaterialTheme.colorScheme.surfaceContainerHigh
+                            }
+                            val contentColor = when {
+                                job.isFailed -> MaterialTheme.colorScheme.onErrorContainer
+                                job.isRunning -> MaterialTheme.colorScheme.onSecondaryContainer
+                                else -> MaterialTheme.colorScheme.onSurface
+                            }
+                            val statusLabel = when {
+                                job.isRunning -> "Translating (${job.targetLang.uppercase()})"
+                                job.isCompleted -> "Translation Complete (${job.targetLang.uppercase()})"
+                                job.isCancelled -> "Translation Cancelled (${job.targetLang.uppercase()})"
+                                job.isFailed -> "Translation Failed (${job.targetLang.uppercase()})"
+                                else -> "Translation (${job.targetLang.uppercase()})"
+                            }
                             Surface(
-                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                color = containerColor,
                                 shape = MaterialTheme.shapes.large,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
@@ -244,25 +277,46 @@ fun TranslationsScreen(
                                         modifier = Modifier.fillMaxWidth(),
                                     ) {
                                         Text(
-                                            text = "Active Translation (${job.targetLang.uppercase()})",
+                                            text = statusLabel,
                                             style = MaterialTheme.typography.titleMedium,
-                                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                            color = contentColor,
+                                            modifier = Modifier.weight(1f),
                                         )
-                                        OutlinedButton(onClick = viewModel::cancelActive) {
-                                            Icon(Icons.Rounded.Cancel, contentDescription = null)
-                                            Spacer(Modifier.width(4.dp))
-                                            Text("Cancel")
+                                        if (job.isRunning) {
+                                            OutlinedButton(onClick = viewModel::cancelActive) {
+                                                Icon(Icons.Rounded.Cancel, contentDescription = null)
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("Cancel")
+                                            }
                                         }
                                     }
+                                    val chunkText = if (job.effectiveTotalChunks > 0) {
+                                        "${job.doneChunks}/${job.effectiveTotalChunks} chunks (${job.progressPercent}%)"
+                                    } else if (job.isRunning) {
+                                        "Starting…"
+                                    } else {
+                                        "${job.progressPercent}%"
+                                    }
                                     Text(
-                                        text = "Work ${job.workId} • Ch. ${job.chapterIdx} • ${job.doneChunks}/${job.totalChunks} chunks",
+                                        text = "Work ${job.workId.removePrefix("local:")} • Ch. ${job.chapterIdx} • $chunkText",
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        color = contentColor,
                                     )
-                                    LinearProgressIndicator(
-                                        progress = { job.progressFraction },
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
+                                    if (!job.error.isNullOrBlank()) {
+                                        Text(
+                                            text = job.error,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.error,
+                                        )
+                                    }
+                                    if (job.isRunning && job.effectiveTotalChunks <= 0) {
+                                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                    } else if (job.isRunning || job.isCompleted) {
+                                        LinearProgressIndicator(
+                                            progress = { job.progressFraction },
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                    }
                                 }
                             }
                         }

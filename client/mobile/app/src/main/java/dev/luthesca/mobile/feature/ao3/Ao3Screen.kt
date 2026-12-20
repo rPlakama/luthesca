@@ -64,10 +64,14 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dev.luthesca.mobile.core.network.LuthescaRepository
+import dev.luthesca.mobile.core.translation.TranslationMonitor
+import dev.luthesca.mobile.core.network.dto.Ao3AutocompleteHitDto
 import dev.luthesca.mobile.core.network.dto.Ao3ContinueItemDto
 import dev.luthesca.mobile.core.network.dto.Ao3ProgressDto
+import dev.luthesca.mobile.core.network.dto.Ao3SearchFilters
 import dev.luthesca.mobile.core.network.dto.Ao3WorkDetailDto
 import dev.luthesca.mobile.core.network.dto.Ao3WorkSummaryDto
+import dev.luthesca.mobile.core.network.dto.WorkTranslationDto
 import dev.luthesca.mobile.ui.components.EmptyState
 import dev.luthesca.mobile.ui.components.ErrorRetryState
 import dev.luthesca.mobile.ui.components.ExpressiveLoadingState
@@ -87,6 +91,9 @@ data class Ao3UiState(
     val isRefreshing: Boolean = false,
     val error: String? = null,
     val query: String = "",
+    val filters: Ao3SearchFilters = Ao3SearchFilters(),
+    val filtersExpanded: Boolean = false,
+    val tagSuggestions: List<Ao3AutocompleteHitDto> = emptyList(),
     val continueItems: List<Ao3ContinueItemDto> = emptyList(),
     val cachedWorks: List<Ao3WorkSummaryDto> = emptyList(),
     val searchWorks: List<Ao3WorkSummaryDto> = emptyList(),
@@ -111,6 +118,34 @@ class Ao3ViewModel @Inject constructor(
 
     fun updateQuery(q: String) {
         _state.update { it.copy(query = q) }
+    }
+
+    fun toggleFiltersExpanded() {
+        _state.update { it.copy(filtersExpanded = !it.filtersExpanded) }
+    }
+
+    fun updateFilters(transform: (Ao3SearchFilters) -> Ao3SearchFilters) {
+        _state.update { it.copy(filters = transform(it.filters)) }
+    }
+
+    fun resetFilters() {
+        _state.update { it.copy(filters = Ao3SearchFilters(), tagSuggestions = emptyList()) }
+    }
+
+    fun requestTagAutocomplete(term: String) {
+        if (term.trim().length < 2) {
+            _state.update { it.copy(tagSuggestions = emptyList()) }
+            return
+        }
+        viewModelScope.launch {
+            val hits = repository.ao3Autocomplete(kind = "tag", term = term)
+            _state.update { it.copy(tagSuggestions = hits) }
+        }
+    }
+
+    fun applyFiltersAndSearch() {
+        _state.update { it.copy(tab = Ao3Tab.SEARCH, filtersExpanded = false) }
+        runSearch()
     }
 
     fun loadCached(initial: Boolean = false) {
@@ -148,15 +183,16 @@ class Ao3ViewModel @Inject constructor(
     }
 
     fun runSearch() {
-        val q = _state.value.query.trim()
-        if (_state.value.tab == Ao3Tab.CACHED) {
+        val current = _state.value
+        val q = current.query.trim()
+        if (current.tab == Ao3Tab.CACHED) {
             loadCached(initial = false)
             return
         }
         viewModelScope.launch {
-            _state.update { it.copy(isLoading = true, error = null) }
+            _state.update { it.copy(isLoading = true, error = null, filtersExpanded = false) }
             runCatching {
-                val resp = repository.ao3Search(q)
+                val resp = repository.ao3Search(query = q, filters = current.filters)
                 _state.update {
                     it.copy(
                         isLoading = false,
@@ -226,6 +262,19 @@ fun Ao3Screen(
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 4.dp),
             )
+
+            if (state.tab == Ao3Tab.SEARCH) {
+                Ao3RetractableFilterMenu(
+                    filters = state.filters,
+                    expanded = state.filtersExpanded,
+                    tagSuggestions = state.tagSuggestions,
+                    onToggleExpanded = viewModel::toggleFiltersExpanded,
+                    onUpdateFilters = viewModel::updateFilters,
+                    onResetFilters = viewModel::resetFilters,
+                    onRequestTagAutocomplete = viewModel::requestTagAutocomplete,
+                    onApplyAndSearch = viewModel::applyFiltersAndSearch,
+                )
+            }
 
             when {
                 state.isLoading -> ExpressiveLoadingState(label = "Loading AO3…")
@@ -432,6 +481,7 @@ data class Ao3WorkDetailUiState(
     val error: String? = null,
     val work: Ao3WorkDetailDto? = null,
     val progress: Ao3ProgressDto? = null,
+    val translation: WorkTranslationDto? = null,
     val kudosed: Boolean = false,
     val message: String? = null,
 )
@@ -439,14 +489,26 @@ data class Ao3WorkDetailUiState(
 @HiltViewModel
 class Ao3WorkDetailViewModel @Inject constructor(
     private val repository: LuthescaRepository,
+    private val translationMonitor: TranslationMonitor,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(Ao3WorkDetailUiState())
     val state: StateFlow<Ao3WorkDetailUiState> = _state.asStateFlow()
 
-    fun load(workId: String, refresh: Boolean = false) {
+    init {
         viewModelScope.launch {
-            _state.update { it.copy(isLoading = !refresh || it.work == null, error = null) }
+            translationMonitor.completedWorkIds.collect { finishedId ->
+                val currentId = _state.value.work?.ao3Id
+                if (currentId != null && finishedId == currentId) {
+                    load(currentId, refresh = true)
+                }
+            }
+        }
+    }
+
+    fun load(workId: String, refresh: Boolean = true) {
+        viewModelScope.launch {
+            _state.update { it.copy(isLoading = it.work == null, error = null) }
             runCatching {
                 val resp = repository.ao3WorkDetail(workId, forceRefresh = refresh)
                 _state.update {
@@ -454,8 +516,8 @@ class Ao3WorkDetailViewModel @Inject constructor(
                         isLoading = false,
                         work = resp.work,
                         progress = resp.progress,
+                        translation = resp.translation,
                         kudosed = resp.userState?.kudosed == true,
-                        message = if (refresh) "Refreshed from AO3" else it.message,
                     )
                 }
             }.onFailure { err ->
@@ -475,10 +537,14 @@ class Ao3WorkDetailViewModel @Inject constructor(
     }
 
     fun startTranslation() {
-        val id = _state.value.work?.ao3Id ?: return
+        val work = _state.value.work ?: return
+        val id = work.ao3Id
         viewModelScope.launch {
             runCatching { repository.translateAo3Work(id) }
-                .onSuccess { _state.update { it.copy(message = "Translation started") } }
+                .onSuccess {
+                    translationMonitor.trackStarted(work.title)
+                    _state.update { it.copy(message = "Translation started") }
+                }
                 .onFailure { err -> _state.update { it.copy(message = repository.formatError(err)) } }
         }
     }
@@ -490,7 +556,7 @@ class Ao3WorkDetailViewModel @Inject constructor(
 fun Ao3WorkDetailScreen(
     workId: String,
     onBack: () -> Unit,
-    onOpenAo3Reader: (String, Int) -> Unit,
+    onOpenAo3Reader: (String, Int, Boolean) -> Unit,
     viewModel: Ao3WorkDetailViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsState()
@@ -552,8 +618,24 @@ fun Ao3WorkDetailScreen(
                         .padding(innerPadding),
                 ) {
                     item(key = "ao3_header") {
+                        val tr = state.translation
+                        val displayTitle = tr?.title?.takeIf { it.isNotBlank() } ?: work.title
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(work.title, style = MaterialTheme.typography.headlineSmall)
+                            Text(displayTitle, style = MaterialTheme.typography.headlineSmall)
+                            if (tr?.title != null && tr.title != work.title) {
+                                Text(
+                                    text = work.title,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            if (tr?.hasTranslation == true) {
+                                Text(
+                                    text = "Translated (${tr.targetLang.uppercase()}) • ${tr.translatedChapters.size} ch.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.tertiary,
+                                )
+                            }
                             Text(
                                 work.authorLabel,
                                 style = MaterialTheme.typography.titleSmall,
@@ -576,18 +658,17 @@ fun Ao3WorkDetailScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Button(
-                                    onClick = {
-                                        onOpenAo3Reader(work.ao3Id.ifBlank { workId }, state.progress?.chapterIdx ?: 1)
-                                    },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(50.dp),
-                                ) {
-                                    Icon(Icons.Rounded.PlayArrow, contentDescription = null)
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(if (state.progress != null) "Continue (Ch. ${state.progress!!.chapterIdx})" else "Start reading")
-                                }
+                                val tr = state.translation
+                                val targetId = work.ao3Id.ifBlank { workId }
+                                val targetCh = state.progress?.chapterIdx ?: 1
+                                dev.luthesca.mobile.ui.components.TranslatedReadSplitButton(
+                                    label = if (state.progress != null) "Continue (Ch. $targetCh)" else "Start reading",
+                                    isTranslated = tr?.hasTranslation == true,
+                                    targetLang = tr?.targetLang,
+                                    onReadPrimary = { onOpenAo3Reader(targetId, targetCh, false) },
+                                    onReadOriginal = { onOpenAo3Reader(targetId, targetCh, true) },
+                                    modifier = Modifier.weight(1f),
+                                )
                                 FilledTonalIconButton(onClick = viewModel::leaveKudos) {
                                     Icon(
                                         imageVector = if (state.kudosed) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
@@ -608,10 +689,11 @@ fun Ao3WorkDetailScreen(
                         }
                     }
 
-                    if (!work.summary.isNullOrBlank()) {
+                    val displaySummaryHtml = state.translation?.summaryHtml?.takeIf { it.isNotBlank() } ?: work.summary
+                    if (!displaySummaryHtml.isNullOrBlank()) {
                         item(key = "ao3_summary", contentType = "summary") {
-                            val cleanSummary = remember(work.summary) {
-                                org.jsoup.Jsoup.parseBodyFragment(work.summary).text()
+                            val cleanSummary = remember(displaySummaryHtml) {
+                                org.jsoup.Jsoup.parseBodyFragment(displaySummaryHtml).text()
                             }
                             dev.luthesca.mobile.ui.components.ExpandableDescription(text = cleanSummary)
                         }
@@ -643,7 +725,7 @@ fun Ao3WorkDetailScreen(
                         ListItem(
                             headlineContent = { Text(ch.displayTitle) },
                             modifier = Modifier.clickable {
-                                onOpenAo3Reader(work.ao3Id.ifBlank { workId }, ch.index)
+                                onOpenAo3Reader(work.ao3Id.ifBlank { workId }, ch.index, false)
                             },
                         )
                         HorizontalDivider()
