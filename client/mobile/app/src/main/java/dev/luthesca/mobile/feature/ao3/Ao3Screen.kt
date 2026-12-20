@@ -1,0 +1,626 @@
+package dev.luthesca.mobile.feature.ao3
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Archive
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import dagger.hilt.android.lifecycle.HiltViewModel
+import dev.luthesca.mobile.core.network.LuthescaRepository
+import dev.luthesca.mobile.core.network.dto.Ao3ContinueItemDto
+import dev.luthesca.mobile.core.network.dto.Ao3ProgressDto
+import dev.luthesca.mobile.core.network.dto.Ao3WorkDetailDto
+import dev.luthesca.mobile.core.network.dto.Ao3WorkSummaryDto
+import dev.luthesca.mobile.ui.components.EmptyState
+import dev.luthesca.mobile.ui.components.ErrorRetryState
+import dev.luthesca.mobile.ui.components.ExpressiveLoadingState
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import javax.inject.Inject
+
+enum class Ao3Tab { CACHED, SEARCH }
+
+data class Ao3UiState(
+    val tab: Ao3Tab = Ao3Tab.CACHED,
+    val isLoading: Boolean = true,
+    val isRefreshing: Boolean = false,
+    val error: String? = null,
+    val query: String = "",
+    val continueItems: List<Ao3ContinueItemDto> = emptyList(),
+    val cachedWorks: List<Ao3WorkSummaryDto> = emptyList(),
+    val searchWorks: List<Ao3WorkSummaryDto> = emptyList(),
+    val searchSummary: String = "",
+)
+
+@HiltViewModel
+class Ao3ViewModel @Inject constructor(
+    private val repository: LuthescaRepository,
+) : ViewModel() {
+
+    private val _state = MutableStateFlow(Ao3UiState())
+    val state: StateFlow<Ao3UiState> = _state.asStateFlow()
+
+    init {
+        loadCached(initial = true)
+    }
+
+    fun selectTab(tab: Ao3Tab) {
+        _state.update { it.copy(tab = tab, error = null) }
+    }
+
+    fun updateQuery(q: String) {
+        _state.update { it.copy(query = q) }
+    }
+
+    fun loadCached(initial: Boolean = false) {
+        viewModelScope.launch {
+            _state.update {
+                it.copy(
+                    isLoading = initial && it.cachedWorks.isEmpty(),
+                    isRefreshing = !initial,
+                    error = null,
+                )
+            }
+            runCatching {
+                val contDef = async { runCatching { repository.ao3Continue(forceRefresh = !initial) }.getOrDefault(emptyList()) }
+                val cachedDef = async { repository.ao3Cached(query = _state.value.query, forceRefresh = !initial) }
+                val cont = contDef.await()
+                val cached = cachedDef.await()
+                _state.update {
+                    it.copy(
+                        isLoading = false,
+                        isRefreshing = false,
+                        continueItems = cont,
+                        cachedWorks = cached.works,
+                    )
+                }
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(
+                        isLoading = false,
+                        isRefreshing = false,
+                        error = repository.formatError(err),
+                    )
+                }
+            }
+        }
+    }
+
+    fun runSearch() {
+        val q = _state.value.query.trim()
+        if (_state.value.tab == Ao3Tab.CACHED) {
+            loadCached(initial = false)
+            return
+        }
+        viewModelScope.launch {
+            _state.update { it.copy(isLoading = true, error = null) }
+            runCatching {
+                val resp = repository.ao3Search(q)
+                _state.update {
+                    it.copy(
+                        isLoading = false,
+                        searchWorks = resp.works,
+                        searchSummary = resp.summary,
+                    )
+                }
+            }.onFailure { err ->
+                _state.update { it.copy(isLoading = false, error = repository.formatError(err)) }
+            }
+        }
+    }
+}
+
+@Composable
+fun Ao3Screen(
+    onOpenAo3Work: (String) -> Unit,
+    onResumeAo3Work: (String, Int) -> Unit,
+    viewModel: Ao3ViewModel = hiltViewModel(),
+) {
+    val state by viewModel.state.collectAsState()
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("AO3") },
+            )
+        },
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+        ) {
+            SingleChoiceSegmentedButtonRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            ) {
+                SegmentedButton(
+                    selected = state.tab == Ao3Tab.CACHED,
+                    onClick = { viewModel.selectTab(Ao3Tab.CACHED) },
+                    shape = SegmentedButtonDefaults.itemShape(0, 2),
+                ) { Text("Cached") }
+                SegmentedButton(
+                    selected = state.tab == Ao3Tab.SEARCH,
+                    onClick = { viewModel.selectTab(Ao3Tab.SEARCH) },
+                    shape = SegmentedButtonDefaults.itemShape(1, 2),
+                ) { Text("Live Search") }
+            }
+
+            OutlinedTextField(
+                value = state.query,
+                onValueChange = viewModel::updateQuery,
+                placeholder = {
+                    Text(if (state.tab == Ao3Tab.CACHED) "Filter cached AO3 works…" else "Search Archive of Our Own…")
+                },
+                singleLine = true,
+                trailingIcon = {
+                    IconButton(onClick = viewModel::runSearch) {
+                        Icon(Icons.Rounded.Search, contentDescription = "Search")
+                    }
+                },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { viewModel.runSearch() }),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+            )
+
+            when {
+                state.isLoading -> ExpressiveLoadingState(label = "Loading AO3…")
+                state.error != null -> ErrorRetryState(
+                    message = state.error.orEmpty(),
+                    onRetry = {
+                        if (state.tab == Ao3Tab.CACHED) viewModel.loadCached(initial = true) else viewModel.runSearch()
+                    },
+                )
+
+                state.tab == Ao3Tab.CACHED -> {
+                    PullToRefreshBox(
+                        isRefreshing = state.isRefreshing,
+                        onRefresh = { viewModel.loadCached(initial = false) },
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        if (state.cachedWorks.isEmpty() && state.continueItems.isEmpty()) {
+                            EmptyState(
+                                icon = Icons.Rounded.Archive,
+                                title = "No cached AO3 works",
+                                subtitle = "Switch to Live Search to find and open AO3 works through your Luthesca server.",
+                            )
+                        } else {
+                            LazyColumn(
+                                contentPadding = PaddingValues(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier.fillMaxSize(),
+                            ) {
+                                if (state.continueItems.isNotEmpty()) {
+                                    item(key = "ao3_continue_header", contentType = "header") {
+                                        Text("Continue reading", style = MaterialTheme.typography.titleLarge)
+                                    }
+                                    item(key = "ao3_continue_row", contentType = "row") {
+                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            items(state.continueItems, key = { it.progress.workId }) { item ->
+                                                Card(
+                                                    colors = CardDefaults.cardColors(
+                                                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                                    ),
+                                                    modifier = Modifier
+                                                        .width(220.dp)
+                                                        .clickable { onResumeAo3Work(item.progress.workId, item.progress.chapterIdx) },
+                                                ) {
+                                                    Column(
+                                                        modifier = Modifier.padding(12.dp),
+                                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                                    ) {
+                                                        Text(
+                                                            item.title,
+                                                            style = MaterialTheme.typography.titleSmall,
+                                                            maxLines = 2,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                        )
+                                                        Text(
+                                                            item.authors.joinToString(", ").ifBlank { "Anonymous" },
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                        )
+                                                        Text(
+                                                            "Ch. ${item.progress.chapterIdx}/${item.chapterCount.coerceAtLeast(1)} • ${(item.progress.pct * 100).toInt()}%",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.primary,
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                items(state.cachedWorks, key = { it.effectiveId }, contentType = { "work" }) { work ->
+                                    Ao3WorkCard(work = work, onClick = { onOpenAo3Work(work.effectiveId) })
+                                }
+                            }
+                        }
+                    }
+                }
+
+                else -> {
+                    if (state.searchWorks.isEmpty()) {
+                        EmptyState(
+                            icon = Icons.Rounded.Search,
+                            title = "Search AO3",
+                            subtitle = state.searchSummary.ifBlank { "Enter a fandom, tag, title, or author and press Search." },
+                        )
+                    } else {
+                        LazyColumn(
+                            contentPadding = PaddingValues(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
+                            if (state.searchSummary.isNotBlank()) {
+                                item(key = "ao3_search_summary") {
+                                    Text(
+                                        text = state.searchSummary,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            items(state.searchWorks, key = { it.effectiveId }, contentType = { "work" }) { work ->
+                                Ao3WorkCard(work = work, onClick = { onOpenAo3Work(work.effectiveId) })
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Ao3WorkCard(
+    work: Ao3WorkSummaryDto,
+    onClick: () -> Unit,
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        shape = MaterialTheme.shapes.medium,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top,
+            ) {
+                Text(
+                    text = work.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (!work.rating.isNullOrBlank()) {
+                    Spacer(Modifier.width(8.dp))
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        shape = RoundedCornerShape(8.dp),
+                    ) {
+                        Text(
+                            text = work.rating,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+            }
+
+            Text(
+                text = work.authorLabel,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            if (work.fandoms.isNotEmpty()) {
+                Text(
+                    text = work.fandoms.take(3).joinToString(" • "),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            if (!work.summary.isNullOrBlank()) {
+                Text(
+                    text = work.summary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            val meta = buildList {
+                work.wordCount?.let { add("${"%,d".format(it)} words") }
+                add("${work.chapterCount.coerceAtLeast(1)} ch.")
+                if (work.complete == true) add("Complete") else if (work.complete == false) add("WIP")
+                work.kudos?.let { add("$it kudos") }
+            }.joinToString(" • ")
+
+            Text(
+                text = meta,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+// ── AO3 Work Detail ───────────────────────────────────────────────────────────
+
+data class Ao3WorkDetailUiState(
+    val isLoading: Boolean = true,
+    val error: String? = null,
+    val work: Ao3WorkDetailDto? = null,
+    val progress: Ao3ProgressDto? = null,
+    val kudosed: Boolean = false,
+    val message: String? = null,
+)
+
+@HiltViewModel
+class Ao3WorkDetailViewModel @Inject constructor(
+    private val repository: LuthescaRepository,
+) : ViewModel() {
+
+    private val _state = MutableStateFlow(Ao3WorkDetailUiState())
+    val state: StateFlow<Ao3WorkDetailUiState> = _state.asStateFlow()
+
+    fun load(workId: String) {
+        viewModelScope.launch {
+            _state.update { it.copy(isLoading = true, error = null) }
+            runCatching {
+                val resp = repository.ao3WorkDetail(workId)
+                _state.update {
+                    it.copy(
+                        isLoading = false,
+                        work = resp.work,
+                        progress = resp.progress,
+                        kudosed = resp.userState?.kudosed == true,
+                    )
+                }
+            }.onFailure { err ->
+                _state.update { it.copy(isLoading = false, error = repository.formatError(err)) }
+            }
+        }
+    }
+
+    fun leaveKudos() {
+        val id = _state.value.work?.ao3Id ?: return
+        if (_state.value.kudosed) return
+        viewModelScope.launch {
+            runCatching { repository.ao3Kudos(id) }
+                .onSuccess { _state.update { it.copy(kudosed = true, message = "Kudos left!") } }
+                .onFailure { err -> _state.update { it.copy(message = repository.formatError(err)) } }
+        }
+    }
+
+    fun consumeMessage() = _state.update { it.copy(message = null) }
+}
+
+@Composable
+fun Ao3WorkDetailScreen(
+    workId: String,
+    onBack: () -> Unit,
+    onOpenAo3Reader: (String, Int) -> Unit,
+    viewModel: Ao3WorkDetailViewModel = hiltViewModel(),
+) {
+    val state by viewModel.state.collectAsState()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(workId) { viewModel.load(workId) }
+
+    LaunchedEffect(state.message) {
+        val msg = state.message ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(msg)
+        viewModel.consumeMessage()
+    }
+
+    Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        topBar = {
+            TopAppBar(
+                title = {
+                    Text(
+                        state.work?.title ?: "AO3 Work",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                    }
+                },
+            )
+        },
+    ) { innerPadding ->
+        when {
+            state.isLoading -> ExpressiveLoadingState(modifier = Modifier.padding(innerPadding))
+            state.error != null -> ErrorRetryState(
+                message = state.error.orEmpty(),
+                onRetry = { viewModel.load(workId) },
+                modifier = Modifier.padding(innerPadding),
+            )
+
+            state.work != null -> {
+                val work = state.work!!
+                val totalChapters = work.chapterCount.coerceAtLeast(work.chapters.size).coerceAtLeast(1)
+                LazyColumn(
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding),
+                ) {
+                    item(key = "ao3_header") {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(work.title, style = MaterialTheme.typography.headlineSmall)
+                            Text(
+                                work.authorLabel,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            val stats = buildList {
+                                work.rating?.let { add(it) }
+                                work.wordCount?.let { add("${"%,d".format(it)} words") }
+                                add("$totalChapters ch.")
+                                work.kudos?.let { add("$it kudos") }
+                            }.joinToString(" • ")
+                            Text(stats, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+
+                    item(key = "ao3_actions") {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Button(
+                                onClick = {
+                                    onOpenAo3Reader(work.ao3Id.ifBlank { workId }, state.progress?.chapterIdx ?: 1)
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(50.dp),
+                            ) {
+                                Icon(Icons.Rounded.PlayArrow, contentDescription = null)
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (state.progress != null) "Continue (Ch. ${state.progress!!.chapterIdx})" else "Start reading")
+                            }
+                            FilledTonalIconButton(onClick = viewModel::leaveKudos) {
+                                Icon(
+                                    imageVector = if (state.kudosed) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                    contentDescription = "Kudos",
+                                )
+                            }
+                        }
+                    }
+
+                    if (!work.summary.isNullOrBlank()) {
+                        item(key = "ao3_summary") {
+                            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
+                                Text(
+                                    text = work.summary,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    modifier = Modifier.padding(14.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    val allTags = (work.fandoms + work.relationships + work.characters + work.additionalTags).distinct()
+                    if (allTags.isNotEmpty()) {
+                        item(key = "ao3_tags") {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                allTags.take(20).forEach { tag ->
+                                    AssistChip(onClick = {}, label = { Text(tag) })
+                                }
+                            }
+                        }
+                    }
+
+                    item(key = "ao3_ch_header") {
+                        Text("Chapters ($totalChapters)", style = MaterialTheme.typography.titleLarge)
+                    }
+
+                    val chapters = if (work.chapters.isNotEmpty()) {
+                        work.chapters
+                    } else {
+                        (1..totalChapters).map { dev.luthesca.mobile.core.network.dto.Ao3ChapterSummaryDto(index = it) }
+                    }
+
+                    items(chapters, key = { it.index }) { ch ->
+                        ListItem(
+                            headlineContent = { Text(ch.displayTitle) },
+                            modifier = Modifier.clickable {
+                                onOpenAo3Reader(work.ao3Id.ifBlank { workId }, ch.index)
+                            },
+                        )
+                        HorizontalDivider()
+                    }
+                }
+            }
+        }
+    }
+}

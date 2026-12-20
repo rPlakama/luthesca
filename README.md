@@ -16,7 +16,7 @@ Self-hosted, multi-account manga, novel, and book library & reader. Linux-only, 
 - **AO3 Integration**: Optional, passive, rate-governed AO3 frontend with encrypted per-account sessions, official mirror presets, optional reader writes (kudos, comments, bookmarks, subscriptions, mark for later), local work/image caching, and optional local **FlareSolverr** support.
 - **Machine Translation**: Cached translation of titles, summaries, and chapters for both local reflowable works and AO3 via **LibreTranslate/Argos** (local CPU NMT), **CTranslate2/NLLB-200**, **Ollama**, **OpenAI-compatible**, **Gemini**, **Claude**, **NanoGPT**, **OpenRouter**, or **OpenCode**, with per-user language settings, encrypted API keys, and custom glossaries. Configure defaults in **Admin → External → Translations**.
 - **Multi-Account & Tracking**: Admin/user RBAC with per-library ACLs, reading history, series-aware *Continue reading*, sticky completion, bookmarks, custom collections, and bulk mark read/unread.
-- **UI & Architecture**: Rust + Axum + SQLx (SQLite WAL with 20 s batched `fsync` and graceful `SIGTERM` WAL `TRUNCATE`), zero-bundler HTML/CSS/ES-module UI, Material 3 Expressive adaptive shell with cover-derived dynamic color (`luthesca-theme`), and a hardened NixOS module (`nix/module.nix`).
+- **UI & Architecture**: Rust + Axum + SQLx (SQLite WAL with 20 s batched `fsync` and graceful `SIGTERM` WAL `TRUNCATE`), zero-bundler HTML/CSS/ES-module UI, Material 3 Expressive adaptive shell with cover-derived dynamic color (`luthesca-theme`), and a hardened NixOS module (`server/nix/module.nix`).
 
 ## Quickstart
 
@@ -25,15 +25,16 @@ Requires Linux (`x86_64`) with Nix and flakes enabled.
 ```sh
 # Development (first run bootstraps admin at /setup)
 nix develop
-cargo run -p luthesca-server
+cargo run --manifest-path server/Cargo.toml -p luthesca-server
 
 # With a config file
-cp env.yaml.example env.yaml
-cargo run -p luthesca-server -- --config "$PWD/env.yaml"
+cp server/env.yaml.example env.yaml
+cargo run --manifest-path server/Cargo.toml -p luthesca-server -- --config "$PWD/env.yaml"
 
-# Release build
-nix build .#default
-nix run .#default -- --config /path/to/env.yaml
+# Release builds
+nix build .#server
+nix run .#server -- --config /path/to/env.yaml
+nix build .#mobile
 ```
 
 For local CPU-only translation on NixOS, enable `services.libretranslate` on `127.0.0.1:5000` (e.g. `extraArgs = { load-only = "zh,en"; };`) and point **Admin → External → Translations** at it.
@@ -41,16 +42,21 @@ For local CPU-only translation on NixOS, enable `services.libretranslate` on `12
 ## Repo Layout
 
 ```text
-crates/
-├── luthesca-server/    # Axum + SQLx server, scanner, format adapters, embedded web assets
-├── luthesca-wasm/      # wasm-bindgen client core (canvas readers, grid, theme)
-├── luthesca-theme/     # WASM-safe Material 3 HCT palette engine
-├── luthesca-metadata/  # External metadata providers, matcher, SSRF-guarded cover fetcher
-└── luthesca-ao3/       # Rate-governed AO3 client, parser, encrypted session store
-web/                    # Zero-bundler HTML/CSS/ES-module UI
-migrations_library/     # library.db schema
-migrations_media/       # media.db schema (covers, palettes, archive_entries, chapter_cache)
-nix/module.nix          # Hardened NixOS service
+server/                 # Rust workspace and server sources
+├── Cargo.toml
+├── crates/
+│   ├── luthesca-server/    # Axum + SQLx server, scanner, format adapters, embedded web assets
+│   ├── luthesca-wasm/      # wasm-bindgen client core (canvas readers, grid, theme)
+│   ├── luthesca-theme/     # WASM-safe Material 3 HCT palette engine
+│   ├── luthesca-metadata/  # External metadata providers, matcher, SSRF-guarded cover fetcher
+│   └── luthesca-ao3/       # Rate-governed AO3 client, parser, encrypted session store
+├── migrations_library/ # library.db schema
+├── migrations_media/   # media.db schema (covers, palettes, archive_entries, chapter_cache)
+└── nix/module.nix      # Hardened NixOS service
+client/
+├── web/                # Zero-bundler HTML/CSS/ES-module UI
+└── mobile/             # Native Android (Jetpack Compose / Material 3) app
+docs/                   # Operator, API, and audit documentation
 scripts/                # WASM build, modularity, visual & E2E gates
 ```
 
@@ -59,7 +65,7 @@ scripts/                # WASM build, modularity, visual & E2E gates
 - Run all quality gates: `nix develop -c scripts/check-all.sh` (`fmt`, `clippy`, tests, modularity `< 800 LOC`/file, WASM size, headless visual audit).
 - [`docs/operator.md`](docs/operator.md) — configuration, systemd/NixOS, backups, troubleshooting.
 - [`docs/api.md`](docs/api.md) — API keys, scopes, endpoint reference, policy and rate limits.
-- [`env.yaml.example`](env.yaml.example) — annotated config schema.
+- [`server/env.yaml.example`](server/env.yaml.example) — annotated config schema.
 
 ## Special Thanks
 

@@ -7,11 +7,11 @@
 #     -> gzip size gate (< 350 KiB) + content hashes
 #
 # Produces the static ES-module package embedded by `luthesca-server`
-# (`crates/luthesca-server/src/server/assets.rs`):
+# (`server/crates/luthesca-server/src/server/assets.rs`):
 #
-#   crates/luthesca-wasm/pkg/luthesca_wasm.js        ES module glue
-#   crates/luthesca-wasm/pkg/luthesca_wasm_bg.wasm   optimized wasm binary
-#   crates/luthesca-wasm/pkg/manifest.json           deterministic hashes/sizes
+#   server/crates/luthesca-wasm/pkg/luthesca_wasm.js        ES module glue
+#   server/crates/luthesca-wasm/pkg/luthesca_wasm_bg.wasm   optimized wasm binary
+#   server/crates/luthesca-wasm/pkg/manifest.json           deterministic hashes/sizes
 #
 # The script is reproducible: no timestamps are written, outputs are gzipped
 # with `-n`, and `opt-level=z` + the workspace `release` profile (fat LTO,
@@ -27,8 +27,9 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-PKG_DIR="${WASM_PKG_DIR:-$ROOT/crates/luthesca-wasm/pkg}"
-TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
+WORKSPACE="$ROOT/server"
+PKG_DIR="${WASM_PKG_DIR:-$WORKSPACE/crates/luthesca-wasm/pkg}"
+TARGET_DIR="${CARGO_TARGET_DIR:-$WORKSPACE/target}"
 TARGET="wasm32-unknown-unknown"
 PROFILE="release"
 CRATE="luthesca-wasm"
@@ -83,7 +84,7 @@ log "profile=$PROFILE target=$TARGET opt-level=z"
 # `opt-level=z` shrinks the theme engine noticeably; the workspace `release`
 # profile still applies fat LTO + codegen-units=1.
 CARGO_PROFILE_RELEASE_OPT_LEVEL="${CARGO_PROFILE_RELEASE_OPT_LEVEL:-z}" \
-  cargo build -p "$CRATE" --target "$TARGET" --release --quiet
+  cargo build --manifest-path "$WORKSPACE/Cargo.toml" -p "$CRATE" --target "$TARGET" --release --quiet
 
 RAW_WASM="$TARGET_DIR/$TARGET/$PROFILE/$WASM_NAME.wasm"
 [[ -f "$RAW_WASM" ]] || fail "cargo did not produce $RAW_WASM"
@@ -137,7 +138,7 @@ printf -v PCT '%d.%d' $((PERMILLE / 10)) $((PERMILLE % 10))
 
 # Deterministic manifest (sorted keys, no timestamps): the server embedder and
 # CI read this instead of guessing hashes from filenames.
-VERSION="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$ROOT/crates/$CRATE/Cargo.toml" | head -n1)"
+VERSION="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$WORKSPACE/crates/$CRATE/Cargo.toml" | head -n1)"
 MANIFEST="$PKG_DIR/manifest.json"
 {
   printf '{\n'

@@ -1,0 +1,232 @@
+package dev.luthesca.mobile.core.network
+
+import dev.luthesca.mobile.core.network.dto.Ao3CachedWorksResponse
+import dev.luthesca.mobile.core.network.dto.Ao3ChapterResponseDto
+import dev.luthesca.mobile.core.network.dto.Ao3ContinueResponse
+import dev.luthesca.mobile.core.network.dto.Ao3ProgressUpdateRequest
+import dev.luthesca.mobile.core.network.dto.Ao3SearchResponse
+import dev.luthesca.mobile.core.network.dto.Ao3WorkDetailResponse
+import dev.luthesca.mobile.core.network.dto.BookmarkCreateResponse
+import dev.luthesca.mobile.core.network.dto.BookmarksResponse
+import dev.luthesca.mobile.core.network.dto.ChapterResponseDto
+import dev.luthesca.mobile.core.network.dto.ClientMeResponse
+import dev.luthesca.mobile.core.network.dto.CollectionDetailResponse
+import dev.luthesca.mobile.core.network.dto.CollectionSingleResponse
+import dev.luthesca.mobile.core.network.dto.CollectionsListResponse
+import dev.luthesca.mobile.core.network.dto.ContinueReadingResponse
+import dev.luthesca.mobile.core.network.dto.CreateBookmarkRequest
+import dev.luthesca.mobile.core.network.dto.CreateCollectionRequest
+import dev.luthesca.mobile.core.network.dto.CursorPageResponse
+import dev.luthesca.mobile.core.network.dto.HistoryListResponse
+import dev.luthesca.mobile.core.network.dto.LibrariesResponse
+import dev.luthesca.mobile.core.network.dto.LikeStatusDto
+import dev.luthesca.mobile.core.network.dto.LikesListResponse
+import dev.luthesca.mobile.core.network.dto.PageManifestDto
+import dev.luthesca.mobile.core.network.dto.ProgressDto
+import dev.luthesca.mobile.core.network.dto.ProgressListResponse
+import dev.luthesca.mobile.core.network.dto.ProgressUpdateRequest
+import dev.luthesca.mobile.core.network.dto.SearchResponse
+import dev.luthesca.mobile.core.network.dto.SeriesDetailResponse
+import dev.luthesca.mobile.core.network.dto.SeriesSummaryDto
+import dev.luthesca.mobile.core.network.dto.SingleProgressResponse
+import dev.luthesca.mobile.core.network.dto.UpdateCollectionRequest
+import dev.luthesca.mobile.core.network.dto.WorkNeighborsDto
+import dev.luthesca.mobile.core.network.dto.WorkSummaryDto
+import kotlinx.serialization.json.JsonElement
+import okhttp3.ResponseBody
+import retrofit2.Response
+import retrofit2.http.Body
+import retrofit2.http.DELETE
+import retrofit2.http.GET
+import retrofit2.http.PATCH
+import retrofit2.http.POST
+import retrofit2.http.PUT
+import retrofit2.http.Path
+import retrofit2.http.Query
+
+interface LuthescaApi {
+
+    @GET("health")
+    suspend fun health(): Response<ResponseBody>
+
+    @GET("api/v1/client/me")
+    suspend fun clientMe(): ClientMeResponse
+
+    @GET("api/v1/libraries")
+    suspend fun libraries(): LibrariesResponse
+
+    // Catalog, search & series
+    @GET("api/v1/works")
+    suspend fun works(
+        @Query("library_id") libraryId: String? = null,
+        @Query("media_type") mediaType: String? = null,
+        @Query("tag") tag: String? = null,
+        @Query("status") status: String? = null,
+        @Query("sort") sort: String? = null,
+        @Query("cursor") cursor: String? = null,
+        @Query("limit") limit: Int = 50,
+    ): CursorPageResponse<WorkSummaryDto>
+
+    @GET("api/v1/works/{id}")
+    suspend fun workDetail(@Path("id") id: String): JsonElement
+
+    @GET("api/v1/search")
+    suspend fun search(
+        @Query("q") query: String,
+        @Query("engine") engine: String = "hybrid",
+        @Query("scope") scope: String = "works,series",
+        @Query("limit") limit: Int = 50,
+    ): SearchResponse
+
+    @GET("api/v1/series")
+    suspend fun series(
+        @Query("cursor") cursor: String? = null,
+        @Query("limit") limit: Int = 50,
+    ): CursorPageResponse<SeriesSummaryDto>
+
+    @GET("api/v1/series/{id}")
+    suspend fun seriesDetail(
+        @Path("id") id: String,
+        @Query("cursor") cursor: String? = null,
+        @Query("limit") limit: Int = 50,
+    ): SeriesDetailResponse
+
+    // Media
+    @GET("api/v1/works/{id}/page-manifest")
+    suspend fun pageManifest(@Path("id") workId: String): PageManifestDto
+
+    @GET("api/v1/works/{id}/neighbors")
+    suspend fun neighbors(@Path("id") workId: String): WorkNeighborsDto
+
+    @GET("api/v1/works/{id}/chapters/{idx}")
+    suspend fun chapter(
+        @Path("id") workId: String,
+        @Path("idx") chapterIdx: Int,
+    ): ChapterResponseDto
+
+    // Reading progress
+    @GET("api/v1/progress")
+    suspend fun recentProgress(@Query("limit") limit: Int = 100): ProgressListResponse
+
+    @GET("api/v1/progress/{workId}")
+    suspend fun workProgress(@Path("workId") workId: String): SingleProgressResponse
+
+    @PUT("api/v1/progress/{workId}")
+    suspend fun upsertProgress(
+        @Path("workId") workId: String,
+        @Body body: ProgressUpdateRequest,
+    ): ProgressDto
+
+    @DELETE("api/v1/progress/{workId}")
+    suspend fun clearProgress(@Path("workId") workId: String): Response<Unit>
+
+    // Likes
+    @GET("api/v1/likes")
+    suspend fun likes(@Query("limit") limit: Int = 200): LikesListResponse
+
+    @GET("api/v1/works/{workId}/like")
+    suspend fun likeStatus(@Path("workId") workId: String): LikeStatusDto
+
+    @PUT("api/v1/works/{workId}/like")
+    suspend fun likeWork(@Path("workId") workId: String): LikeStatusDto
+
+    @DELETE("api/v1/works/{workId}/like")
+    suspend fun unlikeWork(@Path("workId") workId: String): LikeStatusDto
+
+    // Bookmarks (global position + in-reader)
+    @GET("api/v1/bookmarks")
+    suspend fun bookmarks(): BookmarksResponse
+
+    @POST("api/v1/bookmarks")
+    suspend fun createBookmark(@Body body: CreateBookmarkRequest): BookmarkCreateResponse
+
+    @DELETE("api/v1/bookmarks/{id}")
+    suspend fun deleteBookmark(@Path("id") id: String): Response<Unit>
+
+    @GET("api/v1/works/{id}/bookmarks")
+    suspend fun workBookmarks(@Path("id") workId: String): BookmarksResponse
+
+    @POST("api/v1/works/{id}/bookmarks")
+    suspend fun createWorkBookmark(
+        @Path("id") workId: String,
+        @Body body: CreateBookmarkRequest,
+    ): BookmarkCreateResponse
+
+    @DELETE("api/v1/works/{id}/bookmarks/{bmId}")
+    suspend fun deleteWorkBookmark(
+        @Path("id") workId: String,
+        @Path("bmId") bookmarkId: String,
+    ): Response<Unit>
+
+    // Collections
+    @GET("api/v1/collections")
+    suspend fun collections(): CollectionsListResponse
+
+    @POST("api/v1/collections")
+    suspend fun createCollection(@Body body: CreateCollectionRequest): CollectionSingleResponse
+
+    @GET("api/v1/collections/{id}")
+    suspend fun collectionDetail(@Path("id") id: String): CollectionDetailResponse
+
+    @PATCH("api/v1/collections/{id}")
+    suspend fun updateCollection(
+        @Path("id") id: String,
+        @Body body: UpdateCollectionRequest,
+    ): CollectionSingleResponse
+
+    @DELETE("api/v1/collections/{id}")
+    suspend fun deleteCollection(@Path("id") id: String): Response<Unit>
+
+    // History
+    @GET("api/v1/history")
+    suspend fun history(@Query("limit") limit: Int = 50): HistoryListResponse
+
+    @GET("api/v1/history/continue")
+    suspend fun continueReading(
+        @Query("library_id") libraryId: String? = null,
+    ): ContinueReadingResponse
+
+    @DELETE("api/v1/history/{workId}")
+    suspend fun deleteHistoryEntry(@Path("workId") workId: String): Response<Unit>
+
+    @DELETE("api/v1/history")
+    suspend fun clearHistory(): Response<Unit>
+
+    // AO3 integration
+    @GET("api/v1/ao3/cached")
+    suspend fun ao3Cached(
+        @Query("q") query: String? = null,
+        @Query("page") page: Int = 1,
+        @Query("limit") limit: Int = 40,
+    ): Ao3CachedWorksResponse
+
+    @GET("api/v1/ao3/continue")
+    suspend fun ao3Continue(@Query("limit") limit: Int = 12): Ao3ContinueResponse
+
+    @GET("api/v1/ao3/search")
+    suspend fun ao3Search(
+        @Query("q") query: String? = null,
+        @Query("page") page: Int = 1,
+    ): Ao3SearchResponse
+
+    @GET("api/v1/ao3/works/{id}")
+    suspend fun ao3WorkDetail(
+        @Path("id") workId: String,
+        @Query("refresh") refresh: Int = 0,
+    ): Ao3WorkDetailResponse
+
+    @GET("api/v1/ao3/works/{id}/chapters/{idx}")
+    suspend fun ao3Chapter(
+        @Path("id") workId: String,
+        @Path("idx") chapterIdx: Int,
+    ): Ao3ChapterResponseDto
+
+    @PUT("api/v1/ao3/works/{id}/progress")
+    suspend fun ao3UpsertProgress(
+        @Path("id") workId: String,
+        @Body body: Ao3ProgressUpdateRequest,
+    ): Response<ResponseBody>
+
+    @POST("api/v1/ao3/works/{id}/kudos")
+    suspend fun ao3Kudos(@Path("id") workId: String): Response<ResponseBody>
+}

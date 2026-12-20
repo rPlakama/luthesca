@@ -13,9 +13,9 @@
 #      ids, runs the real `fd` scan, asserts the assembled `/api/v1` contract
 #      (catalog/detail/chapters/pages+ETag/search/progress/diagnostics/flush)
 #      and the SIGTERM -wal release, then restarts the binary and drives the
-#      real zero-bundler client with `web/tests/shell-e2e.mjs` against it
+#      real zero-bundler client with `client/web/tests/shell-e2e.mjs` against it
 #      (`LUTHESCA_E2E_BASE_URL`, headless Chromium via the dev shell).
-#   3. `web/tests/shell-e2e.mjs` in fixture mode — the T4.3 harness baseline
+#   3. `client/web/tests/shell-e2e.mjs` in fixture mode — the T4.3 harness baseline
 #      must stay green (no regressions in the client contract audits).
 #
 # Usage (from anywhere):
@@ -38,12 +38,12 @@ fi
 export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$repo_root/.nix-cache}"
 export XDG_STATE_HOME="${XDG_STATE_HOME:-$repo_root/.nix-state}"
 
-# The server embeds web/ at compile time. Cargo's incremental fingerprint for
+# The server embeds client/web/ at compile time. Cargo's incremental fingerprint for
 # the `cargo:rerun-if-changed=<web/>` directory does not reliably notice edits
 # to nested client files, which would leave a stale shell inside the binary and
 # make the real-browser gate test old code. Touching build.rs forces the asset
 # staging step (content unchanged; harmless in CI).
-touch crates/luthesca-server/build.rs
+touch server/crates/luthesca-server/build.rs
 
 # The headless shell harness resolves Chromium/Node from the dev shell PATH.
 export CHROME_BIN="${CHROME_BIN:-chromium}"
@@ -86,13 +86,13 @@ echo "node:      $NODE_BIN"
 echo
 
 run_gate "assembled server smoke (SPA/assets/auth/CSRF/SIGTERM -wal)" \
-    nix develop -c cargo test -p luthesca-server --test integration_smoke -- --nocapture
+    nix develop -c cargo test --manifest-path server/Cargo.toml -p luthesca-server --test integration_smoke -- --nocapture
 
 run_gate "real-server seeded catalog + real-browser shell E2E" \
-    nix develop -c cargo test -p luthesca-server --test integration_e2e -- --nocapture
+    nix develop -c cargo test --manifest-path server/Cargo.toml -p luthesca-server --test integration_e2e -- --nocapture
 
 run_gate "fixture-mode browser shell E2E (T4.3 harness baseline)" \
-    nix develop -c node web/tests/shell-e2e.mjs
+    nix develop -c node client/web/tests/shell-e2e.mjs
 
 echo
 echo "================================================================================"

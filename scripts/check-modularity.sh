@@ -7,8 +7,8 @@
 #      SQL / shell / Nix) is at most 800 lines. A small allow-list raises the
 #      cap for pure-data files (SQL migrations, generated design-token CSS),
 #      which are data, not logic. Set MODULARITY_MAX_LOC to change the default.
-#      Generated artifacts (wasm-bindgen `crates/luthesca-wasm/pkg/`, vendored
-#      trees, fixtures) are not hand-maintained source and are skipped.
+#      Generated artifacts (wasm-bindgen `server/crates/luthesca-wasm/pkg/`,
+#      vendored trees, fixtures) are not hand-maintained source and are skipped.
 #   2. zero `unwrap`/`expect`/`panic` policy: no `.unwrap()`, `.unwrap_err()`,
 #      `.expect(`, `panic!`, `unreachable!`, `todo!`, `unimplemented!` or
 #      `dbg!` in non-test Rust source. Test code is skipped: inline
@@ -138,6 +138,9 @@ collect_files() {
             \( -name '*.rs' -o -name '*.js' -o -name '*.mjs' -o -name '*.css' \
             -o -name '*.html' -o -name '*.sql' -o -name '*.sh' -o -name '*.nix' \) \
             -not -path './references/*' -not -path './target/*' \
+            -not -path './server/target/*' -not -path './client/mobile/app/build/*' \
+            -not -path './client/mobile/build/*' -not -path './client/mobile/.gradle/*' \
+            -not -path './client/mobile/.kotlin/*' -not -path './client/mobile/rust-core/target/*' \
             -not -path './.nix-cache/*' -not -path './.nix-state/*' \
             -print0 \
             | sed -z 's|^\./||'
@@ -150,9 +153,12 @@ collect_files() {
 # None of these should ever be line-counted or leak-scanned.
 is_excluded() {
     case "$1" in
-        references/* | target/* | result | result-* | .nix-cache/* | .nix-state/*) return 0 ;;
+        references/* | target/* | server/target/* | result | result-* | .nix-cache/* | .nix-state/*) return 0 ;;
         web/vendor/* | web/pkg/* | web/assets/wasm/*) return 0 ;;
-        crates/luthesca-wasm/pkg/* | crates/luthesca-server/assets/wasm/*) return 0 ;;
+        client/web/vendor/* | client/web/pkg/* | client/web/assets/wasm/*) return 0 ;;
+        client/mobile/build/* | client/mobile/app/build/* | client/mobile/rust-core/target/*) return 0 ;;
+        crates/luthesca-wasm/pkg/* | server/crates/luthesca-wasm/pkg/*) return 0 ;;
+        crates/luthesca-server/assets/wasm/* | server/crates/luthesca-server/assets/wasm/*) return 0 ;;
         tests/fixtures/* | */fixtures/*) return 0 ;;
         *.min.js | *.min.css) return 0 ;;
         *) return 1 ;;
@@ -169,7 +175,7 @@ cap_for() {
     case "$1" in
         # SQL migrations: one CREATE/ALTER/CHECK statement per table/column is
         # data, and the committed schema is the source of truth for os upgrades.
-        migrations_library/*.sql | migrations_media/*.sql)
+        migrations_library/*.sql | migrations_media/*.sql | server/migrations_library/*.sql | server/migrations_media/*.sql)
             printf '%s' 2000
             ;;
         *)
@@ -180,7 +186,7 @@ cap_for() {
 
 cap_reason() {
     case "$1" in
-        migrations_library/*.sql | migrations_media/*.sql) printf 'SQL schema DDL (declarative data)' ;;
+        migrations_library/*.sql | migrations_media/*.sql | server/migrations_library/*.sql | server/migrations_media/*.sql) printf 'SQL schema DDL (declarative data)' ;;
         *) printf '' ;;
     esac
 }
@@ -368,20 +374,20 @@ if [ ! -s "$tmpdir/secret_wrapper_files.txt" ]; then
         warn "SKIP: no SecretString wrapper implemented yet (T2.1); re-run once the crypto module lands"
     fi
 else
-    if grep -RqE '\[redacted\]' --include='*.rs' crates 2>/dev/null; then
-        pass_line "SecretString redaction marker [redacted] present in crates/"
+    if grep -RqE '\[redacted\]' --include='*.rs' server/crates 2>/dev/null; then
+        pass_line "SecretString redaction marker [redacted] present in server/crates/"
     else
         fail_line "SecretString exists but no [redacted] marker found (Debug/Display would leak secrets)"
     fi
     # A derived Debug on the secret wrapper bytes out the inner value.
-    derive_leak=$(grep -RB3 -E 'struct[[:space:]]+(pub[[:space:]]+)?SecretString' --include='*.rs' crates 2>/dev/null \
+    derive_leak=$(grep -RB3 -E 'struct[[:space:]]+(pub[[:space:]]+)?SecretString' --include='*.rs' server/crates 2>/dev/null \
         | grep -E '#\[derive\([^)]*Debug' || true)
     if [ -n "$derive_leak" ]; then
         fail_line "SecretString derives Debug; implement Debug/Display manually to emit [redacted]"
         printf '%s\n' "$derive_leak" | sed 's/^/  /'
     fi
     # The marker must be an emitted string literal, not only a comment.
-    if ! grep -RqE '"[[]redacted[]]"' --include='*.rs' crates 2>/dev/null; then
+    if ! grep -RqE '"[[]redacted[]]"' --include='*.rs' server/crates 2>/dev/null; then
         fail_line "[redacted] appears only in comments/non-string form; Debug/Display must emit the literal string"
     fi
 fi

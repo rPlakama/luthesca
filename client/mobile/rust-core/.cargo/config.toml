@@ -1,0 +1,6 @@
+# Enforce 16 KB ELF page alignment for Android 15+ (targetSdk 36+)
+[target.'cfg(target_os = "android")']
+rustflags = [
+  "-C", "link-arg=-Wl,-z,max-page-size=16384",
+  "-C", "link-arg=-Wl,-z,common-page-size=16384",
+]

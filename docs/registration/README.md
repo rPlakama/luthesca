@@ -90,7 +90,7 @@ against the live demo, with `Origin: http://127.0.0.1:8900` and
 
 ## Scripted E2E note
 
-`web/tests/shell-e2e.mjs` runs its registration assertions only in local
+`client/web/tests/shell-e2e.mjs` runs its registration assertions only in local
 fixture mode (`runRegistrationPhase` / `probeRegistrationContract` are
 fixture-gated), because an external server's registration config is
 operator-owned; the external-mode run against the demo reports those checks as

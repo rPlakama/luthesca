@@ -5,7 +5,7 @@
 // built-ins (global fetch + WebSocket, Node >= 22): no npm, no playwright, no
 // bundled test framework. It:
 //
-//   1. serves a built app (static `web/` root, built-in static server) or
+//   1. serves a built app (static `client/web/` root, built-in static server) or
 //      attaches to an already-running server (`--base-url`);
 //   2. for every viewport × theme matrix entry opens the route, emulates the
 //      M3 window size class and colour scheme, and checks:
@@ -27,16 +27,16 @@
 // checks above are hard gates.
 //
 // Usage:
-//   scripts/visual-audit.mjs                        # audit web/ via static server
+//   scripts/visual-audit.mjs                        # audit client/web/ via static server
 //   scripts/visual-audit.mjs --base-url http://127.0.0.1:8088   # running server
-//   scripts/visual-audit.mjs --web-root web         # explicit static root
+//   scripts/visual-audit.mjs --web-root client/web  # explicit static root
 //   scripts/visual-audit.mjs --self-test            # prove the harness on the fixture
 //   scripts/visual-audit.mjs --viewports desktop --themes light,dark --routes /
 //   CHROME_BIN=/path/to/chromium scripts/visual-audit.mjs
 //
 // Options:
 //   --base-url URL      audit an already-running Luthesca server
-//   --web-root DIR      static root to serve (default: web/)
+//   --web-root DIR      static root to serve (default: client/web/)
 //   --out DIR           artifact dir (default: .nix-state/visual-audit)
 //   --chrome-bin PATH   Chromium binary (default: $CHROME_BIN or PATH lookup)
 //   --config FILE       audit config JSON (default: tests/visual/audit.config.json)
@@ -160,7 +160,7 @@ function usage() {
     '',
     'Options:',
     '  --base-url URL      audit an already-running Luthesca server',
-    '  --web-root DIR      static root to serve (default: web/)',
+    '  --web-root DIR      static root to serve (default: client/web/)',
     '  --out DIR           artifact dir (default: .nix-state/visual-audit)',
     '  --chrome-bin PATH   Chromium binary (default: $CHROME_BIN or PATH lookup)',
     '  --config FILE       audit config JSON (default: tests/visual/audit.config.json)',
@@ -704,7 +704,7 @@ async function main() {
   }
 
   // Mode resolution: explicit --base-url wins; --self-test serves the fixture;
-  // otherwise serve web/ and SKIP when the shell has not been built yet.
+  // otherwise serve client/web/ and SKIP when the shell has not been built yet.
   let mode;
   if (args.selfTest) {
     const webRoot = path.join(ROOT, 'tests', 'visual', 'fixtures');
@@ -713,7 +713,7 @@ async function main() {
   } else if (args.baseUrl) {
     mode = { kind: 'server', webRoot: null, baseUrl: args.baseUrl, routes: config.routes };
   } else {
-    mode = { kind: 'static', webRoot: path.resolve(ROOT, args.webRoot || 'web'), baseUrl: null, routes: config.routes };
+    mode = { kind: 'static', webRoot: path.resolve(ROOT, args.webRoot || 'client/web'), baseUrl: null, routes: config.routes };
   }
   config.routes = mode.routes;
 
@@ -730,7 +730,7 @@ async function main() {
         outDir,
         mode,
         config,
-        `${relToRoot(entry)} not found — the UI is not built yet (T4.2/T4.3); re-run once web/ lands or pass --base-url`,
+        `${relToRoot(entry)} not found — the UI is not built yet (T4.2/T4.3); re-run once client/web/ lands or pass --base-url`,
       );
     }
   }

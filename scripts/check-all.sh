@@ -4,7 +4,7 @@
 # Runs every gate the T6.2 review checklist requires and prints one clear
 # PASS / FAIL / SKIP table:
 #
-#   fmt         cargo fmt --check
+#   fmt         cargo fmt --all --check
 #   clippy      cargo clippy --all-targets -- -D warnings
 #   test        cargo test --workspace
 #   modularity  scripts/check-modularity.sh   (< 800 LOC, zero unwrap, no secret leaks)
@@ -268,13 +268,13 @@ printf '== luthesca check-all (%s)\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 printf '   repo:  %s\n' "$root"
 printf '   cwd:   %s\n' "$PWD"
 
-run_gate fmt rust cargo fmt --check
-run_gate clippy rust cargo clippy --all-targets -- -D warnings
+run_gate fmt rust cargo fmt --manifest-path server/Cargo.toml --all --check
+run_gate clippy rust cargo clippy --manifest-path server/Cargo.toml --all-targets -- -D warnings
 
 if [ "$skip_tests" -eq 1 ]; then
     record_skip test "disabled by --no-tests"
 else
-    run_gate test rust cargo test --workspace
+    run_gate test rust cargo test --manifest-path server/Cargo.toml --workspace
 fi
 
 modularity_args=()

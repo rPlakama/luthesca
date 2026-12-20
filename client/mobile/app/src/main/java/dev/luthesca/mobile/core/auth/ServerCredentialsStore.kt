@@ -1,0 +1,300 @@
+package dev.luthesca.mobile.core.auth
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import dagger.hilt.android.qualifiers.ApplicationContext
+import dev.luthesca.mobile.core.network.dto.ClientMeResponse
+import dev.luthesca.mobile.ui.theme.AppThemeMode
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.serialization.json.Json
+import javax.inject.Inject
+import javax.inject.Singleton
+
+private val Context.luthescaDataStore: DataStore<Preferences> by preferencesDataStore(name = "luthesca_prefs")
+
+data class ServerCredentials(
+    val serverUrl: String,
+    val apiKey: String,
+    val clientMe: ClientMeResponse? = null,
+) {
+    val scopes: Set<String>
+        get() = clientMe?.effectiveScopes.orEmpty()
+
+    fun hasScope(scope: String): Boolean = scopes.isEmpty() || scope in scopes
+
+    val hasAo3Access: Boolean
+        get() = clientMe?.hasAo3Access == true
+
+    val rateLimitPerMinute: Int
+        get() = clientMe?.rateLimit?.requestsPerMinute?.coerceAtLeast(10) ?: 120
+}
+
+data class AppUiPrefs(
+    val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
+    val dynamicColor: Boolean = false,
+    val coverDerivedColor: Boolean = true,
+)
+
+data class MangaReaderPrefs(
+    val defaultMode: String = "AUTO", // AUTO, LTR, RTL, VERTICAL, WEBTOON, CONTINUOUS_VERTICAL
+    val cropBorders: Boolean = true,
+    val doublePageSpreadsOnWide: Boolean = true,
+    val coverAloneInSpread: Boolean = true,
+    val scaleType: String = "FIT_SCREEN", // FIT_SCREEN, FIT_WIDTH, FIT_HEIGHT, ORIGINAL, SMART_FIT
+    val zoomStart: String = "AUTOMATIC", // AUTOMATIC, LEFT, RIGHT, CENTER
+    val tapZonePreset: String = "L_SHAPED", // L_SHAPED, RIGHT_AND_LEFT, KINDLISH, EDGE, DISABLED
+    val invertTapping: String = "NONE", // NONE, HORIZONTAL, VERTICAL, BOTH
+    val volumeKeysEnabled: Boolean = true,
+    val volumeKeysInverted: Boolean = false,
+    val customBrightness: Int = 0, // -75..100, 0 = system
+    val warmTintEnabled: Boolean = false,
+    val warmTintAlpha: Float = 0.2f,
+    val grayscale: Boolean = false,
+    val invertColors: Boolean = false,
+    val keepScreenOn: Boolean = true,
+    val webtoonSidePaddingPercent: Int = 0,
+    val showPageIndicator: Boolean = true,
+)
+
+data class NovelReaderPrefs(
+    val layoutMode: String = "PAGINATED", // SCROLL, PAGINATED
+    val fontFamily: String = "SERIF", // SERIF, SANS, MONO, SYSTEM
+    val fontSizeSp: Float = 18f,
+    val lineHeightMultiplier: Float = 1.55f,
+    val paragraphSpacingDp: Float = 12f,
+    val horizontalMarginDp: Float = 20f,
+    val justifyText: Boolean = false,
+    val theme: String = "MATERIAL_YOU", // MATERIAL_YOU, SEPIA, DARK, OLED
+    val customBrightness: Int = 0,
+    val volumeKeysEnabled: Boolean = true,
+    val keepScreenOn: Boolean = true,
+)
+
+@Singleton
+class ServerCredentialsStore @Inject constructor(
+    @ApplicationContext private val context: Context,
+    private val crypto: CryptoManager,
+    private val json: Json,
+) {
+    private val dataStore = context.luthescaDataStore
+
+    @Volatile
+    var cachedUrl: String? = null
+        private set
+
+    @Volatile
+    var cachedToken: String? = null
+        private set
+
+    @Volatile
+    var cachedRateLimitRpm: Int = 120
+        private set
+
+    val credentialsFlow: Flow<ServerCredentials?> = dataStore.data.map { prefs ->
+        val url = prefs[KEY_SERVER_URL]?.takeIf { it.isNotBlank() } ?: return@map null
+        val encryptedToken = prefs[KEY_API_TOKEN_ENC] ?: return@map null
+        val token = crypto.decrypt(encryptedToken)?.takeIf { it.isNotBlank() } ?: return@map null
+        val me = prefs[KEY_CLIENT_ME_JSON]?.let { raw ->
+            runCatching { json.decodeFromString<ClientMeResponse>(raw) }.getOrNull()
+        }
+        cachedUrl = url
+        cachedToken = token
+        cachedRateLimitRpm = me?.rateLimit?.requestsPerMinute?.coerceAtLeast(10) ?: 120
+        ServerCredentials(url, token, me)
+    }
+
+    val uiPrefsFlow: Flow<AppUiPrefs> = dataStore.data.map { prefs ->
+        AppUiPrefs(
+            themeMode = prefs[KEY_THEME_MODE]?.let { runCatching { AppThemeMode.valueOf(it) }.getOrNull() }
+                ?: AppThemeMode.SYSTEM,
+            dynamicColor = prefs[KEY_DYNAMIC_COLOR] ?: false,
+            coverDerivedColor = prefs[KEY_COVER_DERIVED_COLOR] ?: true,
+        )
+    }
+
+    val mangaPrefsFlow: Flow<MangaReaderPrefs> = dataStore.data.map { p ->
+        MangaReaderPrefs(
+            defaultMode = p[KEY_MANGA_MODE] ?: "AUTO",
+            cropBorders = p[KEY_MANGA_CROP] ?: true,
+            doublePageSpreadsOnWide = p[KEY_MANGA_SPREADS] ?: true,
+            coverAloneInSpread = p[KEY_MANGA_COVER_ALONE] ?: true,
+            scaleType = p[KEY_MANGA_SCALE] ?: "FIT_SCREEN",
+            zoomStart = p[KEY_MANGA_ZOOM_START] ?: "AUTOMATIC",
+            tapZonePreset = p[KEY_MANGA_TAP_ZONE] ?: "L_SHAPED",
+            invertTapping = p[KEY_MANGA_TAP_INVERT] ?: "NONE",
+            volumeKeysEnabled = p[KEY_MANGA_VOL_KEYS] ?: true,
+            volumeKeysInverted = p[KEY_MANGA_VOL_INV] ?: false,
+            customBrightness = p[KEY_MANGA_BRIGHTNESS] ?: 0,
+            warmTintEnabled = p[KEY_MANGA_WARM_TINT] ?: false,
+            warmTintAlpha = p[KEY_MANGA_WARM_ALPHA] ?: 0.2f,
+            grayscale = p[KEY_MANGA_GRAYSCALE] ?: false,
+            invertColors = p[KEY_MANGA_INVERT] ?: false,
+            keepScreenOn = p[KEY_MANGA_KEEP_SCREEN] ?: true,
+            webtoonSidePaddingPercent = p[KEY_MANGA_WEBTOON_PAD] ?: 0,
+            showPageIndicator = p[KEY_MANGA_PAGE_IND] ?: true,
+        )
+    }
+
+    val novelPrefsFlow: Flow<NovelReaderPrefs> = dataStore.data.map { p ->
+        NovelReaderPrefs(
+            layoutMode = p[KEY_NOVEL_LAYOUT] ?: "PAGINATED",
+            fontFamily = p[KEY_NOVEL_FONT] ?: "SERIF",
+            fontSizeSp = p[KEY_NOVEL_FONT_SIZE] ?: 18f,
+            lineHeightMultiplier = p[KEY_NOVEL_LINE_HEIGHT] ?: 1.55f,
+            paragraphSpacingDp = p[KEY_NOVEL_PARA_SPACE] ?: 12f,
+            horizontalMarginDp = p[KEY_NOVEL_MARGIN] ?: 20f,
+            justifyText = p[KEY_NOVEL_JUSTIFY] ?: false,
+            theme = p[KEY_NOVEL_THEME] ?: "MATERIAL_YOU",
+            customBrightness = p[KEY_NOVEL_BRIGHTNESS] ?: 0,
+            volumeKeysEnabled = p[KEY_NOVEL_VOL_KEYS] ?: true,
+            keepScreenOn = p[KEY_NOVEL_KEEP_SCREEN] ?: true,
+        )
+    }
+
+    suspend fun primeCache() {
+        credentialsFlow.first()
+    }
+
+    fun setTransientAuth(serverUrl: String, apiKey: String) {
+        cachedUrl = normalizeServerUrl(serverUrl)
+        cachedToken = apiKey.trim()
+    }
+
+    suspend fun saveCredentials(serverUrl: String, apiKey: String, clientMe: ClientMeResponse) {
+        val normalized = normalizeServerUrl(serverUrl)
+        val trimmedKey = apiKey.trim()
+        val encrypted = crypto.encrypt(trimmedKey)
+        val meJson = json.encodeToString(ClientMeResponse.serializer(), clientMe)
+        cachedUrl = normalized
+        cachedToken = trimmedKey
+        cachedRateLimitRpm = clientMe.rateLimit?.requestsPerMinute?.coerceAtLeast(10) ?: 120
+        dataStore.edit { prefs ->
+            prefs[KEY_SERVER_URL] = normalized
+            prefs[KEY_API_TOKEN_ENC] = encrypted
+            prefs[KEY_CLIENT_ME_JSON] = meJson
+        }
+    }
+
+    suspend fun clearCredentials() {
+        cachedUrl = null
+        cachedToken = null
+        cachedRateLimitRpm = 120
+        dataStore.edit { prefs ->
+            prefs.remove(KEY_SERVER_URL)
+            prefs.remove(KEY_API_TOKEN_ENC)
+            prefs.remove(KEY_CLIENT_ME_JSON)
+        }
+    }
+
+    suspend fun updateUiPrefs(transform: (AppUiPrefs) -> AppUiPrefs) {
+        val current = uiPrefsFlow.first()
+        val updated = transform(current)
+        dataStore.edit { p ->
+            p[KEY_THEME_MODE] = updated.themeMode.name
+            p[KEY_DYNAMIC_COLOR] = updated.dynamicColor
+            p[KEY_COVER_DERIVED_COLOR] = updated.coverDerivedColor
+        }
+    }
+
+    suspend fun updateMangaPrefs(transform: (MangaReaderPrefs) -> MangaReaderPrefs) {
+        val current = mangaPrefsFlow.first()
+        val u = transform(current)
+        dataStore.edit { p ->
+            p[KEY_MANGA_MODE] = u.defaultMode
+            p[KEY_MANGA_CROP] = u.cropBorders
+            p[KEY_MANGA_SPREADS] = u.doublePageSpreadsOnWide
+            p[KEY_MANGA_COVER_ALONE] = u.coverAloneInSpread
+            p[KEY_MANGA_SCALE] = u.scaleType
+            p[KEY_MANGA_ZOOM_START] = u.zoomStart
+            p[KEY_MANGA_TAP_ZONE] = u.tapZonePreset
+            p[KEY_MANGA_TAP_INVERT] = u.invertTapping
+            p[KEY_MANGA_VOL_KEYS] = u.volumeKeysEnabled
+            p[KEY_MANGA_VOL_INV] = u.volumeKeysInverted
+            p[KEY_MANGA_BRIGHTNESS] = u.customBrightness
+            p[KEY_MANGA_WARM_TINT] = u.warmTintEnabled
+            p[KEY_MANGA_WARM_ALPHA] = u.warmTintAlpha
+            p[KEY_MANGA_GRAYSCALE] = u.grayscale
+            p[KEY_MANGA_INVERT] = u.invertColors
+            p[KEY_MANGA_KEEP_SCREEN] = u.keepScreenOn
+            p[KEY_MANGA_WEBTOON_PAD] = u.webtoonSidePaddingPercent
+            p[KEY_MANGA_PAGE_IND] = u.showPageIndicator
+        }
+    }
+
+    suspend fun updateNovelPrefs(transform: (NovelReaderPrefs) -> NovelReaderPrefs) {
+        val current = novelPrefsFlow.first()
+        val u = transform(current)
+        dataStore.edit { p ->
+            p[KEY_NOVEL_LAYOUT] = u.layoutMode
+            p[KEY_NOVEL_FONT] = u.fontFamily
+            p[KEY_NOVEL_FONT_SIZE] = u.fontSizeSp
+            p[KEY_NOVEL_LINE_HEIGHT] = u.lineHeightMultiplier
+            p[KEY_NOVEL_PARA_SPACE] = u.paragraphSpacingDp
+            p[KEY_NOVEL_MARGIN] = u.horizontalMarginDp
+            p[KEY_NOVEL_JUSTIFY] = u.justifyText
+            p[KEY_NOVEL_THEME] = u.theme
+            p[KEY_NOVEL_BRIGHTNESS] = u.customBrightness
+            p[KEY_NOVEL_VOL_KEYS] = u.volumeKeysEnabled
+            p[KEY_NOVEL_KEEP_SCREEN] = u.keepScreenOn
+        }
+    }
+
+    companion object {
+        fun normalizeServerUrl(raw: String): String {
+            val trimmed = raw.trim().trimEnd('/')
+            return if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+                trimmed
+            } else {
+                "https://$trimmed"
+            }
+        }
+
+        private val KEY_SERVER_URL = stringPreferencesKey("server_url")
+        private val KEY_API_TOKEN_ENC = stringPreferencesKey("api_token_enc")
+        private val KEY_CLIENT_ME_JSON = stringPreferencesKey("client_me_json")
+
+        private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
+        private val KEY_DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
+        private val KEY_COVER_DERIVED_COLOR = booleanPreferencesKey("cover_derived_color")
+
+        private val KEY_MANGA_MODE = stringPreferencesKey("manga_mode")
+        private val KEY_MANGA_CROP = booleanPreferencesKey("manga_crop")
+        private val KEY_MANGA_SPREADS = booleanPreferencesKey("manga_spreads")
+        private val KEY_MANGA_COVER_ALONE = booleanPreferencesKey("manga_cover_alone")
+        private val KEY_MANGA_SCALE = stringPreferencesKey("manga_scale")
+        private val KEY_MANGA_ZOOM_START = stringPreferencesKey("manga_zoom_start")
+        private val KEY_MANGA_TAP_ZONE = stringPreferencesKey("manga_tap_zone")
+        private val KEY_MANGA_TAP_INVERT = stringPreferencesKey("manga_tap_invert")
+        private val KEY_MANGA_VOL_KEYS = booleanPreferencesKey("manga_vol_keys")
+        private val KEY_MANGA_VOL_INV = booleanPreferencesKey("manga_vol_inv")
+        private val KEY_MANGA_BRIGHTNESS = intPreferencesKey("manga_brightness")
+        private val KEY_MANGA_WARM_TINT = booleanPreferencesKey("manga_warm_tint")
+        private val KEY_MANGA_WARM_ALPHA = floatPreferencesKey("manga_warm_alpha")
+        private val KEY_MANGA_GRAYSCALE = booleanPreferencesKey("manga_grayscale")
+        private val KEY_MANGA_INVERT = booleanPreferencesKey("manga_invert")
+        private val KEY_MANGA_KEEP_SCREEN = booleanPreferencesKey("manga_keep_screen")
+        private val KEY_MANGA_WEBTOON_PAD = intPreferencesKey("manga_webtoon_pad")
+        private val KEY_MANGA_PAGE_IND = booleanPreferencesKey("manga_page_ind")
+
+        private val KEY_NOVEL_LAYOUT = stringPreferencesKey("novel_layout")
+        private val KEY_NOVEL_FONT = stringPreferencesKey("novel_font")
+        private val KEY_NOVEL_FONT_SIZE = floatPreferencesKey("novel_font_size")
+        private val KEY_NOVEL_LINE_HEIGHT = floatPreferencesKey("novel_line_height")
+        private val KEY_NOVEL_PARA_SPACE = floatPreferencesKey("novel_para_space")
+        private val KEY_NOVEL_MARGIN = floatPreferencesKey("novel_margin")
+        private val KEY_NOVEL_JUSTIFY = booleanPreferencesKey("novel_justify")
+        private val KEY_NOVEL_THEME = stringPreferencesKey("novel_theme")
+        private val KEY_NOVEL_BRIGHTNESS = intPreferencesKey("novel_brightness")
+        private val KEY_NOVEL_VOL_KEYS = booleanPreferencesKey("novel_vol_keys")
+        private val KEY_NOVEL_KEEP_SCREEN = booleanPreferencesKey("novel_keep_screen")
+    }
+}

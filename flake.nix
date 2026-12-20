@@ -22,44 +22,21 @@
           # (the blueprint's `libunrar`, used for RAR/CBR scanning). It carries
           # the unfree RARLab redistributable licence, so allow exactly that
           # package by name and nothing else.
-          allowUnfreePredicate = pkg: lib.getName pkg == "unrar";
+          allowUnfreePredicate =
+            pkg:
+            builtins.match "(unrar|android.*|platform.*|build-tools.*|cmdline-tools.*|sources.*|emulator.*|tools.*)"
+              (lib.getName pkg) != null;
+          # The Android SDK packages are distributed under Google's SDK licence.
+          android_sdk.accept_license = true;
         };
       };
 
-      # Packaging source allowlist: only what the build reads reaches the store
-      # copy. `references/` (local read-only clones), `target/`, the Nix caches
-      # and editor leftovers must never leak in. Same `cleanSourceWith` shape
-      # as references/ao3instance/flake.nix (admit whole trees, not just roots).
-      allowFiles = [
-        "Cargo.toml"
-        "Cargo.lock"
-        "clippy.toml"
-        "flake.nix"
-        "env.yaml.example"
-        "docs/api.md"
-      ];
-      allowTrees = [
-        "crates"
-        "nix"
-        "migrations_library"
-        "migrations_media"
-        "web"
-        "scripts"
-        "tests"
-      ];
-      underTree =
-        rel:
-        builtins.any (tree: rel == tree || lib.hasPrefix (tree + "/") rel) allowTrees;
-      src = lib.cleanSourceWith {
-        src = ./.;
-        filter =
-          path: type:
-          let
-            rel = lib.removePrefix (toString ./. + "/") (toString path);
-          in
-          (type == "directory" && (underTree rel || rel == "docs"))
-          || (type == "regular" && (builtins.elem rel allowFiles || underTree rel));
-      };
+      # Packaging source allowlist (keep server inputs free of local clones,
+      # build outputs, Nix caches and editor leftovers).
+      src = import ./server/nix/source.nix { root = ./.; inherit lib; };
+
+      # Android client package + SDK/toolchain shared with the dev shell.
+      mobileNix = import ./client/mobile/package.nix { inherit pkgs lib; };
 
       # Native build inputs shared by the package and the dev shell. clang and
       # libclang back bindgen for the C/C++ format libraries (MuPDF, DjVuLibre,
@@ -94,8 +71,9 @@
       # ---------------------------------------------------------------------
       # WASM client package (T4.1)
       # ---------------------------------------------------------------------
-      # `crates/luthesca-server/build.rs` embeds the zero-bundler web client at
-      # compile time. `web/` comes straight from `src`, but the wasm-bindgen
+      # `server/crates/luthesca-server/build.rs` embeds the zero-bundler web
+      # client at compile time. `client/web/` comes straight from `src`, but
+      # the wasm-bindgen
       # package is a build artifact (`scripts/build-wasm.sh`), so it is built
       # here with the exact tools pinned by the dev shell: nixpkgs rustc
       # (wasm32-unknown-unknown std), wasm-bindgen-cli 0.2.127 (matches the
@@ -106,10 +84,12 @@
       # deterministic manifest.json the embedded client serves).
       wasmAssets = pkgs.rustPlatform.buildRustPackage {
         pname = "luthesca-wasm-assets";
-        version = (lib.importTOML ./Cargo.toml).workspace.package.version;
+        version = (lib.importTOML ./server/Cargo.toml).workspace.package.version;
 
         inherit src;
-        cargoLock.lockFile = ./Cargo.lock;
+        cargoLock.lockFile = ./server/Cargo.lock;
+        # The Cargo workspace moved under `server/` in the monorepo layout.
+        cargoRoot = "server";
 
         nativeBuildInputs =
           (with pkgs; [
@@ -153,22 +133,24 @@
       # Absolute store paths keep the build independent of the unpacked tree.
       luthesca-server = pkgs.rustPlatform.buildRustPackage {
         pname = "luthesca-server";
-        version = (lib.importTOML ./Cargo.toml).workspace.package.version;
+        version = (lib.importTOML ./server/Cargo.toml).workspace.package.version;
 
         inherit src;
 
-        cargoLock.lockFile = ./Cargo.lock;
+        cargoLock.lockFile = ./server/Cargo.lock;
+        # The Cargo workspace moved under `server/` in the monorepo layout.
+        cargoRoot = "server";
 
         # Host package builds only the server; the theme/wasm crates belong to
         # the wasm32 frontend pipeline, not to the server derivation.
-        buildAndTestSubdir = "crates/luthesca-server";
+        buildAndTestSubdir = "server/crates/luthesca-server";
 
         inherit nativeBuildInputs buildInputs;
 
         LIBCLANG_PATH = libclangPath;
 
-        # T4.1 embedded-asset contract (crates/luthesca-server/build.rs).
-        LUTHESCA_WEB_DIR = "${src}/web";
+        # T4.1 embedded-asset contract (server/crates/luthesca-server/build.rs).
+        LUTHESCA_WEB_DIR = "${src}/client/web";
         LUTHESCA_WASM_PKG_DIR = "${wasmAssets}";
         LUTHESCA_GIT_REV = self.shortRev or self.dirtyShortRev or "dev";
 
@@ -620,10 +602,12 @@
     {
       packages.${system} = {
         default = luthesca-server;
+        server = luthesca-server;
+        inherit (mobileNix) mobile;
         inherit luthesca-server wasmAssets;
       };
 
-      nixosModules.default = import ./nix/module.nix { inherit self; };
+      nixosModules.default = import ./server/nix/module.nix { inherit self; };
 
       checks.${system} = {
         # Systemd hardening / ownership contract of the module.
@@ -753,7 +737,7 @@
 
         # Same VM/hardening/shutdown evidence without the HTTP listener.
         "nixos-vm-lifecycle" = vmTest "luthesca-nixos-vm-lifecycle" vmLifecycleTestScript;
-      } // (import ./nix/checks-settings-syntax.nix { inherit pkgs lib evalModule; });
+      } // (import ./server/nix/checks-settings-syntax.nix { inherit pkgs lib evalModule; });
 
       devShells.${system}.default = pkgs.mkShell {
         nativeBuildInputs =
@@ -778,8 +762,13 @@
             curl
             jq
             python3
-          ]);
+          ])
+          ++ mobileNix.devShellInputs;
         inherit buildInputs;
+
+        ANDROID_HOME = mobileNix.androidHome;
+        ANDROID_SDK_ROOT = mobileNix.androidHome;
+        JAVA_HOME = "${pkgs.jdk17}";
 
         LIBCLANG_PATH = libclangPath;
         RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";

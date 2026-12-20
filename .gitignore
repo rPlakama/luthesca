@@ -15,6 +15,21 @@ env.yaml
 /.nix-cache/
 /.nix-state/
 
-# Crash dumps (headless Chromium / sandboxed tools)
-core
-core.*
+# Crash dumps (headless Chromium / sandboxed tools). Anchor these to the repo
+# root so source packages named `core/` (e.g. client/mobile/.../core) are not
+# silently ignored.
+/core
+/core.*
+
+# Monorepo build outputs
+/server/target/
+/client/mobile/.gradle/
+/client/mobile/.kotlin/
+/client/mobile/build/
+/client/mobile/app/build/
+/client/mobile/rust-core/target/
+/client/mobile/local.properties
+/client/mobile/.idea/
+/client/mobile/captures/
+/client/mobile/luthesca/
+/client/mobile/mihon/

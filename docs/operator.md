@@ -10,7 +10,7 @@ toolchain, `wasm32-unknown-unknown`, `wasm-bindgen`, `wasm-opt`, `fd`,
 OpenSSL, SQLite, MuPDF, DjVuLibre and libunrar. There is no Windows or macOS
 build, and no supported non-Nix build path.
 
-- Configuration reference: [`env.yaml.example`](../env.yaml.example)
+- Configuration reference: [`env.yaml.example`](../server/env.yaml.example)
 - Task/milestone tracker: [`InitialIMPL.md`](../InitialIMPL.md)
 
 ## Requirements
@@ -36,9 +36,9 @@ Development / first run from the repository:
 ```sh
 nix develop
 # built-in safe defaults, loopback only:
-cargo run -p luthesca-server
+cargo run --manifest-path server/Cargo.toml -p luthesca-server
 # or with an explicit config:
-cargo run -p luthesca-server -- --config /path/to/env.yaml
+cargo run --manifest-path server/Cargo.toml -p luthesca-server -- --config /path/to/env.yaml
 ```
 
 Release builds are packaged by the flake and verified (`nix build .#default`,
@@ -95,7 +95,7 @@ reports the offending key so a bad deploy fails fast.
 
 ### Reference
 
-Copy [`env.yaml.example`](../env.yaml.example) to a discovery location and
+Copy [`env.yaml.example`](../server/env.yaml.example) to a discovery location and
 edit it. The full annotated schema lives there; the tables below are the
 operator-level summary. Sizes are MiB unless stated.
 
@@ -602,7 +602,7 @@ migrations. Do not restore a newer data directory into an older binary.
 
 ## Running on NixOS
 
-The flake exposes a hardened module (`nix/module.nix`) with
+The flake exposes a hardened module (`server/nix/module.nix`) with
 `services.luthesca`:
 
 ```nix
@@ -845,7 +845,7 @@ like `SIGTERM` (graceful shutdown), not as a rescan trigger.
 | `systemctl stop` takes long | draining 15 s and checkpointing a large WAL | wait; `TimeoutStopSec=30`; an external poweroff still recovers consistently |
 | high RSS under load | mmap + caches + archive caches warm | inspect admin RSS, lower `unpacked_archive_cache_mib`/`pdf_tile_cache_mib`, restart |
 | covers/thumbnails missing but files readable | cache dir wiped or unwritable | correct `cache_dir` permissions; covers regenerate on demand |
-| library root under `/home` rejected by the module | hardened unit `ProtectHome=true`; `nix/module.nix` asserts home roots are unsupported | move the library to `/srv` or another non-home mount point |
+| library root under `/home` rejected by the module | hardened unit `ProtectHome=true`; `server/nix/module.nix` asserts home roots are unsupported | move the library to `/srv` or another non-home mount point |
 
 ## Upgrading
 

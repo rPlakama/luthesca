@@ -194,7 +194,7 @@ subpaths have more specific classifications:
 - `/api/v1/client/me` accepts any active key; `/health` is public.
 
 All route classification lives in
-[`server/api/scopes.rs`](../crates/luthesca-server/src/server/api/scopes.rs).
+[`server/api/scopes.rs`](../server/crates/luthesca-server/src/server/api/scopes.rs).
 New routes must be classified there; otherwise API keys receive `403`.
 
 ## Policy and limits
@@ -788,14 +788,14 @@ curl -sS -X PATCH "$LUTHESCA_URL/api/v1/admin/api/settings" \
 ## Source of truth
 
 - Scope catalogue, validation, and route classification:
-  [`crates/luthesca-server/src/server/api/scopes.rs`](../crates/luthesca-server/src/server/api/scopes.rs)
+  [`crates/luthesca-server/src/server/api/scopes.rs`](../server/crates/luthesca-server/src/server/api/scopes.rs)
 - Bearer authentication, policy, and rate limiting:
-  [`crates/luthesca-server/src/server/api/runtime.rs`](../crates/luthesca-server/src/server/api/runtime.rs)
+  [`crates/luthesca-server/src/server/api/runtime.rs`](../server/crates/luthesca-server/src/server/api/runtime.rs)
 - Personal key management and `/client/me`:
-  [`crates/luthesca-server/src/server/api/keys.rs`](../crates/luthesca-server/src/server/api/keys.rs)
+  [`crates/luthesca-server/src/server/api/keys.rs`](../server/crates/luthesca-server/src/server/api/keys.rs)
 - Admin policy and key oversight:
-  [`crates/luthesca-server/src/server/api/admin.rs`](../crates/luthesca-server/src/server/api/admin.rs)
+  [`crates/luthesca-server/src/server/api/admin.rs`](../server/crates/luthesca-server/src/server/api/admin.rs)
 - Schema (`api_keys`, `api_settings`, `work_likes`):
-  [`migrations_library/0009_api_keys.sql`](../migrations_library/0009_api_keys.sql)
+  [`migrations_library/0009_api_keys.sql`](../server/migrations_library/0009_api_keys.sql)
 - Integration coverage:
-  [`crates/luthesca-server/tests/api_keys.rs`](../crates/luthesca-server/tests/api_keys.rs)
+  [`crates/luthesca-server/tests/api_keys.rs`](../server/crates/luthesca-server/tests/api_keys.rs)

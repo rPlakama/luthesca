@@ -24,7 +24,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 
 const DEFAULT_NAV_TIMEOUT_MS = 30000;
 const DEFAULT_WAIT_TIMEOUT_MS = 15000;
-/** M3 resting surface tokens (web/css/tokens.css) used to assert the theme. */
+/** M3 resting surface tokens (client/web/css/tokens.css) used to assert the theme. */
 const RESTING_BACKGROUND = {
   light: "rgb(250, 248, 245)",
   dark: "rgb(20, 18, 24)",

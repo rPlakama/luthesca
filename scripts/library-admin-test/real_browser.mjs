@@ -4,7 +4,7 @@
  *
  * Drives the embedded Luthesca SPA served by a *real release binary* in headless
  * Chromium over CDP (no npm dependencies; reuses the committed zero-dependency
- * harness in `web/tests/audit-support.mjs`). Proves the UI half of the feature:
+ * harness in `client/web/tests/audit-support.mjs`). Proves the UI half of the feature:
  *
  *   - admin signs in through the real login form;
  *   - Admin -> Libraries & Scanner lists env.yaml (configured, read-only) and
@@ -35,7 +35,7 @@ import { fileURLToPath } from "node:url";
 
 import {
   CdpSession, HELPERS_EXPRESSION, PageDriver, sleep,
-} from "../../web/tests/audit-support.mjs";
+} from "../../client/web/tests/audit-support.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, "..", "..");

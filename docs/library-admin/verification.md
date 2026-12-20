@@ -300,7 +300,7 @@ is `RESULT: PASS` / `PASS: luthesca integration smoke — 3/3 gates green`.
 
 - **Severity: minor (cosmetic).** No data loss, no failing API, no blocking of
   any flow; the scan itself runs and its progress/completion reach the client.
-- **Where**: [`web/js/views/admin_libraries.js`](../../web/js/views/admin_libraries.js)
+- **Where**: [`web/js/views/admin_libraries.js`](../../client/web/js/views/admin_libraries.js)
   `triggerScan()` — after `await admin.scan(payload)` it unconditionally writes
   `hud.label.textContent = "Scan requested…"`.
 - **What happens**: the server accepts the scan (`202`) and a tiny library

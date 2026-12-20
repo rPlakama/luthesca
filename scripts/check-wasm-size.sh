@@ -140,8 +140,9 @@ skip() {
 }
 
 # --- locate the artifact ---------------------------------------------------
-# Preference order: the file the server actually embeds (web/ or screenshot
-# asset dir), then the wasm-bindgen staging copy, then the raw cargo output.
+# Preference order: the file the server actually embeds (client/web/ or
+# screenshot asset dir), then the wasm-bindgen staging copy, then the raw cargo
+# output.
 locate_wasm() {
     if [ -n "$explicit_wasm" ]; then
         [ -f "$explicit_wasm" ] && printf '%s\n' "$explicit_wasm"
@@ -150,28 +151,30 @@ locate_wasm() {
 
     candidates_file=$tmpdir/candidates.txt
     : >"$candidates_file"
+    workspace="$root/server"
+    web_root="$root/client/web"
     for candidate in \
-        "$root/crates/luthesca-wasm/pkg/luthesca_wasm_bg.wasm" \
-        "$root/web/assets/wasm/luthesca_wasm_bg.wasm" \
-        "$root/web/wasm/luthesca_wasm_bg.wasm" \
-        "$root/web/pkg/luthesca_wasm_bg.wasm" \
-        "$root/web/assets/luthesca_wasm_bg.wasm" \
-        "$root/crates/luthesca-server/assets/wasm/luthesca_wasm_bg.wasm" \
-        "$root/crates/luthesca-server/embedded/wasm/luthesca_wasm_bg.wasm" \
+        "$workspace/crates/luthesca-wasm/pkg/luthesca_wasm_bg.wasm" \
+        "$web_root/assets/wasm/luthesca_wasm_bg.wasm" \
+        "$web_root/wasm/luthesca_wasm_bg.wasm" \
+        "$web_root/pkg/luthesca_wasm_bg.wasm" \
+        "$web_root/assets/luthesca_wasm_bg.wasm" \
+        "$workspace/crates/luthesca-server/assets/wasm/luthesca_wasm_bg.wasm" \
+        "$workspace/crates/luthesca-server/embedded/wasm/luthesca_wasm_bg.wasm" \
         "$root/.nix-state/wasm-bindgen/luthesca_wasm_bg.wasm" \
         "$root/.nix-state/wasm-opt/luthesca_wasm_bg.wasm"; do
         printf '%s\n' "$candidate" >>"$candidates_file"
     done
     # Any pipeline-named artifact under the shipped trees (build scripts may
     # choose a content-hashed name). Skipped when zero-bundler output moves.
-    if [ -d "$root/web" ]; then
-        find "$root/web" -type f -name 'luthesca*wasm*.wasm' 2>/dev/null | sort >>"$candidates_file" || true
+    if [ -d "$web_root" ]; then
+        find "$web_root" -type f -name 'luthesca*wasm*.wasm' 2>/dev/null | sort >>"$candidates_file" || true
     fi
-    if [ -d "$root/crates/luthesca-server/assets" ]; then
-        find "$root/crates/luthesca-server/assets" -type f -name 'luthesca*wasm*.wasm' 2>/dev/null | sort >>"$candidates_file" || true
+    if [ -d "$workspace/crates/luthesca-server/assets" ]; then
+        find "$workspace/crates/luthesca-server/assets" -type f -name 'luthesca*wasm*.wasm' 2>/dev/null | sort >>"$candidates_file" || true
     fi
     # Raw cargo output last: correct bytes, but not bindgen-processed.
-    printf '%s\n' "$root/target/wasm32-unknown-unknown/release/luthesca_wasm.wasm" >>"$candidates_file"
+    printf '%s\n' "$workspace/target/wasm32-unknown-unknown/release/luthesca_wasm.wasm" >>"$candidates_file"
 
     if [ "$verbose" -eq 1 ]; then
         note "candidate artifacts:"
@@ -213,10 +216,10 @@ run_project_build() {
     fi
 
     command -v cargo >/dev/null 2>&1 || return 2
-    raw="$root/target/wasm32-unknown-unknown/release/luthesca_wasm.wasm"
+    raw="$root/server/target/wasm32-unknown-unknown/release/luthesca_wasm.wasm"
     note "artifact missing — cargo build --target wasm32-unknown-unknown --release -p luthesca-wasm"
     set +e
-    (cd "$root" && cargo build --target wasm32-unknown-unknown --release -p luthesca-wasm)
+    (cd "$root/server" && cargo build --target wasm32-unknown-unknown --release -p luthesca-wasm)
     build_rc=$?
     set -e
     if [ "$build_rc" -ne 0 ]; then
@@ -307,7 +310,7 @@ opt_applied=no
 opt_note=""
 
 # The zero-bundler pipeline (`scripts/build-wasm.sh`, T4.1) already runs
-# wasm-opt -Oz and writes the embedded `crates/luthesca-wasm/pkg/` artifact.
+# wasm-opt -Oz and writes the embedded `server/crates/luthesca-wasm/pkg/` artifact.
 # Only raw cargo output / bindgen staging needs optimising here; `--opt`
 # forces a re-run and `--no-opt` never touches the file.
 wasm_opt_bin=$(command -v wasm-opt 2>/dev/null || true)
