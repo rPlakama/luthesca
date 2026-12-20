@@ -1,9 +1,10 @@
 /**
  * Luthesca — Home dashboard with horizontal scrolling shelves.
  *
- * Composes the Home welcome header and two single-row horizontal shelves
- * ("Continue reading" and "Recently added") powered by `createShelf`, keeping
- * mobile and desktop card density consistent without vertical row wrapping.
+ * Composes the Home welcome header with one continue shelf per readable
+ * library, the external AO3 continue shelf and the "Recently added" shelf,
+ * all powered by `createShelf`, keeping mobile and desktop card density
+ * consistent without vertical row wrapping.
  *
  * No bundler, no framework, no inline handlers.
  */
@@ -23,7 +24,7 @@ import {
   svg,
 } from "./ui.js";
 
-const CONTINUE_FETCH_LIMIT = 24;
+const CONTINUE_FETCH_LIMIT = 200;
 const CONTINUE_LIMIT = 12;
 const RECENT_LIMIT = 16;
 
@@ -77,7 +78,7 @@ function ao3ContinueCard(item) {
   return card;
 }
 
-/** Render the Home dashboard: horizontal Continue reading + AO3 + Recently added shelves. */
+/** Render the Home dashboard: per-library Continue reading + AO3 + Recently added shelves. */
 export async function renderHome(ctx) {
   clear(ctx.root);
   const view = h("div", { class: "view" });
@@ -106,12 +107,31 @@ export async function renderHome(ctx) {
   page.append(header);
 
   const sections = h("div", { class: "view" });
-  const continueShelf = createShelf({
-    id: "continue",
-    title: "Continue reading",
-    subtitle: "Pick up where you left off",
-    icon: "book",
-  });
+  const accountLibraries = (Array.isArray(ctx.libraries) ? ctx.libraries : [])
+    .filter((library) => library && library.id && library.enabled !== false)
+    .map((library) => ({
+      id: String(library.id),
+      name: String(library.name || library.id),
+    }));
+  const continueShelves = accountLibraries.length > 0
+    ? accountLibraries.map((library) => ({
+        library,
+        shelf: createShelf({
+          id: `continue-${library.id}`,
+          title: `Continue reading (${library.name})`,
+          subtitle: "Pick up where you left off",
+          icon: "book",
+        }),
+      }))
+    : [{
+        library: null,
+        shelf: createShelf({
+          id: "continue",
+          title: "Continue reading",
+          subtitle: "Pick up where you left off",
+          icon: "book",
+        }),
+      }];
   const continueAo3Shelf = createShelf({
     id: "continue-ao3",
     title: "Continue reading (AO3)",
@@ -124,10 +144,14 @@ export async function renderHome(ctx) {
     subtitle: "Fresh scans from your libraries",
     icon: "plus",
   });
-  continueShelf.setHidden(true);
+  for (const { shelf } of continueShelves) shelf.setHidden(true);
   continueAo3Shelf.setHidden(true);
   recentShelf.setLoading(6, "Loading your catalog");
-  sections.append(continueShelf.element, continueAo3Shelf.element, recentShelf.element);
+  sections.append(
+    ...continueShelves.map(({ shelf }) => shelf.element),
+    continueAo3Shelf.element,
+    recentShelf.element,
+  );
 
   page.append(sections);
   view.append(page);
@@ -138,32 +162,44 @@ export async function renderHome(ctx) {
   const dispose = () => {
     if (disposed) return;
     disposed = true;
-    continueShelf.destroy();
+    for (const { shelf } of continueShelves) shelf.destroy();
     continueAo3Shelf.destroy();
     recentShelf.destroy();
   };
   ctx.onDispose?.(dispose);
 
   const ao3Enabled = Boolean(ctx.features?.ao3Enabled);
-  async function loadLocalContinue() {
+  let fallbackHistoryPromise = null;
+  function loadFallbackHistory() {
+    if (!fallbackHistoryPromise) {
+      fallbackHistoryPromise = api.history.list({ limit: CONTINUE_FETCH_LIMIT }, { signal: ctx.signal })
+        .then((raw) => normalizeHistory(raw).filter((entry) => !entry.isAo3));
+    }
+    return fallbackHistoryPromise;
+  }
+  async function loadContinueFor(libraryId) {
     try {
-      const res = await api.history.continueReading({ limit: CONTINUE_LIMIT }, { signal: ctx.signal });
+      const res = await api.history.continueReading(
+        { limit: CONTINUE_LIMIT, libraryId: libraryId || undefined },
+        { signal: ctx.signal },
+      );
       return res.works.slice(0, CONTINUE_LIMIT);
     } catch (error) {
       if (error?.name === "AbortError") throw error;
       if (error?.status !== 404 && error?.status !== 410) throw error;
       // Fallback for older servers or mock fixtures without `/history/continue`.
-      const raw = await api.history.list({ limit: CONTINUE_FETCH_LIMIT }, { signal: ctx.signal });
-      return normalizeHistory(raw)
-        .filter((entry) => !entry.isAo3)
+      const entries = await loadFallbackHistory();
+      return entries
+        .filter((entry) => !libraryId || entry.work?.libraryId === libraryId)
         .map((entry) => entry.work)
         .filter((work) => work && !work.progress?.completed)
         .slice(0, CONTINUE_LIMIT);
     }
   }
   try {
-    const [continueResult, ao3ContinueResult, recentResult] = await Promise.allSettled([
-      loadLocalContinue(),
+    const localResults = continueShelves.map(({ library }) => loadContinueFor(library?.id));
+    const results = await Promise.allSettled([
+      ...localResults,
       ao3Enabled
         ? api.ao3.continueReading({ limit: CONTINUE_LIMIT }, { signal: ctx.signal })
         : Promise.resolve(null),
@@ -171,17 +207,23 @@ export async function renderHome(ctx) {
     ]);
     if (disposed || ctx.signal?.aborted) return dispose;
 
-    const inProgress = continueResult.status === "fulfilled"
-      ? continueResult.value
-      : [];
+    let continueCount = 0;
+    const continueByLibrary = {};
+    continueShelves.forEach(({ library, shelf }, index) => {
+      const result = results[index];
+      const works = result.status === "fulfilled" ? result.value : [];
+      continueCount += works.length;
+      if (works.length > 0) {
+        shelf.setHidden(false);
+        shelf.setItems(works.map((work) => workCard(work)));
+      } else {
+        shelf.setHidden(true);
+      }
+      if (library) continueByLibrary[library.id] = shelf.snapshot();
+    });
 
-    if (inProgress.length > 0) {
-      continueShelf.setHidden(false);
-      continueShelf.setItems(inProgress.map((work) => workCard(work)));
-    } else {
-      continueShelf.setHidden(true);
-    }
-
+    const ao3ContinueResult = results[continueShelves.length];
+    const recentResult = results[continueShelves.length + 1];
     const ao3Items = ao3Enabled && ao3ContinueResult.status === "fulfilled" && ao3ContinueResult.value
       ? pickList(ao3ContinueResult.value, ["works", "items", "entries", "continue"]).slice(0, CONTINUE_LIMIT)
       : [];
@@ -222,11 +264,19 @@ export async function renderHome(ctx) {
 
     ctx.debug?.patch("home", {
       ready: true,
-      continueCount: inProgress.length,
+      continueCount,
+      continueByLibraryCounts: Object.fromEntries(
+        continueShelves
+          .filter(({ library }) => library)
+          .map(({ library, shelf }) => [library.id, shelf.snapshot().count]),
+      ),
       continueAo3Count: ao3Items.length,
       recentCount: recentResult.status === "fulfilled" ? Math.min(RECENT_LIMIT, (recentResult.value?.works ?? []).length) : 0,
       shelves: {
-        continue: continueShelf.snapshot(),
+        ...(continueShelves.some(({ library }) => !library)
+          ? { continue: continueShelves[0].shelf.snapshot() }
+          : {}),
+        continueByLibrary,
         continueAo3: continueAo3Shelf.snapshot(),
         recent: recentShelf.snapshot(),
       },

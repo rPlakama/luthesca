@@ -31,8 +31,16 @@ fn sanitizer_keeps_only_typographic_inline_styles() {
         r#"<p style="text-align: center; position: fixed; background: url(x)">△▼△</p><p align="CENTER">x</p><p align="evil">y</p>"#,
     );
     assert!(clean.contains(r#"style="text-align:center;""#), "{clean}");
-    let rich = sanitize_html(r#"<p style="text-indent:0;margin:1em 0;color:#00b0f0;font-size:1.5em;text-transform:uppercase">x</p>"#);
-    for needle in ["text-indent:0", "margin:1em 0", "color:#00b0f0", "font-size:1.5em", "text-transform:uppercase"] {
+    let rich = sanitize_html(
+        r#"<p style="text-indent:0;margin:1em 0;color:#00b0f0;font-size:1.5em;text-transform:uppercase">x</p>"#,
+    );
+    for needle in [
+        "text-indent:0",
+        "margin:1em 0",
+        "color:#00b0f0",
+        "font-size:1.5em",
+        "text-transform:uppercase",
+    ] {
         assert!(rich.contains(needle), "{needle} dropped: {rich}");
     }
     assert!(!clean.contains("position"), "{clean}");

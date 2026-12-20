@@ -21,7 +21,7 @@ use super::ao3::FeaturesView;
 use super::middleware::ClientIp;
 use super::services::Services;
 use super::{ApiError, AppState, middleware};
-use crate::crypto::{self, AAD_SESSION_CSRF, SecretKey, SecretString};
+use crate::crypto::{self, AAD_SESSION_CSRF, SecretString};
 use crate::db::Databases;
 
 /// Precomputed valid `scrypt` hash for the timing-guard path. It is not a
@@ -125,7 +125,10 @@ impl Serialize for Account {
     }
 }
 
-/// One resolved browser session plus its account.
+mod api_keys;
+pub use api_keys::ApiKeyAuth;
+
+/// One resolved browser session or API key plus its account.
 #[derive(Clone)]
 pub struct SessionContext {
     pub account: Account,
@@ -133,19 +136,8 @@ pub struct SessionContext {
     pub expires_at: i64,
     /// AES-256-GCM ciphertext of the per-session CSRF secret.
     csrf_secret_enc: String,
-}
-
-impl SessionContext {
-    /// Decrypts the per-session CSRF secret for constant-time comparison with
-    /// the `X-Luthesca-CSRF` request header.
-    ///
-    /// # Errors
-    ///
-    /// Fails (`500`) when the stored ciphertext no longer authenticates.
-    pub fn csrf_secret(&self, key: &SecretKey) -> Result<SecretString, ApiError> {
-        key.decrypt(AAD_SESSION_CSRF, &self.csrf_secret_enc)
-            .map_err(|error| ApiError::crypto("decrypt session csrf secret", error))
-    }
+    /// Present when the request authenticated with a Bearer API key.
+    pub api_key: Option<ApiKeyAuth>,
 }
 
 /// The `/health`, `/api/v1/setup` and `/api/v1/auth/*` routes.
@@ -205,10 +197,10 @@ struct MeResponse {
 }
 
 #[derive(Debug, Serialize)]
-struct LibraryView {
-    id: String,
-    name: String,
-    media_type: String,
+pub(crate) struct LibraryView {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) media_type: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -509,6 +501,7 @@ pub async fn load_session(
         token_hash,
         expires_at,
         csrf_secret_enc,
+        api_key: None,
     }))
 }
 
@@ -643,7 +636,7 @@ pub(crate) async fn needs_setup(state: &AppState) -> Result<bool, ApiError> {
 
 /// The enabled library roots visible to `account`: all of them for an admin,
 /// only explicit `can_read` grants otherwise.
-async fn libraries_for_account(
+pub(crate) async fn libraries_for_account(
     state: &AppState,
     account: &Account,
 ) -> Result<Vec<LibraryView>, ApiError> {
@@ -693,7 +686,7 @@ where
     })
 }
 
-fn account_from_row(row: &SqliteRow) -> Result<Account, ApiError> {
+pub(crate) fn account_from_row(row: &SqliteRow) -> Result<Account, ApiError> {
     let role_text: String = decode(row, "role")?;
     let Some(role) = Role::from_db(&role_text) else {
         tracing::error!(role = %role_text, "account row carries an unknown role");

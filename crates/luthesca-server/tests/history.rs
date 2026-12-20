@@ -704,3 +704,154 @@ async fn continue_reading_advances_completed_series_chapters_and_drops_finished_
         "finishing the last chapter drops the series from Resume"
     );
 }
+
+#[tokio::test]
+async fn continue_reading_scopes_to_one_readable_library() {
+    let app = TestApp::new().await;
+    let admin = bootstrap_admin(&app).await;
+    insert_library(&app, "lib-a", "Novels", &[]).await;
+    insert_library(&app, "lib-b", "Manga", &[]).await;
+    insert_work(
+        &app,
+        &FixtureWork {
+            id: "w-novel",
+            library_id: "lib-a",
+            title: "Novel One",
+            media_type: "novel",
+            ..Default::default()
+        },
+    )
+    .await;
+    insert_work(
+        &app,
+        &FixtureWork {
+            id: "w-manga",
+            library_id: "lib-b",
+            title: "Manga One",
+            media_type: "manga",
+            ..Default::default()
+        },
+    )
+    .await;
+
+    assert_eq!(
+        put_progress(
+            &app,
+            &admin,
+            "w-novel",
+            &json!({"chapter_idx": 1, "pct": 0.25}),
+        )
+        .await
+        .status,
+        StatusCode::OK
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    assert_eq!(
+        put_progress(
+            &app,
+            &admin,
+            "w-manga",
+            &json!({"chapter_idx": 1, "pct": 0.5}),
+        )
+        .await
+        .status,
+        StatusCode::OK
+    );
+
+    let all = call(&app, get("/api/v1/history/continue", Some(&admin.cookie))).await;
+    assert_eq!(all.status, StatusCode::OK, "{:?}", all.body);
+    let all_body = all.json();
+    let all_ids: Vec<&str> = all_body["works"]
+        .as_array()
+        .expect("works array")
+        .iter()
+        .map(|work| work["id"].as_str().expect("id"))
+        .collect();
+    assert_eq!(all_ids, vec!["w-manga", "w-novel"]);
+
+    let novels = call(
+        &app,
+        get(
+            "/api/v1/history/continue?library_id=lib-a",
+            Some(&admin.cookie),
+        ),
+    )
+    .await;
+    assert_eq!(novels.status, StatusCode::OK, "{:?}", novels.body);
+    let novels_body = novels.json();
+    let novel_ids: Vec<&str> = novels_body["works"]
+        .as_array()
+        .expect("works array")
+        .iter()
+        .map(|work| work["id"].as_str().expect("id"))
+        .collect();
+    assert_eq!(novel_ids, vec!["w-novel"]);
+
+    let manga = call(
+        &app,
+        get(
+            "/api/v1/history/continue?library_id=lib-b",
+            Some(&admin.cookie),
+        ),
+    )
+    .await;
+    assert_eq!(manga.status, StatusCode::OK, "{:?}", manga.body);
+    let manga_body = manga.json();
+    let manga_ids: Vec<&str> = manga_body["works"]
+        .as_array()
+        .expect("works array")
+        .iter()
+        .map(|work| work["id"].as_str().expect("id"))
+        .collect();
+    assert_eq!(manga_ids, vec!["w-manga"]);
+
+    let unknown = call(
+        &app,
+        get(
+            "/api/v1/history/continue?library_id=lib-missing",
+            Some(&admin.cookie),
+        ),
+    )
+    .await;
+    assert_eq!(unknown.status, StatusCode::FORBIDDEN);
+
+    let alice = fixture_user(&app, "alice", "password123", &["lib-a"]).await;
+    assert_eq!(
+        put_progress(
+            &app,
+            &alice,
+            "w-novel",
+            &json!({"chapter_idx": 1, "pct": 0.25}),
+        )
+        .await
+        .status,
+        StatusCode::OK
+    );
+    let alice_own = call(
+        &app,
+        get(
+            "/api/v1/history/continue?library_id=lib-a",
+            Some(&alice.cookie),
+        ),
+    )
+    .await;
+    assert_eq!(alice_own.status, StatusCode::OK, "{:?}", alice_own.body);
+    let alice_body = alice_own.json();
+    let alice_ids: Vec<&str> = alice_body["works"]
+        .as_array()
+        .expect("works array")
+        .iter()
+        .map(|work| work["id"].as_str().expect("id"))
+        .collect();
+    assert_eq!(alice_ids, vec!["w-novel"]);
+
+    let alice_forbidden = call(
+        &app,
+        get(
+            "/api/v1/history/continue?library_id=lib-b",
+            Some(&alice.cookie),
+        ),
+    )
+    .await;
+    assert_eq!(alice_forbidden.status, StatusCode::FORBIDDEN);
+}

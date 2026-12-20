@@ -40,7 +40,7 @@
 .series-work__meta { color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-typescale-body-small); }
 .series-work__cue {
   flex: none; inline-size: 18px; block-size: 18px; color: var(--md-sys-color-on-surface-variant);
-  transition: transform var(--md-sys-motion-short-4, 180ms) ease;
+  transition: transform var(--md-sys-motion-duration-short4, 200ms) var(--md-sys-motion-easing-standard);
 }
 .series-work-item.is-expanded .series-work__cue { transform: rotate(180deg); }
 .series-work__read-toggle.is-read,
@@ -132,7 +132,7 @@ button.manga-reader__counter:hover {
   inline-size: 40px; block-size: 40px; border-radius: var(--md-sys-shape-full);
   border: 2px solid transparent; padding: 0; cursor: pointer;
   background: var(--seed-swatch-color, var(--md-sys-color-primary));
-  color: #ffffff; transition: transform 140ms ease, border-color 140ms ease;
+  color: #ffffff; transition: transform var(--md-sys-motion-duration-short3) var(--md-sys-motion-easing-standard), border-color var(--md-sys-motion-duration-short3) var(--md-sys-motion-easing-standard);
 }
 .theme-seed-swatch[aria-pressed="true"] {
   border-color: var(--md-sys-color-on-surface);
@@ -343,7 +343,7 @@ button.manga-reader__counter:hover {
   justify-content: space-between;
   gap: var(--space-3, 12px);
   padding: var(--space-3, 12px);
-  border-radius: var(--radius-md, 12px);
+  border-radius: var(--md-sys-shape-md);
   background: var(--md-sys-color-surface-container-low);
   border: 1px solid var(--md-sys-color-outline-variant);
 }
@@ -524,7 +524,7 @@ dialog.dialog.meta-review-dialog {
   padding: 10px 14px;
   border-radius: var(--md-sys-shape-md, 12px);
   background: var(--md-sys-color-surface-container-low);
-  transition: background var(--md-sys-motion-short-3, 150ms) ease;
+  transition: background var(--md-sys-motion-duration-short3, 150ms) var(--md-sys-motion-easing-standard);
 }
 
 .meta-review-row:hover {
@@ -539,7 +539,7 @@ dialog.dialog.meta-review-dialog {
   padding: 10px 14px;
   border-radius: var(--md-sys-shape-md, 12px);
   background: var(--md-sys-color-surface-container-low);
-  transition: background var(--md-sys-motion-short-3, 150ms) ease;
+  transition: background var(--md-sys-motion-duration-short3, 150ms) var(--md-sys-motion-easing-standard);
 }
 
 .meta-review-queue-row:hover {

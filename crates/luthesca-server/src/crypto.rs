@@ -10,12 +10,9 @@ use std::sync::Arc;
 use std::thread::sleep;
 use std::time::Duration;
 
-use openssl::hash::MessageDigest;
 use openssl::memcmp;
 use openssl::pkcs5;
-use openssl::pkey::PKey;
 use openssl::rand::rand_bytes;
-use openssl::sign::Signer;
 use openssl::symm::{Cipher, decrypt_aead, encrypt_aead};
 use tokio::sync::Semaphore;
 
@@ -36,6 +33,11 @@ pub const AAD_SESSION_CSRF: &[u8] = b"luthesca/session-csrf";
 /// Purpose AAD for encrypted upstream credentials (C.1 `ao3instance` tokens).
 pub const AAD_EXT_CRED: &[u8] = b"luthesca/ext-cred";
 const SESSION_PEPPER_LABEL: &[u8] = b"luthesca/session-pepper";
+
+mod api_keys;
+mod hmac;
+pub use api_keys::{ApiKeyPepper, GeneratedApiKey, generate_api_key};
+use hmac::hmac_sha256;
 
 /// `$osl-scrypt$ln=15,r=8,p=1$<salt_hex>$<dk_hex>`: the only accepted v1 format.
 const HASH_PREFIX: &str = "$osl-scrypt$";
@@ -219,18 +221,6 @@ impl SessionPepper {
         let encoded = hex_encode(&mac);
         wipe_bytes(&mut mac);
         Ok(encoded)
-    }
-}
-
-fn hmac_sha256(key: &[u8], message: &[u8]) -> Result<[u8; KEY_LEN], CryptoError> {
-    let pkey = PKey::hmac(key)?;
-    let mut signer = Signer::new(MessageDigest::sha256(), &pkey)?;
-    signer.update(message)?;
-    let mut mac = [0u8; KEY_LEN];
-    if signer.sign(&mut mac)? == KEY_LEN {
-        Ok(mac)
-    } else {
-        Err(CryptoError::Crypto("unexpected HMAC length".into()))
     }
 }
 

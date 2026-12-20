@@ -2,7 +2,6 @@
 references/
 ao3instance/
 otwarchive/
-.agents/
 skills-lock.json
 
 # Build & local runtime artifacts

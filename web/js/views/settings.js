@@ -16,6 +16,7 @@
  */
 
 import { api } from "../api.js";
+import { createApiAccessCard } from "./settings_api.js";
 import {
   button,
   clear,
@@ -407,6 +408,11 @@ export async function renderSettings(ctx) {
   );
   account.body.append(accountInfo, accountActions);
   grid.append(account.element);
+
+  /* --------------------------------------------------------------------- */
+  /* API access                                                            */
+  /* --------------------------------------------------------------------- */
+  grid.append(createApiAccessCard(ctx));
 
   /* --------------------------------------------------------------------- */
   /* About                                                                 */

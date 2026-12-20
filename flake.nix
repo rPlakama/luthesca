@@ -36,6 +36,7 @@
         "clippy.toml"
         "flake.nix"
         "env.yaml.example"
+        "docs/api.md"
       ];
       allowTrees = [
         "crates"
@@ -56,7 +57,7 @@
           let
             rel = lib.removePrefix (toString ./. + "/") (toString path);
           in
-          (type == "directory" && underTree rel)
+          (type == "directory" && (underTree rel || rel == "docs"))
           || (type == "regular" && (builtins.elem rel allowFiles || underTree rel));
       };
 

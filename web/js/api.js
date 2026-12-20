@@ -504,7 +504,7 @@ export const collections = {
 export const history = {
   list: (params = {}, opts = {}) => requestData("/history", { ...opts, query: { limit: params.limit } }),
   async continueReading(params = {}, opts = {}) {
-    const data = await requestData("/history/continue", { ...opts, query: { limit: params.limit } });
+    const data = await requestData("/history/continue", { ...opts, query: { limit: params.limit, library_id: params.libraryId } });
     return {
       works: pickList(data, ["works", "items"]).map(normalizeWork).filter(Boolean),
     };

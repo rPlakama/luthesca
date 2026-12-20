@@ -51,6 +51,7 @@ use axum::routing::get;
 
 pub mod admin;
 pub mod ao3;
+pub mod api;
 pub mod assets;
 pub mod auth;
 pub mod catalog;
@@ -70,7 +71,7 @@ pub use auth::{Account, Admin, Authenticated, Role, SessionContext, can_read_lib
 pub use services::Services;
 
 use crate::config::Config;
-use crate::crypto::{PasswordHasher, SecretKey, SessionPepper};
+use crate::crypto::{ApiKeyPepper, PasswordHasher, SecretKey, SessionPepper};
 use crate::db::Databases;
 
 /// Name of the browser session cookie (S6).
@@ -96,10 +97,14 @@ pub struct AppState {
     pub key: Arc<SecretKey>,
     /// `HMAC-SHA256(key, "luthesca/session-pepper")`: stores only token hashes.
     pub session_pepper: Arc<SessionPepper>,
+    /// `HMAC-SHA256(key, "luthesca/api-key-pepper")`: stores only API-key hashes.
+    pub api_key_pepper: Arc<ApiKeyPepper>,
     /// Bounded OpenSSL `scrypt` hasher (`security.max_concurrent_kdf`).
     pub password_hasher: PasswordHasher,
     /// Per-IP + per-username login sliding-window limiter.
     pub login_limiter: Arc<middleware::LoginRateLimiter>,
+    /// Per-key + per-IP API request sliding-window limiter.
+    pub api_rate_limiter: Arc<api::runtime::ApiRateLimiter>,
 }
 
 impl AppState {
@@ -121,6 +126,9 @@ impl AppState {
         let session_pepper = secret_key
             .derive_session_pepper()
             .context("failed to derive the session-token pepper")?;
+        let api_key_pepper = secret_key
+            .derive_api_key_pepper()
+            .context("failed to derive the API-key pepper")?;
         let password_hasher = PasswordHasher::new(config.security.max_concurrent_kdf as usize);
         let login_limiter =
             middleware::LoginRateLimiter::new(config.security.login_rate_limit_per_min);
@@ -129,8 +137,10 @@ impl AppState {
             databases,
             key: Arc::new(secret_key),
             session_pepper: Arc::new(session_pepper),
+            api_key_pepper: Arc::new(api_key_pepper),
             password_hasher,
             login_limiter: Arc::new(login_limiter),
+            api_rate_limiter: Arc::new(api::runtime::ApiRateLimiter::default()),
         })
     }
 }
@@ -149,6 +159,15 @@ pub enum ApiError {
     /// Authenticated, but the account lacks the required role.
     #[error("forbidden")]
     Forbidden,
+    /// The API key lacks the scope required by this route.
+    #[error("api key lacks the required scope")]
+    InsufficientScope,
+    /// API-key authentication is disabled by administrator policy.
+    #[error("api access is disabled")]
+    ApiDisabled,
+    /// Key creation is disabled for this account's role by policy.
+    #[error("api key creation is disabled")]
+    ApiKeysDisabled,
     /// The request came from a cross-origin context (`Origin` mismatch).
     #[error("cross-origin request blocked")]
     CrossOriginBlocked,
@@ -229,6 +248,9 @@ impl ApiError {
         match self {
             Self::Unauthorized => "unauthorized",
             Self::Forbidden => "forbidden",
+            Self::InsufficientScope => "insufficient_scope",
+            Self::ApiDisabled => "api_disabled",
+            Self::ApiKeysDisabled => "api_keys_disabled",
             Self::CrossOriginBlocked => "cross_origin_blocked",
             Self::CsrfRejected => "csrf_rejected",
             Self::BadRequest(_) => "invalid_request",
@@ -255,9 +277,12 @@ impl ApiError {
     pub fn status(&self) -> StatusCode {
         match self {
             Self::Unauthorized => StatusCode::UNAUTHORIZED,
-            Self::Forbidden | Self::CrossOriginBlocked | Self::CsrfRejected => {
-                StatusCode::FORBIDDEN
-            }
+            Self::Forbidden
+            | Self::InsufficientScope
+            | Self::CrossOriginBlocked
+            | Self::CsrfRejected
+            | Self::ApiKeysDisabled => StatusCode::FORBIDDEN,
+            Self::ApiDisabled => StatusCode::SERVICE_UNAVAILABLE,
             Self::RegistrationDisabled => StatusCode::FORBIDDEN,
             Self::BadRequest(_) => StatusCode::BAD_REQUEST,
             Self::InvalidLibrary(_) | Self::InvalidLibraryPath(_) => StatusCode::BAD_REQUEST,
@@ -327,6 +352,7 @@ pub fn api_router() -> Router<AppState> {
         .merge(ao3::router())
         .merge(metadata::router())
         .merge(events::router())
+        .merge(api::router())
 }
 
 /// Complete application router: API routes + the T2.2 mutating-request guard.

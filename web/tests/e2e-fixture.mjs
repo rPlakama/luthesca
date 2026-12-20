@@ -37,6 +37,7 @@ import {
   FIXTURE_PASSWORD_MIN_CHARS,
 } from "./e2e-fixture-support.mjs";
 import { handleSeriesRoutes } from "./e2e-fixture-series.mjs";
+import { handleHistoryContinueRoute } from "./e2e-fixture-history.mjs";
 import { handleAdminLibrariesRoutes, seedAdminLibraries } from "./e2e-fixture-admin-libraries.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -584,6 +585,9 @@ async function handleApi({ request, response, pathname, requestUrl, state, finis
   if (pathOnly === "/api/v1/history" && method === "DELETE") {
     state.history = state.history.filter((entry) => entry.account_id !== account.id);
     json(response, 200, { ok: true }); finish(200); return true;
+  }
+  if (pathOnly === "/api/v1/history/continue" && method === "GET") {
+    return handleHistoryContinueRoute({ requestUrl, response, state, account, finish });
   }
   const historyWorkMatch = pathOnly.match(/^\/api\/v1\/history\/([^/]+)$/);
   if (historyWorkMatch && method === "DELETE") {

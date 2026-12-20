@@ -58,6 +58,7 @@ scripts/                # WASM build, modularity, visual & E2E gates
 
 - Run all quality gates: `nix develop -c scripts/check-all.sh` (`fmt`, `clippy`, tests, modularity `< 800 LOC`/file, WASM size, headless visual audit).
 - [`docs/operator.md`](docs/operator.md) — configuration, systemd/NixOS, backups, troubleshooting.
+- [`docs/api.md`](docs/api.md) — API keys, scopes, endpoint reference, policy and rate limits.
 - [`env.yaml.example`](env.yaml.example) — annotated config schema.
 
 ## Special Thanks

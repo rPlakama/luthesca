@@ -147,7 +147,7 @@ html.manga-reader-open body {
   line-height: 1;
   cursor: text;
   /* Keep glyph metrics close to the rasterized PDF words. */
-  font-family: var(--md-sys-typescale-body-font, "Roboto", system-ui, sans-serif);
+  font-family: var(--md-sys-typescale-font-family, "Roboto", system-ui, sans-serif);
   font-weight: 400;
   letter-spacing: 0;
   pointer-events: auto;

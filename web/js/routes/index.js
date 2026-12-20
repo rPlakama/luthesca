@@ -104,6 +104,12 @@ export const ROUTES = [
     view: lazy(() => import("../views/settings.js"), "renderSettings"),
   },
   {
+    name: "api-docs",
+    path: "/api",
+    title: "API reference",
+    view: lazy(() => import("../views/api_docs.js"), "renderApiDocs"),
+  },
+  {
     name: "login",
     path: "/login",
     title: "Sign in",

@@ -98,33 +98,43 @@ export async function runHomeShelvesPhase({ page, check, fixture }) {
   await sleep(200);
   await ensureAdminSession(page);
 
-  // Seed 10 in-progress works so both Continue reading and Recently added
-  // overflow horizontally on Desktop 1440×900 (~6 visible cards per shelf).
+  // Seed up to 12 in-progress works per enabled library so each per-library
+  // Continue reading shelf overflows horizontally on Desktop 1440×900 (~6
+  // visible cards per shelf).
+  const expectedContinueShelves = fixture
+    ? fixture.state.libraries
+      .filter((library) => library.enabled !== 0 && library.enabled !== false)
+      .map((library) => ({ id: `continue-${library.id}`, name: library.name }))
+    : [];
   if (fixture) {
     const accountId = await page.evaluate("window.__luthesca.account?.id ?? null");
-    const works = fixture.state.works.slice(0, 10);
     const now = Date.now();
-    for (let index = 0; index < works.length; index += 1) {
-      const work = works[index];
-      work.progress = {
-        chapter_idx: 1,
-        page_idx: 0,
-        block_idx: 0,
-        char_offset: 0,
-        pct: 0.3 + index * 0.05,
-        completed: false,
-        updated_at: now - index * 60_000,
-      };
-      fixture.state.history = fixture.state.history.filter(
-        (entry) => !(entry.account_id === accountId && entry.work_id === work.id),
-      );
-      fixture.state.history.unshift({
-        id: fixture.state.history.length + 1,
-        account_id: accountId,
-        work_id: work.id,
-        chapter_idx: 1,
-        opened_at: now - index * 60_000,
-      });
+    let stamp = 0;
+    for (const library of fixture.state.libraries) {
+      if (library.enabled === 0 || library.enabled === false) continue;
+      const works = fixture.state.works.filter((work) => work.library_id === library.id).slice(0, 12);
+      for (const work of works) {
+        work.progress = {
+          chapter_idx: 1,
+          page_idx: 0,
+          block_idx: 0,
+          char_offset: 0,
+          pct: 0.3 + (stamp % 6) * 0.05,
+          completed: false,
+          updated_at: now - stamp * 60_000,
+        };
+        fixture.state.history = fixture.state.history.filter(
+          (entry) => !(entry.account_id === accountId && entry.work_id === work.id),
+        );
+        fixture.state.history.unshift({
+          id: fixture.state.history.length + 1,
+          account_id: accountId,
+          work_id: work.id,
+          chapter_idx: 1,
+          opened_at: now - stamp * 60_000,
+        });
+        stamp += 1;
+      }
     }
   }
 
@@ -133,15 +143,41 @@ export async function runHomeShelvesPhase({ page, check, fixture }) {
   await page.waitFor("window.__luthesca.state.debug.home?.ready === true", 15000, "home shelves hydrated");
   await sleep(220);
 
-  const contDesktop = await shelfMetrics(page, "continue");
-  const recentDesktop = await shelfMetrics(page, "recent");
+  const shelfDom = await page.evaluate(`(() => {
+    return [...document.querySelectorAll('[data-shelf-id^="continue-"]')]
+      .filter((element) => element.dataset.shelfId !== "continue-ao3")
+      .map((element) => ({
+        id: element.dataset.shelfId,
+        hidden: element.hidden,
+        title: element.querySelector(".section__title")?.textContent ?? "",
+      }));
+  })()`);
   check(
-    "Home Continue reading renders as a single horizontal scrolling shelf on Desktop",
-    Boolean(contDesktop) && !contDesktop.hidden && contDesktop.count >= 8
-      && contDesktop.singleRow && contDesktop.scrollWidth > contDesktop.clientWidth
-      && contDesktop.scrollableAttr === "true" && contDesktop.heightDelta <= 2,
-    JSON.stringify(contDesktop),
+    "Home renders one Continue reading shelf per readable library",
+    expectedContinueShelves.length > 1
+      && shelfDom.length === expectedContinueShelves.length
+      && expectedContinueShelves.every((expected) =>
+        shelfDom.some((entry) => entry.id === expected.id && entry.title.includes(expected.name))),
+    JSON.stringify({ expected: expectedContinueShelves, shelves: shelfDom }),
   );
+  const continueDesktop = {};
+  for (const expected of expectedContinueShelves) {
+    continueDesktop[expected.id] = await shelfMetrics(page, expected.id);
+  }
+  const mainContinueShelves = expectedContinueShelves.filter((expected) =>
+    (continueDesktop[expected.id]?.count ?? 0) >= 8);
+  check(
+    "Each populated Home library Continue reading shelf scrolls as a single horizontal row on Desktop",
+    mainContinueShelves.length >= 2
+      && mainContinueShelves.every(({ id }) => {
+        const metrics = continueDesktop[id];
+        return Boolean(metrics) && !metrics.hidden && metrics.singleRow
+          && metrics.scrollWidth > metrics.clientWidth
+          && metrics.scrollableAttr === "true" && metrics.heightDelta <= 2;
+      }),
+    JSON.stringify(continueDesktop),
+  );
+  const recentDesktop = await shelfMetrics(page, "recent");
   check(
     "Home Recently added renders as a single horizontal scrolling shelf on Desktop",
     Boolean(recentDesktop) && !recentDesktop.hidden && recentDesktop.count >= 12
@@ -216,7 +252,8 @@ export async function runHomeShelvesPhase({ page, check, fixture }) {
   await page.evaluate("window.dispatchEvent(new Event('resize'))");
   await sleep(320);
   const recentMobile = await shelfMetrics(page, "recent");
-  const contMobile = await shelfMetrics(page, "continue");
+  const mobileContinueId = mainContinueShelves[0]?.id ?? expectedContinueShelves[0]?.id ?? "continue";
+  const contMobile = await shelfMetrics(page, mobileContinueId);
   check(
     "Mobile Home shelves stay single-row (~148px cards) with a next-card peek and hidden desktop arrows",
     Boolean(recentMobile) && Boolean(contMobile)

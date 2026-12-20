@@ -38,16 +38,19 @@
 use std::collections::HashMap;
 
 use axum::body::Bytes;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Json, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sqlx::AssertSqlSafe;
 use sqlx::sqlite::SqliteConnection;
 
 use crate::formats::RenderPipeline;
 use crate::server::auth::Authenticated;
-use crate::server::catalog::{ProgressView, decode_progress, load_work};
+use crate::server::catalog::{
+    ProgressView, decode_progress, load_work, push_placeholders, readable_library_ids,
+};
 use crate::server::services::{decode, now_ms};
 use crate::server::{ApiError, AppState};
 
@@ -80,6 +83,107 @@ struct ProgressUpdate {
 #[derive(Debug, Serialize)]
 struct ProgressResponse {
     progress: ProgressView,
+}
+
+#[derive(Debug, Serialize)]
+pub(super) struct ProgressGetResponse {
+    progress: Option<ProgressView>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(super) struct ProgressListQuery {
+    limit: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+struct ProgressListItem {
+    work_id: String,
+    work_title: String,
+    library_id: String,
+    #[serde(flatten)]
+    progress: ProgressView,
+}
+
+#[derive(Debug, Serialize)]
+pub(super) struct ProgressListResponse {
+    items: Vec<ProgressListItem>,
+}
+
+const PROGRESS_LIST_DEFAULT: i64 = 200;
+const PROGRESS_LIST_MAX: i64 = 500;
+
+/// `GET /api/v1/progress/{work_id}`: one work's current progress (or `null`).
+pub(super) async fn get_progress(
+    State(state): State<AppState>,
+    Authenticated(session): Authenticated,
+    Path(work_id): Path<String>,
+) -> Result<Json<ProgressGetResponse>, ApiError> {
+    let account = &session.account;
+    let _work = load_work(&state, account, &work_id).await?;
+    let row = sqlx::query(
+        "SELECT chapter_idx AS p_chapter_idx, page_idx AS p_page_idx, \
+         block_idx AS p_block_idx, char_offset AS p_char_offset, pct AS p_pct, \
+         total_pct AS p_total_pct, completed AS p_completed, \
+         finished_at AS p_finished_at, updated_at AS p_updated_at \
+         FROM reading_progress WHERE account_id = ?1 AND work_id = ?2",
+    )
+    .bind(&account.id)
+    .bind(&work_id)
+    .fetch_optional(&state.databases.library_read)
+    .await
+    .map_err(|error| ApiError::database("load reading progress", error))?;
+    let progress = match row {
+        Some(row) => decode_progress(&row)?,
+        None => None,
+    };
+    Ok(Json(ProgressGetResponse { progress }))
+}
+
+/// `GET /api/v1/progress`: recent progress across readable libraries.
+pub(super) async fn list_progress(
+    State(state): State<AppState>,
+    Authenticated(session): Authenticated,
+    Query(query): Query<ProgressListQuery>,
+) -> Result<Json<ProgressListResponse>, ApiError> {
+    let allowed = readable_library_ids(&state, &session.account).await?;
+    if allowed.is_empty() {
+        return Ok(Json(ProgressListResponse { items: Vec::new() }));
+    }
+    let limit = query
+        .limit
+        .unwrap_or(PROGRESS_LIST_DEFAULT)
+        .clamp(1, PROGRESS_LIST_MAX);
+    let mut sql = String::from(
+        "SELECT p.work_id, p.chapter_idx AS p_chapter_idx, p.page_idx AS p_page_idx, \
+         p.block_idx AS p_block_idx, p.char_offset AS p_char_offset, p.pct AS p_pct, \
+         p.total_pct AS p_total_pct, p.completed AS p_completed, \
+         p.finished_at AS p_finished_at, p.updated_at AS p_updated_at, \
+         w.title AS work_title, w.library_id \
+         FROM reading_progress p JOIN works w ON w.id = p.work_id \
+         WHERE p.account_id = ? AND w.library_id IN (",
+    );
+    push_placeholders(&mut sql, allowed.len());
+    sql.push_str(") ORDER BY p.updated_at DESC, p.work_id DESC LIMIT ?");
+    let mut statement = sqlx::query(AssertSqlSafe(sql)).bind(&session.account.id);
+    for library_id in &allowed {
+        statement = statement.bind(library_id);
+    }
+    let rows = statement
+        .bind(limit)
+        .fetch_all(&state.databases.library_read)
+        .await
+        .map_err(|error| ApiError::database("list reading progress", error))?;
+    let mut items = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let progress = decode_progress(row)?.ok_or(ApiError::Internal)?;
+        items.push(ProgressListItem {
+            work_id: decode(row, "work_id")?,
+            work_title: decode(row, "work_title")?,
+            library_id: decode(row, "library_id")?,
+            progress,
+        });
+    }
+    Ok(Json(ProgressListResponse { items }))
 }
 
 /// `DELETE /api/v1/progress/{work_id}`: clears reading progress (marks unread).

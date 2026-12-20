@@ -26,7 +26,7 @@ use axum::Router;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Json, Response};
-use axum::routing::{delete, get, patch, put};
+use axum::routing::{delete, get};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -45,18 +45,21 @@ const BOOKMARK_PAGE: i64 = 500;
 mod annotations;
 mod collections;
 mod history;
+mod likes;
 mod progress;
 
 /// The user-state routes.
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route("/api/v1/progress", get(progress::list_progress))
         .route(
             "/api/v1/progress/{work_id}",
-            put(progress::update_progress)
+            get(progress::get_progress)
+                .put(progress::update_progress)
                 .post(progress::update_progress)
                 .delete(progress::delete_progress),
         )
-        .route("/api/v1/prefs", patch(update_prefs))
+        .route("/api/v1/prefs", get(get_prefs).patch(update_prefs))
         .route(
             "/api/v1/bookmarks",
             get(list_bookmarks)
@@ -67,6 +70,7 @@ pub fn router() -> Router<AppState> {
         .merge(annotations::router())
         .merge(collections::router())
         .merge(history::router())
+        .merge(likes::router())
 }
 
 // ---------------------------------------------------------------------------
@@ -76,6 +80,13 @@ pub fn router() -> Router<AppState> {
 #[derive(Debug, Serialize)]
 struct PrefsResponse {
     prefs: Value,
+}
+
+/// `GET /api/v1/prefs`: current account preferences.
+async fn get_prefs(Authenticated(session): Authenticated) -> Result<Json<PrefsResponse>, ApiError> {
+    Ok(Json(PrefsResponse {
+        prefs: session.account.prefs,
+    }))
 }
 
 /// `PATCH /api/v1/prefs`: deep-merge theme/typography knobs into `prefs_json`.

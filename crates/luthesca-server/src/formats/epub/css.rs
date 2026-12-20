@@ -280,7 +280,10 @@ pub(crate) fn sanitize_declarations(body: &str, base_dir: &str, is_root: bool) -
         if prop == "position" && (val_lower.contains("fixed") || val_lower.contains("sticky")) {
             continue;
         }
-        if matches!(prop.as_str(), "z-index" | "cursor" | "behavior" | "-moz-binding") {
+        if matches!(
+            prop.as_str(),
+            "z-index" | "cursor" | "behavior" | "-moz-binding"
+        ) {
             continue;
         }
         if is_root

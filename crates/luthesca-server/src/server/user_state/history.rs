@@ -20,8 +20,8 @@ use sqlx::sqlite::{SqliteConnection, SqliteRow};
 use crate::server::auth::Authenticated;
 use crate::server::catalog::keyset::SERIES_ORDER_KEY_SQL;
 use crate::server::catalog::{
-    ProgressView, WorkSummary, build_summaries, cover_url, decode_progress, push_placeholders,
-    readable_library_ids, series::next_unread_work_after,
+    ProgressView, WorkSummary, build_summaries, cover_url, decode_progress, is_library_readable,
+    push_placeholders, readable_library_ids, series::next_unread_work_after,
 };
 use crate::server::services::{Services, decode, decode_opt};
 use crate::server::{ApiError, AppState};
@@ -50,6 +50,12 @@ struct ContinueReadingResponse {
 #[derive(Debug, Default, Deserialize)]
 struct HistoryQuery {
     limit: Option<i64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct ContinueReadingQuery {
+    limit: Option<i64>,
+    library_id: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -303,13 +309,30 @@ async fn list_history(
 /// session first. When the most recently read work in a series is completed,
 /// resolves the next unread work in canonical series order so the series stays
 /// in Resume until its final chapter/volume is finished.
+///
+/// Optional `?library_id=` narrows the shelf to one readable library root so
+/// Home can render an independent Continue reading row per library without one
+/// busy library crowding the others out. An unreadable id is `403 forbidden`.
 async fn list_continue_reading(
     State(state): State<AppState>,
     Authenticated(session): Authenticated,
-    Query(query): Query<HistoryQuery>,
+    Query(query): Query<ContinueReadingQuery>,
 ) -> Result<Json<ContinueReadingResponse>, ApiError> {
     let limit = history_limit(query.limit);
-    let allowed = readable_library_ids(&state, &session.account).await?;
+    let allowed = match query
+        .library_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    {
+        Some(library_id) => {
+            if !is_library_readable(&state, &session.account, library_id).await? {
+                return Err(ApiError::Forbidden);
+            }
+            vec![library_id.to_owned()]
+        }
+        None => readable_library_ids(&state, &session.account).await?,
+    };
     if allowed.is_empty() {
         return Ok(Json(ContinueReadingResponse { works: Vec::new() }));
     }

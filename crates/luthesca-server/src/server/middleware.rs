@@ -42,7 +42,7 @@ use axum::response::{IntoResponse, Response};
 use parking_lot::Mutex;
 
 use super::auth;
-use super::{ApiError, AppState, CSRF_HEADER, SESSION_COOKIE};
+use super::{ApiError, AppState, CSRF_HEADER, SESSION_COOKIE, api};
 use crate::config::CookieSecure;
 use crate::crypto::constant_time_eq;
 
@@ -73,6 +73,42 @@ pub async fn guard_mutations(
     mut request: Request,
     next: Next,
 ) -> Response {
+    // Bearer API-key requests are explicitly non-browser credentials: no
+    // cookie/CSRF or Origin checks apply, but the key is authenticated and
+    // scope-checked before any handler can run.
+    if request.headers().contains_key(header::AUTHORIZATION) {
+        if session_token_from_headers(request.headers()).is_some() {
+            return ApiError::BadRequest(
+                "send either a bearer token or a session cookie, not both",
+            )
+            .into_response();
+        }
+        let token = match api::runtime::bearer_token(request.headers()) {
+            Ok(token) => token,
+            Err(error) => return error.into_response(),
+        };
+        let client_ip = client_ip_from(
+            &state,
+            request.headers(),
+            request.extensions().get::<ConnectInfo<SocketAddr>>(),
+        );
+        match api::runtime::authenticate_bearer(
+            &state,
+            &token,
+            &client_ip,
+            request.method(),
+            request.uri().path(),
+        )
+        .await
+        {
+            Ok(session) => {
+                request.extensions_mut().insert(session);
+                return next.run(request).await;
+            }
+            Err(error) => return error.into_response(),
+        }
+    }
+
     if matches!(
         *request.method(),
         Method::GET | Method::HEAD | Method::OPTIONS
@@ -351,16 +387,27 @@ impl FromRequestParts<AppState> for ClientIp {
 }
 
 fn client_ip(parts: &Parts, state: &AppState) -> String {
+    client_ip_from(
+        state,
+        &parts.headers,
+        parts.extensions.get::<ConnectInfo<SocketAddr>>(),
+    )
+}
+
+fn client_ip_from(
+    state: &AppState,
+    headers: &HeaderMap,
+    connect: Option<&ConnectInfo<SocketAddr>>,
+) -> String {
     if state.config.server.trust_proxy
-        && let Some(forwarded) = parts
-            .headers
+        && let Some(forwarded) = headers
             .get("x-forwarded-for")
             .and_then(|value| value.to_str().ok())
     {
         let first = forwarded.split(',').next().unwrap_or("").trim();
         return normalize_forwarded_ip(first);
     }
-    if let Some(connect) = parts.extensions.get::<ConnectInfo<SocketAddr>>() {
+    if let Some(connect) = connect {
         return connect.0.ip().to_string();
     }
     "unknown".to_owned()

@@ -267,7 +267,7 @@ export function grantedLibraries(account, state) {
   const granted = new Set(account.library_ids ?? []);
   return state.libraries
     .filter((library) => account.role === "admin" || granted.has(library.id))
-    .map((library) => ({ id: library.id, name: library.name, media_type: library.media_type }));
+    .map((library) => ({ id: library.id, name: library.name, media_type: library.media_type, enabled: library.enabled !== 0 && library.enabled !== false }));
 }
 
 /** Issue an HttpOnly session cookie + CSRF token (same shape as `create_session`). */
