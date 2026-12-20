@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -72,6 +73,7 @@ import dev.luthesca.mobile.core.network.dto.WorkSummaryDto
 import dev.luthesca.mobile.ui.components.ErrorRetryState
 import dev.luthesca.mobile.ui.components.ExpandableDescription
 import dev.luthesca.mobile.ui.components.ExpressiveLoadingState
+import dev.luthesca.mobile.ui.components.TagChipRow
 import dev.luthesca.mobile.ui.theme.LuthescaTheme
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -214,6 +216,15 @@ class WorkDetailViewModel @Inject constructor(
         }
     }
 
+    fun startTranslation() {
+        val work = _state.value.work ?: return
+        viewModelScope.launch {
+            runCatching { repository.translateLocalWork(work.id) }
+                .onSuccess { _state.update { it.copy(message = "Translation started") } }
+                .onFailure { err -> _state.update { it.copy(message = repository.formatError(err)) } }
+        }
+    }
+
     fun consumeMessage() {
         _state.update { it.copy(message = null) }
     }
@@ -244,7 +255,7 @@ fun WorkDetailScreen(
         viewModel.consumeMessage()
     }
 
-    val coverSeed = if (uiPrefs.coverDerivedColor) state.work?.seedColor() else null
+    val coverSeed = uiPrefs.effectiveSeedColor(state.work?.seedColor())
 
     LuthescaTheme(
         themeMode = uiPrefs.themeMode,
@@ -387,6 +398,11 @@ fun WorkDetailScreen(
                                 FilledTonalIconButton(onClick = { showCollectionSheet = true }) {
                                     Icon(Icons.Rounded.CollectionsBookmark, contentDescription = "Add to collection")
                                 }
+                                if (!work.isFixedPage) {
+                                    FilledTonalIconButton(onClick = viewModel::startTranslation) {
+                                        Icon(Icons.Rounded.Translate, contentDescription = "Translate work")
+                                    }
+                                }
                             }
                         }
 
@@ -418,20 +434,13 @@ fun WorkDetailScreen(
 
                         if (work.tags.isNotEmpty()) {
                             item(key = "tags", contentType = "tags") {
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    work.tags.forEach { tag ->
-                                        AssistChip(
-                                            onClick = {
-                                                val query = if (' ' in tag) "@\"$tag\"" else "@$tag"
-                                                onSearchTag(query)
-                                            },
-                                            label = { Text(tag) },
-                                        )
-                                    }
-                                }
+                                TagChipRow(
+                                    tags = work.tags,
+                                    onTagClick = { tag ->
+                                        val query = if (' ' in tag) "@\"$tag\"" else "@$tag"
+                                        onSearchTag(query)
+                                    },
+                                )
                             }
                         }
 

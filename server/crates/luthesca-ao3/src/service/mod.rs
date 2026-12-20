@@ -649,8 +649,17 @@ impl Ao3Service {
         }
 
         let cfg = self.ensure_enabled()?;
-        let path = format!("/works/{work_id}?view_adult=true&view_full_work=true");
-        let resp = self.fetch_get(account_id, &path).await?;
+        let full_path = format!("/works/{work_id}?view_adult=true&view_full_work=true");
+        let resp = match self.fetch_get(account_id, &full_path).await {
+            Ok(r) if r.status != 403 => r,
+            Ok(_) | Err(Ao3Error::BlockedByEdge { .. }) => {
+                // AO3 edge rules occasionally block `?view_full_work=true`; retry
+                // the standard single-chapter work URL before surfacing 403/502.
+                let fallback_path = format!("/works/{work_id}?view_adult=true");
+                self.fetch_get(account_id, &fallback_path).await?
+            }
+            Err(err) => return Err(err),
+        };
         if resp.is_redirect() && resp.location_contains("/users/login") {
             return Err(Ao3Error::RestrictedWork);
         }

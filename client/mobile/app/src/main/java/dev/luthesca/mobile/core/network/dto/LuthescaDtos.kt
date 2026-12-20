@@ -649,6 +649,76 @@ data class ContinueReadingResponse(
     val works: List<WorkSummaryDto> = emptyList(),
 )
 
+// ── Translations ─────────────────────────────────────────────────────────────────────────────────
+
+@Serializable
+data class TranslationPrefsDto(
+    @SerialName("target_lang") val targetLang: String = "en",
+    val engine: String = "libretranslate",
+    val endpoint: String = "",
+    val model: String = "",
+    @SerialName("has_api_key") val hasApiKey: Boolean = false,
+    @SerialName("use_admin_default") val useAdminDefault: Boolean = true,
+    @SerialName("translate_notes") val translateNotes: Boolean = false,
+    @SerialName("admin_default_engine") val adminDefaultEngine: String? = null,
+)
+
+@Serializable
+data class TranslationPrefsResponse(
+    val prefs: TranslationPrefsDto = TranslationPrefsDto(),
+    @SerialName("admin_default_engine") val adminDefaultEngine: String? = null,
+)
+
+@Serializable
+data class PatchTranslationPrefsRequest(
+    @SerialName("target_lang") val targetLang: String? = null,
+    val engine: String? = null,
+    val endpoint: String? = null,
+    val model: String? = null,
+    @SerialName("api_key") val apiKey: String? = null,
+    @SerialName("clear_api_key") val clearApiKey: Boolean = false,
+    @SerialName("use_admin_default") val useAdminDefault: Boolean? = null,
+    @SerialName("translate_notes") val translateNotes: Boolean? = null,
+)
+
+@Serializable
+data class TranslationActiveJobDto(
+    @SerialName("work_id") val workId: String = "",
+    @SerialName("chapter_idx") val chapterIdx: Int = 1,
+    @SerialName("target_lang") val targetLang: String = "",
+    val status: String = "",
+    @SerialName("done_chunks") val doneChunks: Int = 0,
+    @SerialName("total_chunks") val totalChunks: Int = 0,
+    val error: String? = null,
+) {
+    val progressFraction: Float
+        get() = if (totalChunks > 0) (doneChunks.toFloat() / totalChunks.toFloat()).coerceIn(0f, 1f) else 0f
+}
+
+@Serializable
+data class TranslationAuditItemDto(
+    val id: Long = 0,
+    @SerialName("work_id") val workId: String = "",
+    @SerialName("chapter_idx") val chapterIdx: Int? = null,
+    @SerialName("target_lang") val targetLang: String = "",
+    @SerialName("engine_kind") val engineKind: String = "",
+    val status: String = "",
+    @SerialName("error_message") val errorMessage: String? = null,
+    @SerialName("created_at") val createdAt: Long = 0,
+)
+
+@Serializable
+data class TranslationJobsResponse(
+    val active: TranslationActiveJobDto? = null,
+    val audit: List<TranslationAuditItemDto> = emptyList(),
+)
+
+@Serializable
+data class TranslateWorkRequest(
+    @SerialName("chapter_idx") val chapterIdx: Int? = null,
+    val scope: String? = null,
+)
+
 /**
  * Parses Luthesca's palette seed — either an ARGB u32/i32 number or a `#RRGGBB` hex string.
  */

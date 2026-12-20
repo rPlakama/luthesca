@@ -74,6 +74,7 @@ import dev.luthesca.mobile.core.network.dto.WorkSummaryDto
 import dev.luthesca.mobile.ui.components.ErrorRetryState
 import dev.luthesca.mobile.ui.components.ExpandableDescription
 import dev.luthesca.mobile.ui.components.ExpressiveLoadingState
+import dev.luthesca.mobile.ui.components.TagChipRow
 import dev.luthesca.mobile.ui.theme.LuthescaTheme
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -203,7 +204,7 @@ fun SeriesDetailScreen(
         viewModel.consumeMessage()
     }
 
-    val coverSeed = if (uiPrefs.coverDerivedColor) state.detail?.series?.seedColor() else null
+    val coverSeed = uiPrefs.effectiveSeedColor(state.detail?.series?.seedColor())
 
     LuthescaTheme(
         themeMode = uiPrefs.themeMode,
@@ -390,27 +391,13 @@ fun SeriesDetailScreen(
                                     }
 
                                     if (series.tags.isNotEmpty()) {
-                                        // Material 3 chip spacing: 8dp horizontal & 8dp vertical gaps
-                                        FlowRow(
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                                            modifier = Modifier.fillMaxWidth(),
-                                        ) {
-                                            series.tags.forEach { tag ->
-                                                SuggestionChip(
-                                                    onClick = {
-                                                        val query = if (' ' in tag) "@\"$tag\"" else "@$tag"
-                                                        onSearchTag(query)
-                                                    },
-                                                    label = {
-                                                        Text(
-                                                            text = tag,
-                                                            style = MaterialTheme.typography.labelLarge,
-                                                        )
-                                                    },
-                                                )
-                                            }
-                                        }
+                                        TagChipRow(
+                                            tags = series.tags,
+                                            onTagClick = { tag ->
+                                                val query = if (' ' in tag) "@\"$tag\"" else "@$tag"
+                                                onSearchTag(query)
+                                            },
+                                        )
                                     }
                                 }
                             }

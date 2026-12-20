@@ -88,6 +88,7 @@ class MainActivity : ComponentActivity() {
             LuthescaTheme(
                 themeMode = uiPrefs.themeMode,
                 dynamicColor = uiPrefs.dynamicColor,
+                seedColor = uiPrefs.customSeedColor,
             ) {
                 if (primed) {
                     LuthescaAppShell(

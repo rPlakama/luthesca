@@ -21,6 +21,7 @@ import dev.luthesca.mobile.core.network.dto.HistoryListResponse
 import dev.luthesca.mobile.core.network.dto.LibrariesResponse
 import dev.luthesca.mobile.core.network.dto.LikeStatusDto
 import dev.luthesca.mobile.core.network.dto.LikesListResponse
+import dev.luthesca.mobile.core.network.dto.PatchTranslationPrefsRequest
 import dev.luthesca.mobile.core.network.dto.PageManifestDto
 import dev.luthesca.mobile.core.network.dto.ProgressDto
 import dev.luthesca.mobile.core.network.dto.ProgressListResponse
@@ -29,6 +30,9 @@ import dev.luthesca.mobile.core.network.dto.SearchResponse
 import dev.luthesca.mobile.core.network.dto.SeriesDetailResponse
 import dev.luthesca.mobile.core.network.dto.SeriesSummaryDto
 import dev.luthesca.mobile.core.network.dto.SingleProgressResponse
+import dev.luthesca.mobile.core.network.dto.TranslateWorkRequest
+import dev.luthesca.mobile.core.network.dto.TranslationJobsResponse
+import dev.luthesca.mobile.core.network.dto.TranslationPrefsResponse
 import dev.luthesca.mobile.core.network.dto.UpdateCollectionRequest
 import dev.luthesca.mobile.core.network.dto.WorkNeighborsDto
 import dev.luthesca.mobile.core.network.dto.WorkSummaryDto
@@ -232,4 +236,45 @@ interface LuthescaApi {
 
     @POST("api/v1/ao3/works/{id}/kudos")
     suspend fun ao3Kudos(@Path("id") workId: String): Response<ResponseBody>
+
+    // Machine Translation (local reflowable works & AO3)
+    @GET("api/v1/ao3/translation/prefs")
+    suspend fun translationPrefs(): TranslationPrefsResponse
+
+    @PATCH("api/v1/ao3/translation/prefs")
+    suspend fun patchTranslationPrefs(
+        @Body body: PatchTranslationPrefsRequest,
+    ): TranslationPrefsResponse
+
+    @GET("api/v1/ao3/translation/jobs")
+    suspend fun translationJobs(
+        @Query("limit") limit: Int = 50,
+    ): TranslationJobsResponse
+
+    @DELETE("api/v1/ao3/translation/jobs")
+    suspend fun cancelActiveTranslation(): Response<ResponseBody>
+
+    @POST("api/v1/works/{id}/translate")
+    suspend fun translateLocalWork(
+        @Path("id") workId: String,
+        @Body body: TranslateWorkRequest = TranslateWorkRequest(),
+    ): Response<ResponseBody>
+
+    @POST("api/v1/works/{id}/chapters/{idx}/translate")
+    suspend fun translateLocalChapter(
+        @Path("id") workId: String,
+        @Path("idx") chapterIdx: Int,
+    ): Response<ResponseBody>
+
+    @POST("api/v1/ao3/works/{id}/translate")
+    suspend fun translateAo3Work(
+        @Path("id") workId: String,
+        @Body body: TranslateWorkRequest = TranslateWorkRequest(),
+    ): Response<ResponseBody>
+
+    @POST("api/v1/ao3/works/{id}/chapters/{idx}/translate")
+    suspend fun translateAo3Chapter(
+        @Path("id") workId: String,
+        @Path("idx") chapterIdx: Int,
+    ): Response<ResponseBody>
 }

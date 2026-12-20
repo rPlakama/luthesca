@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -100,6 +101,7 @@ fun MoreScreen(
     onOpenBookmarks: () -> Unit,
     onOpenCollections: () -> Unit,
     onOpenHistory: () -> Unit,
+    onOpenTranslations: () -> Unit = {},
     onOpenSettings: () -> Unit,
     viewModel: MoreHubViewModel = hiltViewModel(),
 ) {
@@ -142,6 +144,13 @@ fun MoreScreen(
                     supportingContent = { Text("Recent reading sessions") },
                     leadingContent = { Icon(Icons.Rounded.History, contentDescription = null) },
                     modifier = Modifier.clickable(onClick = onOpenHistory),
+                )
+                HorizontalDivider()
+                ListItem(
+                    headlineContent = { Text("Translations") },
+                    supportingContent = { Text("Language settings, active jobs & translation history") },
+                    leadingContent = { Icon(Icons.Rounded.Translate, contentDescription = null) },
+                    modifier = Modifier.clickable(onClick = onOpenTranslations),
                 )
                 HorizontalDivider()
                 ListItem(
@@ -705,6 +714,10 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch { store.updateUiPrefs { it.copy(coverDerivedColor = enabled) } }
     }
 
+    fun setCustomSeedColor(argb: Long?) {
+        viewModelScope.launch { store.updateUiPrefs { it.copy(customSeedColorArgb = argb) } }
+    }
+
     fun setDownloadStorage(mode: String, treeUri: String?, label: String) {
         viewModelScope.launch {
             store.updateUiPrefs {
@@ -782,6 +795,19 @@ fun SettingsScreen(
                 }
             }
             item {
+                Text("Theme Color", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    text = "Pick a seed color for your global Material 3 palette",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 2.dp, bottom = 10.dp),
+                )
+                dev.luthesca.mobile.ui.components.ThemeColorSwatchPicker(
+                    selectedArgb = uiPrefs.customSeedColorArgb,
+                    onSelect = viewModel::setCustomSeedColor,
+                )
+            }
+            item {
                 ListItem(
                     headlineContent = { Text("Material You Dynamic Color") },
                     supportingContent = { Text("Adapt app palette to your wallpaper (Android 12+)") },
@@ -790,8 +816,8 @@ fun SettingsScreen(
                     },
                 )
                 ListItem(
-                    headlineContent = { Text("Cover-Derived Detail Themes") },
-                    supportingContent = { Text("Morph Work & Series screens to each cover's palette") },
+                    headlineContent = { Text("Per-Series Dynamic Theme") },
+                    supportingContent = { Text("Adapt Series, Work, and Reader colors to each cover") },
                     trailingContent = {
                         Switch(checked = uiPrefs.coverDerivedColor, onCheckedChange = viewModel::setCoverDerivedColor)
                     },

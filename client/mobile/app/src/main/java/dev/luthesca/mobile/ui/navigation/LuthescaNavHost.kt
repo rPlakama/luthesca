@@ -53,6 +53,7 @@ import dev.luthesca.mobile.feature.more.SettingsScreen
 import dev.luthesca.mobile.feature.reader.manga.MangaReaderScreen
 import dev.luthesca.mobile.feature.reader.novel.NovelReaderScreen
 import dev.luthesca.mobile.feature.search.SearchScreen
+import dev.luthesca.mobile.feature.translations.TranslationsScreen
 
 private enum class TopDestination(
     val route: String,
@@ -229,6 +230,7 @@ fun LuthescaAppShell(
                     onOpenBookmarks = { navController.navigate("bookmarks") },
                     onOpenCollections = { navController.navigate("collections") },
                     onOpenHistory = { navController.navigate("history") },
+                    onOpenTranslations = { navController.navigate("translations") },
                     onOpenSettings = { navController.navigate("settings") },
                 )
             }
@@ -318,6 +320,12 @@ fun LuthescaAppShell(
                 HistoryScreen(
                     onBack = { navController.popBackStack() },
                     onOpenWork = { id -> navController.navigate("work/$id") },
+                )
+            }
+
+            composable("translations") {
+                TranslationsScreen(
+                    onBack = { navController.popBackStack() },
                 )
             }
 

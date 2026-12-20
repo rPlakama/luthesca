@@ -1,11 +1,13 @@
 package dev.luthesca.mobile.ui.components
 
 import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -14,10 +16,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.Book
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -354,6 +358,103 @@ fun ExpandableDescription(
                         contentDescription = null,
                         modifier = Modifier.size(18.dp),
                     )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Mihon-style compact tag chip flow: avoids Material's default 48dp minimum interactive
+ * padding around 32dp chips so tag rows sit cleanly at 6dp spacing without huge vertical gaps.
+ */
+@Composable
+fun TagChipRow(
+    tags: List<String>,
+    onTagClick: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        tags.forEach { tag ->
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                modifier = Modifier.clickable { onTagClick(tag) },
+            ) {
+                Text(
+                    text = tag,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                )
+            }
+        }
+    }
+}
+
+data class ThemeColorPreset(val label: String, val argb: Long?)
+
+val THEME_COLOR_PRESETS = listOf(
+    ThemeColorPreset("Default", null),
+    ThemeColorPreset("Lavender", 0xFF6750A4),
+    ThemeColorPreset("Crimson", 0xFFB3261E),
+    ThemeColorPreset("Rose", 0xFFC2185B),
+    ThemeColorPreset("Amber", 0xFFB26A00),
+    ThemeColorPreset("Emerald", 0xFF2E7D32),
+    ThemeColorPreset("Teal", 0xFF006A6A),
+    ThemeColorPreset("Ocean", 0xFF0061A4),
+    ThemeColorPreset("Indigo", 0xFF3F51B5),
+    ThemeColorPreset("Slate", 0xFF546E7A),
+)
+
+@Composable
+fun ThemeColorSwatchPicker(
+    selectedArgb: Long?,
+    onSelect: (Long?) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        THEME_COLOR_PRESETS.forEach { preset ->
+            val isSelected = selectedArgb == preset.argb
+            val swatchColor = preset.argb?.let { Color(it.toInt()) } ?: MaterialTheme.colorScheme.primary
+            Surface(
+                shape = CircleShape,
+                color = swatchColor,
+                border = if (isSelected) {
+                    BorderStroke(2.5.dp, MaterialTheme.colorScheme.onSurface)
+                } else {
+                    BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                },
+                modifier = Modifier
+                    .size(40.dp)
+                    .clickable { onSelect(preset.argb) },
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    if (isSelected) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = preset.label,
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    } else if (preset.argb == null) {
+                        Text(
+                            text = "A",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                        )
+                    }
                 }
             }
         }

@@ -162,14 +162,24 @@ impl Ao3Service {
     }
 
     async fn fetch_get_once(&self, account_id: Option<i64>, path: &str) -> Result<Response> {
+        let cfg = self.config();
+        let mode = SolverMode::parse_str(&cfg.flaresolverr_mode);
         if let Some(aid) = account_id
             && let Ok(sess_arc) = self.get_or_load_session(aid).await
             && sess_arc.lock().await.uses_captured_user_agent()
         {
-            return self.fetch_get_direct(account_id, path).await;
+            match self.fetch_get_direct(account_id, path).await {
+                Ok(resp) if resp.status != 403 => return Ok(resp),
+                Ok(resp) if !mode.is_enabled() => return Ok(resp),
+                Err(err) if !mode.is_enabled() => return Err(err),
+                Ok(_) | Err(_) => {
+                    if let Some(solved) = self.try_solve_get(account_id, path, &cfg).await {
+                        return Ok(solved);
+                    }
+                    return self.fetch_get_direct(account_id, path).await;
+                }
+            }
         }
-        let cfg = self.config();
-        let mode = SolverMode::parse_str(&cfg.flaresolverr_mode);
         if !mode.is_enabled() {
             return self.fetch_get_direct(account_id, path).await;
         }

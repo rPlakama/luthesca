@@ -23,10 +23,14 @@ import dev.luthesca.mobile.core.network.dto.LibrariesResponse
 import dev.luthesca.mobile.core.network.dto.LibraryDto
 import dev.luthesca.mobile.core.network.dto.LuthescaErrorEnvelope
 import dev.luthesca.mobile.core.network.dto.PageManifestDto
+import dev.luthesca.mobile.core.network.dto.PatchTranslationPrefsRequest
 import dev.luthesca.mobile.core.network.dto.ProgressUpdateRequest
 import dev.luthesca.mobile.core.network.dto.SearchResponse
 import dev.luthesca.mobile.core.network.dto.SeriesDetailResponse
 import dev.luthesca.mobile.core.network.dto.SeriesSummaryDto
+import dev.luthesca.mobile.core.network.dto.TranslateWorkRequest
+import dev.luthesca.mobile.core.network.dto.TranslationJobsResponse
+import dev.luthesca.mobile.core.network.dto.TranslationPrefsResponse
 import dev.luthesca.mobile.core.network.dto.UpdateCollectionRequest
 import dev.luthesca.mobile.core.network.dto.WorkNeighborsDto
 import dev.luthesca.mobile.core.network.dto.WorkSummaryDto
@@ -341,6 +345,39 @@ class LuthescaRepository @Inject constructor(
 
     suspend fun ao3Kudos(workId: String) {
         api.ao3Kudos(workId)
+        rustBackend.invalidatePrefix("/api/v1/ao3/works/$workId")
+    }
+
+    // Machine Translation
+    suspend fun translationPrefs(): TranslationPrefsResponse = api.translationPrefs()
+
+    suspend fun updateTranslationPrefs(request: PatchTranslationPrefsRequest): TranslationPrefsResponse =
+        api.patchTranslationPrefs(request)
+
+    suspend fun translationJobs(limit: Int = 50): TranslationJobsResponse =
+        api.translationJobs(limit)
+
+    suspend fun cancelActiveTranslation() {
+        api.cancelActiveTranslation()
+    }
+
+    suspend fun translateLocalWork(workId: String, chapterIdx: Int? = null, scope: String? = null) {
+        api.translateLocalWork(workId, TranslateWorkRequest(chapterIdx = chapterIdx, scope = scope))
+        rustBackend.invalidatePrefix("/api/v1/works/$workId")
+    }
+
+    suspend fun translateLocalChapter(workId: String, chapterIdx: Int) {
+        api.translateLocalChapter(workId, chapterIdx)
+        rustBackend.invalidatePrefix("/api/v1/works/$workId")
+    }
+
+    suspend fun translateAo3Work(workId: String, chapterIdx: Int? = null, scope: String? = null) {
+        api.translateAo3Work(workId, TranslateWorkRequest(chapterIdx = chapterIdx, scope = scope))
+        rustBackend.invalidatePrefix("/api/v1/ao3/works/$workId")
+    }
+
+    suspend fun translateAo3Chapter(workId: String, chapterIdx: Int) {
+        api.translateAo3Chapter(workId, chapterIdx)
         rustBackend.invalidatePrefix("/api/v1/ao3/works/$workId")
     }
 

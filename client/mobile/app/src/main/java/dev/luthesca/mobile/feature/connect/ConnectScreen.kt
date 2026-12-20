@@ -255,6 +255,15 @@ fun ConnectScreen(
                             }
                         }
                     }
+                    Text(
+                        text = "Theme Color",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    dev.luthesca.mobile.ui.components.ThemeColorSwatchPicker(
+                        selectedArgb = uiPrefs.customSeedColorArgb,
+                        onSelect = { argb -> viewModel.updateUiPrefs { it.copy(customSeedColorArgb = argb) } },
+                    )
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                         ListItem(
                             headlineContent = { Text("Material You wallpaper color") },
@@ -267,6 +276,17 @@ fun ConnectScreen(
                             colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                         )
                     }
+                    ListItem(
+                        headlineContent = { Text("Per-series dynamic theme") },
+                        supportingContent = { Text("Adapt series & reader colors to each cover") },
+                        trailingContent = {
+                            Switch(
+                                checked = uiPrefs.coverDerivedColor,
+                                onCheckedChange = { v -> viewModel.updateUiPrefs { it.copy(coverDerivedColor = v) } },
+                            )
+                        },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    )
                 }
             }
 

@@ -41,6 +41,8 @@ import androidx.compose.material.icons.automirrored.rounded.NavigateBefore
 import androidx.compose.material.icons.automirrored.rounded.NavigateNext
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material3.Button
 import androidx.compose.material3.DrawerValue
@@ -113,8 +115,10 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import coil3.compose.AsyncImage
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dev.luthesca.mobile.core.auth.AppUiPrefs
 import dev.luthesca.mobile.core.auth.NovelReaderPrefs
 import dev.luthesca.mobile.core.auth.ServerCredentialsStore
+import dev.luthesca.mobile.ui.theme.LuthescaTheme
 import dev.luthesca.mobile.core.network.LuthescaRepository
 import dev.luthesca.mobile.core.network.dto.Ao3ProgressUpdateRequest
 import dev.luthesca.mobile.core.network.dto.BookmarkDto
@@ -150,6 +154,7 @@ data class NovelReaderUiState(
     val source: String = "local",
     val workId: String = "",
     val workTitle: String = "",
+    val coverSeed: Color? = null,
     val chapters: List<ChapterSummaryDto> = emptyList(),
     val chapterIdx: Int = 1,
     val chapterTitle: String = "",
@@ -172,6 +177,7 @@ class NovelReaderViewModel @Inject constructor(
     private val _state = MutableStateFlow(NovelReaderUiState())
     val state: StateFlow<NovelReaderUiState> = _state.asStateFlow()
     val prefsFlow = store.novelPrefsFlow
+    val uiPrefsFlow = store.uiPrefsFlow
 
     private var ao3ProgressJob: Job? = null
 
@@ -217,11 +223,15 @@ class NovelReaderViewModel @Inject constructor(
                     val initialBlock = if (work.progress?.chapterIdx == startChapter) work.progress.blockIdx else 0
                     val initialOffset = if (work.progress?.chapterIdx == startChapter) work.progress.charOffset else 0
 
+                    val seed = work.seedColor() ?: work.seriesId?.takeIf { it.isNotBlank() }?.let { sid ->
+                        runCatching { repository.seriesDetail(sid).series.seedColor() }.getOrNull()
+                    }
                     _state.update {
                         it.copy(
                             source = "local",
                             workId = workId,
                             workTitle = work.title,
+                            coverSeed = seed,
                             chapters = chapterList,
                             bookmarks = bookmarks,
                         )
@@ -418,6 +428,7 @@ fun NovelReaderScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val prefs by viewModel.prefsFlow.collectAsStateWithLifecycle(initialValue = NovelReaderPrefs())
+    val uiPrefs by viewModel.uiPrefsFlow.collectAsStateWithLifecycle(initialValue = AppUiPrefs())
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -467,19 +478,24 @@ fun NovelReaderScreen(
         }
     }
 
-    // Aligned with client/web/css/tokens.css reading presets + Material You option.
-    val palette = when (prefs.theme) {
-        "WARM_PAPER" -> NovelPalette(Color(0xFFFAF6EE), Color(0xFF231F1A), Color(0xFF6B6257))
-        "SEPIA" -> NovelPalette(Color(0xFFF3E7D3), Color(0xFF332619), Color(0xFF6F5943))
-        "SOFT_SAGE" -> NovelPalette(Color(0xFFEAF0E6), Color(0xFF1F2B21), Color(0xFF546657))
-        "DEEP_SLATE", "DARK" -> NovelPalette(Color(0xFF171A21), Color(0xFFE4E7EE), Color(0xFF9EA6B8))
-        "OLED" -> NovelPalette(Color(0xFF000000), Color(0xFFDCDCDC), Color(0xFF8C8C8C))
-        else -> NovelPalette(
-            MaterialTheme.colorScheme.background,
-            MaterialTheme.colorScheme.onBackground,
-            MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
+    LuthescaTheme(
+        themeMode = uiPrefs.themeMode,
+        dynamicColor = uiPrefs.dynamicColor,
+        seedColor = uiPrefs.effectiveSeedColor(state.coverSeed),
+    ) {
+        // Aligned with client/web/css/tokens.css reading presets + Material You / Per-Series option.
+        val palette = when (prefs.theme) {
+            "WARM_PAPER" -> NovelPalette(Color(0xFFFAF6EE), Color(0xFF231F1A), Color(0xFF6B6257))
+            "SEPIA" -> NovelPalette(Color(0xFFF3E7D3), Color(0xFF332619), Color(0xFF6F5943))
+            "SOFT_SAGE" -> NovelPalette(Color(0xFFEAF0E6), Color(0xFF1F2B21), Color(0xFF546657))
+            "DEEP_SLATE", "DARK" -> NovelPalette(Color(0xFF171A21), Color(0xFFE4E7EE), Color(0xFF9EA6B8))
+            "OLED" -> NovelPalette(Color(0xFF000000), Color(0xFFDCDCDC), Color(0xFF8C8C8C))
+            else -> NovelPalette(
+                MaterialTheme.colorScheme.background,
+                MaterialTheme.colorScheme.onBackground,
+                MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
 
     val fontFamily = when (prefs.fontFamily) {
         "SERIF" -> ReadingSerifFontFamily
@@ -701,6 +717,19 @@ fun NovelReaderScreen(
                             style = MaterialTheme.typography.labelLarge,
                         )
                         Row {
+                            val isVertical = prefs.layoutMode == "SCROLL"
+                            IconButton(
+                                onClick = {
+                                    viewModel.updatePrefs {
+                                        it.copy(layoutMode = if (isVertical) "PAGINATED" else "SCROLL")
+                                    }
+                                },
+                            ) {
+                                Icon(
+                                    imageVector = if (isVertical) Icons.Rounded.SwapVert else Icons.Rounded.SwapHoriz,
+                                    contentDescription = if (isVertical) "Vertical reading (tap for Horizontal)" else "Horizontal reading (tap for Vertical)",
+                                )
+                            }
                             IconButton(onClick = { viewModel.setSettingsOpen(true) }) {
                                 Icon(Icons.Rounded.TextFields, contentDescription = "Typography & theme")
                             }
@@ -723,6 +752,7 @@ fun NovelReaderScreen(
             onDismiss = { viewModel.setSettingsOpen(false) },
             onUpdate = viewModel::updatePrefs,
         )
+    }
     }
 }
 
@@ -1057,9 +1087,9 @@ private fun NovelSettingsSheet(
         ) {
             Text("Novel Reader Settings", style = MaterialTheme.typography.titleLarge)
 
-            Text("Layout Mode", style = MaterialTheme.typography.labelLarge)
+            Text("Reading Orientation", style = MaterialTheme.typography.labelLarge)
             SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                listOf("PAGINATED" to "Paginated", "SCROLL" to "Scroll").forEachIndexed { idx, (id, label) ->
+                listOf("PAGINATED" to "Horizontal", "SCROLL" to "Vertical").forEachIndexed { idx, (id, label) ->
                     SegmentedButton(
                         selected = prefs.layoutMode == id,
                         onClick = { onUpdate { it.copy(layoutMode = id) } },

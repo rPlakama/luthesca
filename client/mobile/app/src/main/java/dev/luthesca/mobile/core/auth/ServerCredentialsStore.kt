@@ -2,11 +2,13 @@ package dev.luthesca.mobile.core.auth
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.compose.ui.graphics.Color
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -43,10 +45,17 @@ data class AppUiPrefs(
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
     val dynamicColor: Boolean = false,
     val coverDerivedColor: Boolean = true,
+    val customSeedColorArgb: Long? = null,
     val downloadStorageMode: String = "EXTERNAL", // EXTERNAL, INTERNAL, CUSTOM
     val downloadTreeUri: String? = null,
     val downloadStorageLabel: String = "App external storage",
-)
+) {
+    val customSeedColor: Color?
+        get() = customSeedColorArgb?.let { Color(it.toInt()) }
+
+    fun effectiveSeedColor(coverSeed: Color? = null): Color? =
+        if (coverDerivedColor && coverSeed != null) coverSeed else customSeedColor
+}
 
 data class MangaReaderPrefs(
     val defaultMode: String = "AUTO", // AUTO, LTR, RTL, VERTICAL, WEBTOON, CONTINUOUS_VERTICAL
@@ -130,6 +139,7 @@ class ServerCredentialsStore @Inject constructor(
                 ?: AppThemeMode.SYSTEM,
             dynamicColor = prefs[KEY_DYNAMIC_COLOR] ?: false,
             coverDerivedColor = prefs[KEY_COVER_DERIVED_COLOR] ?: true,
+            customSeedColorArgb = prefs[KEY_CUSTOM_SEED_COLOR],
             downloadStorageMode = prefs[KEY_DOWNLOAD_STORAGE_MODE] ?: "EXTERNAL",
             downloadTreeUri = prefs[KEY_DOWNLOAD_TREE_URI],
             downloadStorageLabel = prefs[KEY_DOWNLOAD_STORAGE_LABEL] ?: "App external storage",
@@ -225,6 +235,11 @@ class ServerCredentialsStore @Inject constructor(
             p[KEY_THEME_MODE] = updated.themeMode.name
             p[KEY_DYNAMIC_COLOR] = updated.dynamicColor
             p[KEY_COVER_DERIVED_COLOR] = updated.coverDerivedColor
+            if (updated.customSeedColorArgb != null) {
+                p[KEY_CUSTOM_SEED_COLOR] = updated.customSeedColorArgb
+            } else {
+                p.remove(KEY_CUSTOM_SEED_COLOR)
+            }
             p[KEY_DOWNLOAD_STORAGE_MODE] = updated.downloadStorageMode
             if (updated.downloadTreeUri != null) {
                 p[KEY_DOWNLOAD_TREE_URI] = updated.downloadTreeUri
@@ -295,6 +310,7 @@ class ServerCredentialsStore @Inject constructor(
         private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
         private val KEY_DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
         private val KEY_COVER_DERIVED_COLOR = booleanPreferencesKey("cover_derived_color")
+        private val KEY_CUSTOM_SEED_COLOR = longPreferencesKey("custom_seed_color")
         private val KEY_DOWNLOAD_STORAGE_MODE = stringPreferencesKey("download_storage_mode")
         private val KEY_DOWNLOAD_TREE_URI = stringPreferencesKey("download_tree_uri")
         private val KEY_DOWNLOAD_STORAGE_LABEL = stringPreferencesKey("download_storage_label")

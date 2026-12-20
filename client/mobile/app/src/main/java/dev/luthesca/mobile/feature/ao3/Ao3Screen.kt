@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -473,6 +474,15 @@ class Ao3WorkDetailViewModel @Inject constructor(
         }
     }
 
+    fun startTranslation() {
+        val id = _state.value.work?.ao3Id ?: return
+        viewModelScope.launch {
+            runCatching { repository.translateAo3Work(id) }
+                .onSuccess { _state.update { it.copy(message = "Translation started") } }
+                .onFailure { err -> _state.update { it.copy(message = repository.formatError(err)) } }
+        }
+    }
+
     fun consumeMessage() = _state.update { it.copy(message = null) }
 }
 
@@ -583,6 +593,12 @@ fun Ao3WorkDetailScreen(
                                     contentDescription = "Kudos",
                                 )
                             }
+                            FilledTonalIconButton(onClick = viewModel::startTranslation) {
+                                Icon(
+                                    imageVector = androidx.compose.material.icons.Icons.Rounded.Translate,
+                                    contentDescription = "Translate work",
+                                )
+                            }
                         }
                     }
 
@@ -597,14 +613,10 @@ fun Ao3WorkDetailScreen(
 
                     if (allTags.isNotEmpty()) {
                         item(key = "ao3_tags", contentType = "tags") {
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                allTags.take(20).forEach { tag ->
-                                    AssistChip(onClick = {}, label = { Text(tag) })
-                                }
-                            }
+                            dev.luthesca.mobile.ui.components.TagChipRow(
+                                tags = allTags.take(20),
+                                onTagClick = {},
+                            )
                         }
                     }
 

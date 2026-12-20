@@ -19,7 +19,9 @@ use crate::jar::Jar;
 use crate::parser::parse::{SpaceMode, percent_encode};
 use crate::time::now_secs;
 
-const ACCEPT_VALUE: &str = "text/html,application/json;q=0.9,*/*;q=0.8";
+const ACCEPT_VALUE: &str =
+    "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8";
+const ACCEPT_LANGUAGE_VALUE: &str = "en-US,en;q=0.9";
 const ACCEPT_XHR_VALUE: &str = "application/json, text/javascript, */*; q=0.01";
 const FORM_CONTENT_TYPE: &str = "application/x-www-form-urlencoded; charset=UTF-8";
 
@@ -351,11 +353,37 @@ impl Ao3Client {
 
     fn request(&self, method: Method, path: &str) -> RequestBuilder {
         let url = format!("{}{}", self.base_url, path);
+        let is_xhr = is_xhr_path(path);
         let mut request = self
             .http
-            .request(method, url)
-            .header(ACCEPT, ACCEPT_VALUE)
+            .request(method.clone(), url)
+            .header(
+                ACCEPT,
+                if is_xhr {
+                    ACCEPT_XHR_VALUE
+                } else {
+                    ACCEPT_VALUE
+                },
+            )
+            .header(reqwest::header::ACCEPT_LANGUAGE, ACCEPT_LANGUAGE_VALUE)
             .header(reqwest::header::USER_AGENT, self.effective_user_agent());
+        if method == Method::GET {
+            let referer = format!("{}/", self.base_url);
+            request = request.header(reqwest::header::REFERER, referer);
+            if is_xhr {
+                request = request
+                    .header("sec-fetch-dest", "empty")
+                    .header("sec-fetch-mode", "cors")
+                    .header("sec-fetch-site", "same-origin");
+            } else {
+                request = request
+                    .header("upgrade-insecure-requests", "1")
+                    .header("sec-fetch-dest", "document")
+                    .header("sec-fetch-mode", "navigate")
+                    .header("sec-fetch-site", "same-origin")
+                    .header("sec-fetch-user", "?1");
+            }
+        }
         let active_clearance = self
             .clearance
             .as_ref()

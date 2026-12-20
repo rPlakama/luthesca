@@ -28,6 +28,8 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.Crop
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -35,6 +37,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -81,8 +86,10 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import dev.luthesca.mobile.core.auth.AppUiPrefs
 import dev.luthesca.mobile.core.auth.MangaReaderPrefs
 import dev.luthesca.mobile.core.auth.ServerCredentialsStore
+import dev.luthesca.mobile.ui.theme.LuthescaTheme
 import dev.luthesca.mobile.core.network.LuthescaRepository
 import dev.luthesca.mobile.core.network.dto.CreateBookmarkRequest
 import dev.luthesca.mobile.core.network.dto.NeighborWorkDto
@@ -121,6 +128,7 @@ data class MangaReaderUiState(
     val error: String? = null,
     val workId: String = "",
     val title: String = "",
+    val coverSeed: Color? = null,
     val manifest: PageManifestDto? = null,
     val pages: List<MangaPage> = emptyList(),
     val prevWork: NeighborWorkDto? = null,
@@ -143,6 +151,7 @@ class MangaReaderViewModel @Inject constructor(
     private val _state = MutableStateFlow(MangaReaderUiState())
     val state: StateFlow<MangaReaderUiState> = _state.asStateFlow()
     val prefsFlow = store.mangaPrefsFlow
+    val uiPrefsFlow = store.uiPrefsFlow
 
     private var loader: LuthescaPageLoader? = null
 
@@ -173,11 +182,15 @@ class MangaReaderViewModel @Inject constructor(
                 loader = pageLoader
                 pageLoader.onPageSelected(startPage)
 
+                val seed = work.seedColor() ?: work.seriesId?.takeIf { it.isNotBlank() }?.let { sid ->
+                    runCatching { repository.seriesDetail(sid).series.seedColor() }.getOrNull()
+                }
                 _state.update {
                     it.copy(
                         isLoading = false,
                         workId = workId,
                         title = work.title,
+                        coverSeed = seed,
                         manifest = manifest,
                         pages = pages,
                         prevWork = neighbors?.prev,
@@ -283,6 +296,7 @@ fun MangaReaderScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val prefs by viewModel.prefsFlow.collectAsStateWithLifecycle(initialValue = MangaReaderPrefs())
+    val uiPrefs by viewModel.uiPrefsFlow.collectAsStateWithLifecycle(initialValue = AppUiPrefs())
     val config = LocalConfiguration.current
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
@@ -371,6 +385,11 @@ fun MangaReaderScreen(
         runCatching { focusRequester.requestFocus() }
     }
 
+    LuthescaTheme(
+        themeMode = uiPrefs.themeMode,
+        dynamicColor = uiPrefs.dynamicColor,
+        seedColor = uiPrefs.effectiveSeedColor(state.coverSeed),
+    ) {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -556,6 +575,22 @@ fun MangaReaderScreen(
                                 horizontalArrangement = Arrangement.SpaceEvenly,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
+                                val isVerticalMode = readingMode.isWebtoon ||
+                                    prefs.defaultMode == "VERTICAL" ||
+                                    prefs.defaultMode == "CONTINUOUS_VERTICAL"
+                                IconButton(
+                                    onClick = {
+                                        viewModel.updatePrefs {
+                                            it.copy(defaultMode = if (isVerticalMode) "LTR" else "WEBTOON")
+                                        }
+                                    },
+                                ) {
+                                    Icon(
+                                        imageVector = if (isVerticalMode) Icons.Rounded.SwapVert else Icons.Rounded.SwapHoriz,
+                                        contentDescription = if (isVerticalMode) "Vertical reading (tap for Horizontal)" else "Horizontal reading (tap for Vertical)",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
                                 IconButton(
                                     onClick = { viewModel.updatePrefs { it.copy(cropBorders = !it.cropBorders) } },
                                 ) {
@@ -589,6 +624,7 @@ fun MangaReaderScreen(
             onDismiss = { viewModel.setSettingsOpen(false) },
             onUpdate = viewModel::updatePrefs,
         )
+    }
     }
 }
 
@@ -651,6 +687,27 @@ private fun MangaSettingsSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text("Manga Reader Settings", style = MaterialTheme.typography.titleLarge)
+
+            val isVerticalPref = prefs.defaultMode == "WEBTOON" ||
+                prefs.defaultMode == "VERTICAL" ||
+                prefs.defaultMode == "CONTINUOUS_VERTICAL"
+            Text("Reading Orientation", style = MaterialTheme.typography.labelLarge)
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                SegmentedButton(
+                    selected = !isVerticalPref,
+                    onClick = {
+                        onUpdate {
+                            it.copy(defaultMode = if (it.defaultMode == "RTL") "RTL" else "LTR")
+                        }
+                    },
+                    shape = SegmentedButtonDefaults.itemShape(0, 2),
+                ) { Text("Horizontal") }
+                SegmentedButton(
+                    selected = isVerticalPref,
+                    onClick = { onUpdate { it.copy(defaultMode = "WEBTOON") } },
+                    shape = SegmentedButtonDefaults.itemShape(1, 2),
+                ) { Text("Vertical") }
+            }
 
             Text("Reading Mode", style = MaterialTheme.typography.labelLarge)
             FlowRow(
