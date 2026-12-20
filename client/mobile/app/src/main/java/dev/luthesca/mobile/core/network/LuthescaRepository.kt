@@ -197,14 +197,19 @@ class LuthescaRepository @Inject constructor(
         workId: String,
         chapterIdx: Int,
         forceRefresh: Boolean = false,
+        preferOriginal: Boolean = false,
     ): ParsedNovelChapter = rustBackend.fetchAndParseChapter(
-        source = "local",
+        source = if (preferOriginal) "local_orig" else "local",
         workId = workId,
         chapterIdx = chapterIdx,
-        forceRefresh = forceRefresh,
+        forceRefresh = forceRefresh || preferOriginal,
     ) {
         val resp = api.chapter(workId, chapterIdx)
-        val html = resp.translation?.bodyHtml?.takeIf { it.isNotBlank() } ?: resp.chapter.html
+        val html = if (preferOriginal) {
+            resp.chapter.html
+        } else {
+            resp.translation?.bodyHtml?.takeIf { it.isNotBlank() } ?: resp.chapter.html
+        }
         Triple(resp.chapter.title.ifBlank { "Chapter $chapterIdx" }, html, resp.chapter.blocks)
     }
 
@@ -215,15 +220,20 @@ class LuthescaRepository @Inject constructor(
         workId: String,
         chapterIdx: Int,
         forceRefresh: Boolean = false,
+        preferOriginal: Boolean = false,
     ): ParsedNovelChapter = rustBackend.fetchAndParseChapter(
-        source = "ao3",
+        source = if (preferOriginal) "ao3_orig" else "ao3",
         workId = workId,
         chapterIdx = chapterIdx,
-        forceRefresh = forceRefresh,
+        forceRefresh = forceRefresh || preferOriginal,
     ) {
         val resp = api.ao3Chapter(workId, chapterIdx)
         val ch = resp.chapter
-        val body = resp.translation?.bodyHtml?.takeIf { it.isNotBlank() } ?: ch.bodyHtml.orEmpty()
+        val body = if (preferOriginal) {
+            ch.bodyHtml.orEmpty()
+        } else {
+            resp.translation?.bodyHtml?.takeIf { it.isNotBlank() } ?: ch.bodyHtml.orEmpty()
+        }
         val combined = buildString {
             ch.summaryHtml?.takeIf { it.isNotBlank() }?.let { append("<blockquote>$it</blockquote><hr/>") }
             ch.notesBeforeHtml?.takeIf { it.isNotBlank() }?.let { append("<blockquote>$it</blockquote><hr/>") }

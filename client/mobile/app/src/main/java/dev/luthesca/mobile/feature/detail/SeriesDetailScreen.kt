@@ -30,6 +30,8 @@ import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalIconButton
@@ -175,6 +177,14 @@ class SeriesDetailViewModel @Inject constructor(
         if (items.isEmpty()) return
         downloadManager.downloadSeriesWorks(items)
         _state.update { it.copy(message = "Queued ${items.size} entries for download") }
+    }
+
+    fun translateWork(work: WorkSummaryDto) {
+        viewModelScope.launch {
+            runCatching { repository.translateLocalWork(work.effectiveId) }
+                .onSuccess { _state.update { it.copy(message = "Translation started for ${work.title}") } }
+                .onFailure { err -> _state.update { it.copy(message = repository.formatError(err)) } }
+        }
     }
 
     fun consumeMessage() = _state.update { it.copy(message = null) }
@@ -338,39 +348,51 @@ fun SeriesDetailScreen(
                             }
                         }
 
-                        // Primary Action Bar (Continue / Start + Download All)
+                        // Primary Action Bar (Continue / Start + Download All + Translate chip for text/book/novel)
                         item(key = "actions", contentType = "actions") {
                             val continueTarget = detail.continueWork ?: state.items.firstOrNull()
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 16.dp, vertical = 8.dp),
                             ) {
-                                if (continueTarget != null) {
-                                    Button(
-                                        onClick = { onResumeWork(continueTarget) },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(48.dp),
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    if (continueTarget != null) {
+                                        Button(
+                                            onClick = { onResumeWork(continueTarget) },
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(48.dp),
+                                        ) {
+                                            Icon(Icons.Rounded.PlayArrow, contentDescription = null)
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(if (detail.continueWork != null) "Continue" else "Start reading")
+                                        }
+                                    }
+                                    FilledTonalIconButton(
+                                        onClick = viewModel::downloadAll,
+                                        modifier = Modifier.size(48.dp),
                                     ) {
-                                        Icon(Icons.Rounded.PlayArrow, contentDescription = null)
-                                        Spacer(Modifier.width(6.dp))
-                                        Text(if (detail.continueWork != null) "Continue" else "Start reading")
+                                        Icon(
+                                            imageVector = if (downloadedCount == state.items.size && state.items.isNotEmpty()) {
+                                                Icons.Rounded.DownloadDone
+                                            } else {
+                                                Icons.Rounded.Download
+                                            },
+                                            contentDescription = "Download all entries",
+                                        )
                                     }
                                 }
-                                FilledTonalIconButton(
-                                    onClick = viewModel::downloadAll,
-                                    modifier = Modifier.size(48.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = if (downloadedCount == state.items.size && state.items.isNotEmpty()) {
-                                            Icons.Rounded.DownloadDone
-                                        } else {
-                                            Icons.Rounded.Download
-                                        },
-                                        contentDescription = "Download all entries",
+                                if (continueTarget != null && continueTarget.isTranslatable) {
+                                    AssistChip(
+                                        onClick = { viewModel.translateWork(continueTarget) },
+                                        leadingIcon = { Icon(Icons.Rounded.Translate, contentDescription = null) },
+                                        label = { Text("Translate") },
                                     )
                                 }
                             }

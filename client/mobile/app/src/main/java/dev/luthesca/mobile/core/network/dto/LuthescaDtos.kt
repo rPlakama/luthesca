@@ -209,6 +209,9 @@ data class WorkSummaryDto(
             renderPipeline.equals("fixed", ignoreCase = true) ||
             (mediaType.equals("manga", ignoreCase = true) && !renderPipeline.equals("text", ignoreCase = true))
 
+    val isTranslatable: Boolean
+        get() = !isFixedPage || format.equals("pdf", ignoreCase = true)
+
     fun resolveCoverUrl(baseUrl: String, full: Boolean = false): String {
         val size = if (full) "full" else "thumb"
         return resolveAbsoluteCoverUrl(

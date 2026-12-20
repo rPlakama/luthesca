@@ -44,6 +44,7 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.TextFields
+import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.Button
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.FilterChip
@@ -163,6 +164,7 @@ data class NovelReaderUiState(
     val currentCharOffset: Int = 0,
     val chapterPct: Double = 0.0,
     val bookmarks: List<BookmarkDto> = emptyList(),
+    val showOriginal: Boolean = false,
     val hudVisible: Boolean = false,
     val showSettings: Boolean = false,
 )
@@ -253,19 +255,63 @@ class NovelReaderViewModel @Inject constructor(
         }
     }
 
+    fun setShowOriginal(preferOriginal: Boolean) {
+        val st = _state.value
+        if (st.showOriginal == preferOriginal) return
+        _state.update { it.copy(showOriginal = preferOriginal) }
+        viewModelScope.launch {
+            loadChapterInternal(
+                st.source,
+                st.workId,
+                st.chapterIdx,
+                st.currentBlockIdx,
+                st.currentCharOffset,
+                forceRefresh = true,
+                preferOriginal = preferOriginal,
+            )
+        }
+    }
+
+    fun translateCurrentChapter() {
+        val st = _state.value
+        if (st.workId.isBlank()) return
+        viewModelScope.launch {
+            runCatching {
+                if (st.source == "ao3") {
+                    repository.translateAo3Chapter(st.workId, st.chapterIdx)
+                } else {
+                    repository.translateLocalChapter(st.workId, st.chapterIdx)
+                }
+            }.onSuccess {
+                _state.update { it.copy(showOriginal = false) }
+                loadChapterInternal(
+                    st.source,
+                    st.workId,
+                    st.chapterIdx,
+                    st.currentBlockIdx,
+                    st.currentCharOffset,
+                    forceRefresh = true,
+                    preferOriginal = false,
+                )
+            }
+        }
+    }
+
     private suspend fun loadChapterInternal(
         source: String,
         workId: String,
         chapterIdx: Int,
         anchorBlock: Int,
         anchorOffset: Int,
+        forceRefresh: Boolean = false,
+        preferOriginal: Boolean = _state.value.showOriginal,
     ) {
         _state.update { it.copy(isLoading = true, error = null) }
         runCatching {
             val parsed = if (source == "ao3") {
-                repository.parsedAo3Chapter(workId, chapterIdx)
+                repository.parsedAo3Chapter(workId, chapterIdx, forceRefresh = forceRefresh, preferOriginal = preferOriginal)
             } else {
-                repository.parsedChapter(workId, chapterIdx)
+                repository.parsedChapter(workId, chapterIdx, forceRefresh = forceRefresh, preferOriginal = preferOriginal)
             }
             _state.update {
                 it.copy(
@@ -669,6 +715,9 @@ fun NovelReaderScreen(
                         }
                     },
                     actions = {
+                        IconButton(onClick = viewModel::translateCurrentChapter) {
+                            Icon(Icons.Rounded.Translate, contentDescription = "Translate chapter")
+                        }
                         if (state.source == "local") {
                             IconButton(onClick = viewModel::addBookmark) {
                                 Icon(Icons.Rounded.BookmarkAdd, contentDescription = "Bookmark")
@@ -749,6 +798,9 @@ fun NovelReaderScreen(
     if (state.showSettings) {
         NovelSettingsSheet(
             prefs = prefs,
+            showOriginal = state.showOriginal,
+            onSetShowOriginal = viewModel::setShowOriginal,
+            onTranslateChapter = viewModel::translateCurrentChapter,
             onDismiss = { viewModel.setSettingsOpen(false) },
             onUpdate = viewModel::updatePrefs,
         )
@@ -1074,6 +1126,9 @@ private fun NovelBlockView(
 @Composable
 private fun NovelSettingsSheet(
     prefs: NovelReaderPrefs,
+    showOriginal: Boolean,
+    onSetShowOriginal: (Boolean) -> Unit,
+    onTranslateChapter: () -> Unit,
     onDismiss: () -> Unit,
     onUpdate: ((NovelReaderPrefs) -> NovelReaderPrefs) -> Unit,
 ) {
@@ -1086,6 +1141,28 @@ private fun NovelSettingsSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text("Novel Reader Settings", style = MaterialTheme.typography.titleLarge)
+
+            Text("Translation", style = MaterialTheme.typography.labelLarge)
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                SegmentedButton(
+                    selected = !showOriginal,
+                    onClick = { onSetShowOriginal(false) },
+                    shape = SegmentedButtonDefaults.itemShape(0, 2),
+                ) { Text("Translated") }
+                SegmentedButton(
+                    selected = showOriginal,
+                    onClick = { onSetShowOriginal(true) },
+                    shape = SegmentedButtonDefaults.itemShape(1, 2),
+                ) { Text("Original") }
+            }
+            OutlinedButton(
+                onClick = onTranslateChapter,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Icon(Icons.Rounded.Translate, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text("Translate this chapter")
+            }
 
             Text("Reading Orientation", style = MaterialTheme.typography.labelLarge)
             SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {

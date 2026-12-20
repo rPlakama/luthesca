@@ -570,33 +570,39 @@ fun Ao3WorkDetailScreen(
                     }
 
                     item(key = "ao3_actions") {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Button(
-                                onClick = {
-                                    onOpenAo3Reader(work.ao3Id.ifBlank { workId }, state.progress?.chapterIdx ?: 1)
-                                },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(50.dp),
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Icon(Icons.Rounded.PlayArrow, contentDescription = null)
-                                Spacer(Modifier.width(6.dp))
-                                Text(if (state.progress != null) "Continue (Ch. ${state.progress!!.chapterIdx})" else "Start reading")
+                                Button(
+                                    onClick = {
+                                        onOpenAo3Reader(work.ao3Id.ifBlank { workId }, state.progress?.chapterIdx ?: 1)
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(50.dp),
+                                ) {
+                                    Icon(Icons.Rounded.PlayArrow, contentDescription = null)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(if (state.progress != null) "Continue (Ch. ${state.progress!!.chapterIdx})" else "Start reading")
+                                }
+                                FilledTonalIconButton(onClick = viewModel::leaveKudos) {
+                                    Icon(
+                                        imageVector = if (state.kudosed) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                        contentDescription = "Kudos",
+                                    )
+                                }
                             }
-                            FilledTonalIconButton(onClick = viewModel::leaveKudos) {
-                                Icon(
-                                    imageVector = if (state.kudosed) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                                    contentDescription = "Kudos",
-                                )
-                            }
-                            FilledTonalIconButton(onClick = viewModel::startTranslation) {
-                                Icon(
-                                    imageVector = androidx.compose.material.icons.Icons.Rounded.Translate,
-                                    contentDescription = "Translate work",
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                AssistChip(
+                                    onClick = viewModel::startTranslation,
+                                    leadingIcon = { Icon(Icons.Rounded.Translate, contentDescription = null) },
+                                    label = { Text("Translate") },
                                 )
                             }
                         }

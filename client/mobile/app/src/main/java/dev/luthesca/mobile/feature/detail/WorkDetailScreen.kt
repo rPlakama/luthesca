@@ -398,17 +398,22 @@ fun WorkDetailScreen(
                                 FilledTonalIconButton(onClick = { showCollectionSheet = true }) {
                                     Icon(Icons.Rounded.CollectionsBookmark, contentDescription = "Add to collection")
                                 }
-                                if (!work.isFixedPage) {
-                                    FilledTonalIconButton(onClick = viewModel::startTranslation) {
-                                        Icon(Icons.Rounded.Translate, contentDescription = "Translate work")
-                                    }
-                                }
                             }
                         }
 
                         item(key = "read-actions", contentType = "actions") {
                             val isCompleted = work.progress?.completed == true
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                if (work.isTranslatable) {
+                                    AssistChip(
+                                        onClick = viewModel::startTranslation,
+                                        leadingIcon = { Icon(Icons.Rounded.Translate, contentDescription = null) },
+                                        label = { Text("Translate") },
+                                    )
+                                }
                                 if (!isCompleted) {
                                     AssistChip(
                                         onClick = viewModel::markCompleted,
