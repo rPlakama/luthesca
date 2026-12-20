@@ -481,6 +481,7 @@ data class Ao3AutocompleteResponse(
 )
 
 data class Ao3SearchFilters(
+    val tag: String? = null,
     val sort: String = "best_match", // best_match, revised_at, kudos, hits, bookmarks, comments, words
     val direction: String = "desc",
     val rating: String? = null, // 9, 10, 11, 12, 13
@@ -500,6 +501,7 @@ data class Ao3SearchFilters(
     val activeCount: Int
         get() {
             var count = 0
+            if (!tag.isNullOrBlank()) count++
             if (sort != "best_match") count++
             if (!rating.isNullOrBlank()) count++
             if (!category.isNullOrBlank()) count++

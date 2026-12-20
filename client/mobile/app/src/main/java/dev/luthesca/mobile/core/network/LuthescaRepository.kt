@@ -343,6 +343,7 @@ class LuthescaRepository @Inject constructor(
         filters: Ao3SearchFilters = Ao3SearchFilters(),
         page: Int = 1,
     ): Ao3SearchResponse = api.ao3Search(
+        tag = filters.tag?.trim()?.takeIf { it.isNotEmpty() },
         query = query.trim().takeIf { it.isNotEmpty() },
         fandom = filters.fandom.trim().takeIf { it.isNotEmpty() },
         characters = filters.characters.trim().takeIf { it.isNotEmpty() },

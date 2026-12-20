@@ -164,6 +164,25 @@ fun Ao3RetractableFilterMenu(
                     .fillMaxWidth()
                     .padding(bottom = 6.dp),
             ) {
+                filters.tag?.takeIf { it.isNotBlank() }?.let { activeTag ->
+                    item(key = "active_tag") {
+                        InputChip(
+                            selected = true,
+                            onClick = {
+                                onUpdateFilters { f -> f.copy(tag = null) }
+                            },
+                            colors = InputChipDefaults.inputChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                selectedTrailingIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            ),
+                            label = { Text("Tag: $activeTag", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            trailingIcon = {
+                                Icon(Icons.Rounded.Close, contentDescription = "Clear tag", modifier = Modifier.size(16.dp))
+                            },
+                        )
+                    }
+                }
                 items(filters.includeTags, key = { "inc_$it" }) { tag ->
                     InputChip(
                         selected = true,

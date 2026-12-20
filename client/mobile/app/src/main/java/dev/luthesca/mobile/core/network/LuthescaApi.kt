@@ -213,6 +213,7 @@ interface LuthescaApi {
 
     @GET("api/v1/ao3/search")
     suspend fun ao3Search(
+        @Query("tag") tag: String? = null,
         @Query("q") query: String? = null,
         @Query("fandom") fandom: String? = null,
         @Query("characters") characters: String? = null,

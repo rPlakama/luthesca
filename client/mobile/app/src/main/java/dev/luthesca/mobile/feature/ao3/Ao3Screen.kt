@@ -148,6 +148,21 @@ class Ao3ViewModel @Inject constructor(
         runSearch()
     }
 
+    fun browseTag(tag: String) {
+        val clean = tag.trim()
+        if (clean.isEmpty()) return
+        _state.update {
+            it.copy(
+                tab = Ao3Tab.SEARCH,
+                query = "",
+                filters = Ao3SearchFilters(tag = clean),
+                filtersExpanded = false,
+                error = null,
+            )
+        }
+        runSearch()
+    }
+
     fun loadCached(initial: Boolean = false) {
         viewModelScope.launch {
             _state.update {
@@ -193,9 +208,11 @@ class Ao3ViewModel @Inject constructor(
             _state.update { it.copy(isLoading = true, error = null, filtersExpanded = false) }
             runCatching {
                 val resp = repository.ao3Search(query = q, filters = current.filters)
+                val resolvedTag = resp.canonicalTag?.takeIf { it.isNotBlank() } ?: current.filters.tag
                 _state.update {
                     it.copy(
                         isLoading = false,
+                        filters = it.filters.copy(tag = resolvedTag),
                         searchWorks = resp.works,
                         searchSummary = resp.summary,
                     )
@@ -211,9 +228,19 @@ class Ao3ViewModel @Inject constructor(
 fun Ao3Screen(
     onOpenAo3Work: (String) -> Unit,
     onResumeAo3Work: (String, Int) -> Unit,
+    initialTag: String? = null,
+    onConsumeInitialTag: () -> Unit = {},
     viewModel: Ao3ViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsState()
+
+    LaunchedEffect(initialTag) {
+        val tag = initialTag?.trim()
+        if (!tag.isNullOrEmpty()) {
+            viewModel.browseTag(tag)
+            onConsumeInitialTag()
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -347,7 +374,11 @@ fun Ao3Screen(
                                     }
                                 }
                                 items(state.cachedWorks, key = { it.effectiveId }, contentType = { "work" }) { work ->
-                                    Ao3WorkCard(work = work, onClick = { onOpenAo3Work(work.effectiveId) })
+                                    Ao3WorkCard(
+                                        work = work,
+                                        onClick = { onOpenAo3Work(work.effectiveId) },
+                                        onTagClick = viewModel::browseTag,
+                                    )
                                 }
                             }
                         }
@@ -377,7 +408,11 @@ fun Ao3Screen(
                                 }
                             }
                             items(state.searchWorks, key = { it.effectiveId }, contentType = { "work" }) { work ->
-                                Ao3WorkCard(work = work, onClick = { onOpenAo3Work(work.effectiveId) })
+                                Ao3WorkCard(
+                                    work = work,
+                                    onClick = { onOpenAo3Work(work.effectiveId) },
+                                    onTagClick = viewModel::browseTag,
+                                )
                             }
                         }
                     }
@@ -391,6 +426,7 @@ fun Ao3Screen(
 private fun Ao3WorkCard(
     work: Ao3WorkSummaryDto,
     onClick: () -> Unit,
+    onTagClick: (String) -> Unit = {},
 ) {
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
@@ -438,13 +474,13 @@ private fun Ao3WorkCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
-            if (work.fandoms.isNotEmpty()) {
-                Text(
-                    text = work.fandoms.take(3).joinToString(" • "),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+            val cardTags = remember(work.fandoms, work.relationships, work.characters, work.additionalTags) {
+                (work.fandoms + work.relationships + work.characters + work.additionalTags).distinct().take(8)
+            }
+            if (cardTags.isNotEmpty()) {
+                dev.luthesca.mobile.ui.components.TagChipRow(
+                    tags = cardTags,
+                    onTagClick = onTagClick,
                 )
             }
 
@@ -557,6 +593,7 @@ fun Ao3WorkDetailScreen(
     workId: String,
     onBack: () -> Unit,
     onOpenAo3Reader: (String, Int, Boolean) -> Unit,
+    onBrowseAo3Tag: (String) -> Unit = {},
     viewModel: Ao3WorkDetailViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsState()
@@ -702,8 +739,8 @@ fun Ao3WorkDetailScreen(
                     if (allTags.isNotEmpty()) {
                         item(key = "ao3_tags", contentType = "tags") {
                             dev.luthesca.mobile.ui.components.TagChipRow(
-                                tags = allTags.take(20),
-                                onTagClick = {},
+                                tags = allTags.take(24),
+                                onTagClick = onBrowseAo3Tag,
                             )
                         }
                     }

@@ -84,6 +84,7 @@ fun LuthescaAppShell(
 
     var selectedLibraryId by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingSearchQuery by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingAo3Tag by rememberSaveable { mutableStateOf<String?>(null) }
 
     val visibleDestinations = remember(ao3Enabled) {
         if (ao3Enabled) {
@@ -210,6 +211,8 @@ fun LuthescaAppShell(
                 Ao3Screen(
                     onOpenAo3Work = { id -> navController.navigate("ao3/work/$id") },
                     onResumeAo3Work = { id, ch -> navController.navigate("reader/ao3/$id?chapter=$ch") },
+                    initialTag = pendingAo3Tag,
+                    onConsumeInitialTag = { pendingAo3Tag = null },
                 )
             }
 
@@ -263,6 +266,14 @@ fun LuthescaAppShell(
                     onBack = { navController.popBackStack() },
                     onOpenAo3Reader = { id, chapter, preferOriginal ->
                         navController.navigate("reader/ao3/$id?chapter=$chapter&original=$preferOriginal")
+                    },
+                    onBrowseAo3Tag = { tag ->
+                        pendingAo3Tag = tag
+                        navController.navigate(TopDestination.AO3.route) {
+                            popUpTo(TopDestination.HOME.route) { saveState = true }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
                     },
                 )
             }
