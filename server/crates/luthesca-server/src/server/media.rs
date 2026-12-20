@@ -84,6 +84,7 @@ pub fn router() -> Router<AppState> {
 #[derive(Debug, Default, Deserialize)]
 struct CoverQuery {
     size: Option<String>,
+    v: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,7 +124,8 @@ async fn work_cover(
     let Some(cover_id) = work.cover_id else {
         return Err(ApiError::NotFound);
     };
-    serve_cover_by_id(&state, &services, &cover_id, size, &headers).await
+    let versioned = query.v.as_deref() == Some(cover_id.as_str());
+    serve_cover_by_id(&state, &services, &cover_id, size, versioned, &headers).await
 }
 
 /// `GET /series/{id}/cover?size=thumb|full`: serves `series.cover_id` when
@@ -154,7 +156,8 @@ async fn series_cover(
     let Some(cover_id) = decode_opt::<String>(&row, "cover_id")? else {
         return Err(ApiError::NotFound);
     };
-    serve_cover_by_id(&state, &services, &cover_id, size, &headers).await
+    let versioned = query.v.as_deref() == Some(cover_id.as_str());
+    serve_cover_by_id(&state, &services, &cover_id, size, versioned, &headers).await
 }
 
 async fn serve_cover_by_id(
@@ -162,6 +165,7 @@ async fn serve_cover_by_id(
     services: &Services,
     cover_id: &str,
     size: CoverSize,
+    versioned: bool,
     headers: &HeaderMap,
 ) -> Result<Response, ApiError> {
     let row = sqlx::query("SELECT file_orig, file_thumb, hash, mime FROM covers WHERE id = ?1")
@@ -193,8 +197,12 @@ async fn serve_cover_by_id(
         }
     };
     let etag = format!("\"cover-{hash}-{}\"", size.tag());
-    // Revalidate via ETag so cover swaps from metadata matching appear immediately.
-    let cache_control = "private, no-cache";
+    // Versioned cover URLs (`?v=<cover_id>`) are immutable; unversioned URLs revalidate via ETag.
+    let cache_control = if versioned {
+        "private, max-age=31536000, immutable"
+    } else {
+        "private, no-cache"
+    };
     let mut response = if is_safe_cache_file(&file) && if_none_match_matches(headers, &etag) {
         StatusCode::NOT_MODIFIED.into_response()
     } else {

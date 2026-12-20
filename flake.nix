@@ -607,6 +607,31 @@
         inherit luthesca-server wasmAssets;
       };
 
+      apps.${system} = {
+        publish-mobile = {
+          type = "app";
+          program = "${
+            mobileNix.mkPublishApp {
+              name = "publish-mobile";
+              pkg = mobileNix.mobile;
+              apkInName = "luthesca-mobile.apk";
+              variant = "debug";
+            }
+          }/bin/publish-mobile";
+        };
+        publish-mobile-release = {
+          type = "app";
+          program = "${
+            mobileNix.mkPublishApp {
+              name = "publish-mobile-release";
+              pkg = mobileNix.mobile-release;
+              apkInName = "luthesca-mobile-release.apk";
+              variant = "release";
+            }
+          }/bin/publish-mobile-release";
+        };
+      };
+
       nixosModules.default = import ./server/nix/module.nix { inherit self; };
 
       checks.${system} = {

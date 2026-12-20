@@ -382,6 +382,7 @@ pub fn build_router(state: AppState) -> Router {
 pub fn build_router_with_services(state: AppState, services: std::sync::Arc<Services>) -> Router {
     let guard_state = state.clone();
     api_router()
+        .layer(tower_http::compression::CompressionLayer::new())
         .layer(axum::middleware::from_fn_with_state(
             guard_state,
             middleware::guard_mutations,

@@ -45,6 +45,8 @@ let
     data = lib.importJSON ./deps.json;
   };
 
+  mobileVersion = "0.0.1";
+
   mkMobilePackage =
     {
       pname,
@@ -56,7 +58,7 @@ let
     }:
     pkgs.stdenv.mkDerivation {
       inherit pname;
-      version = "0.0.1";
+      version = mobileVersion;
 
       src = mobileSrc;
 
@@ -154,4 +156,50 @@ in
     ];
     description = "Luthesca native Android client (release R8-optimized universal APK)";
   };
+
+  # Reproducible release export apps (`nix run .#publish-mobile` /
+  # `nix run .#publish-mobile-release`). Builds the APK in Nix, copies it into
+  # `releases/` with its `.sha256`, and optionally commits & pushes to moontier
+  # with `--push [-m "commit message"]`.
+  mkPublishApp =
+    {
+      name,
+      pkg,
+      apkInName,
+      variant,
+    }:
+    pkgs.writeShellApplication {
+      inherit name;
+      runtimeInputs = [
+        pkgs.coreutils
+        pkgs.git
+      ];
+      text = ''
+        set -euo pipefail
+        root="$(git rev-parse --show-toplevel)"
+        out_dir="$root/releases"
+        apk_name="luthesca-mobile-v${mobileVersion}-universal-${variant}.apk"
+        mkdir -p "$out_dir"
+        cp -f "${pkg}/${apkInName}" "$out_dir/$apk_name"
+        chmod 644 "$out_dir/$apk_name"
+        (cd "$out_dir" && sha256sum "$apk_name" > "$apk_name.sha256")
+        echo "Published: $out_dir/$apk_name"
+        cat "$out_dir/$apk_name.sha256"
+
+        do_push=0
+        commit_msg="chore(mobile): publish $apk_name"
+        while [ "$#" -gt 0 ]; do
+          case "$1" in
+            --push) do_push=1; shift ;;
+            -m) commit_msg="$2"; shift 2 ;;
+            *) echo "Unknown arg: $1" >&2; exit 2 ;;
+          esac
+        done
+        if [ "$do_push" -eq 1 ]; then
+          git -C "$root" add -A
+          git -C "$root" commit -m "$commit_msg"
+          git -C "$root" push moontier master
+        fi
+      '';
+    };
 }

@@ -193,8 +193,8 @@ class MangaReaderViewModel @Inject constructor(
                         coverSeed = seed,
                         manifest = manifest,
                         pages = pages,
-                        prevWork = neighbors?.prev,
-                        nextWork = neighbors?.next,
+                        prevWork = neighbors?.effectivePrev,
+                        nextWork = neighbors?.effectiveNext,
                         currentPageIndex = startPage,
                     )
                 }

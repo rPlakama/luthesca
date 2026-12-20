@@ -14,7 +14,7 @@ use tokio_util::io::ReaderStream;
 use super::ApiError;
 use super::AppState;
 use super::auth::Authenticated;
-use super::catalog::load_work;
+use super::catalog::{load_work, push_placeholders, readable_library_ids};
 
 #[derive(Debug, Serialize)]
 pub(crate) struct WorkNeighbors {
@@ -30,15 +30,8 @@ pub(crate) async fn work_neighbors(
     Authenticated(session): Authenticated,
     AxumPath(work_id): AxumPath<String>,
 ) -> Result<Json<WorkNeighbors>, ApiError> {
-    let _ = load_work(&state, &session.account, &work_id).await?;
-    let series_id: Option<String> = sqlx::query_scalar("SELECT series_id FROM works WHERE id = ?1")
-        .bind(&work_id)
-        .fetch_optional(&state.databases.library_read)
-        .await
-        .map_err(|e| ApiError::database("work series_id", e))?
-        .flatten();
-
-    let Some(series_id) = series_id else {
+    let work = load_work(&state, &session.account, &work_id).await?;
+    let Some(series_id) = work.series_id else {
         return Ok(Json(WorkNeighbors {
             prev_work_id: None,
             prev_title: None,
@@ -46,15 +39,29 @@ pub(crate) async fn work_neighbors(
             next_title: None,
         }));
     };
+    let allowed = readable_library_ids(&state, &session.account).await?;
+    if allowed.is_empty() {
+        return Ok(Json(WorkNeighbors {
+            prev_work_id: None,
+            prev_title: None,
+            next_work_id: None,
+            next_title: None,
+        }));
+    }
 
+    let mut lib_in = String::new();
+    push_placeholders(&mut lib_in, allowed.len());
     let sql = format!(
         "SELECT w.id, w.title FROM works w \
-         WHERE w.series_id = ?1 \
+         WHERE w.series_id = ?1 AND w.library_id IN ({lib_in}) \
          ORDER BY {} ASC, w.id ASC",
         super::catalog::keyset::SERIES_ORDER_KEY_SQL
     );
-    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
-        .bind(&series_id)
+    let mut q = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(&series_id);
+    for lid in &allowed {
+        q = q.bind(lid);
+    }
+    let rows = q
         .fetch_all(&state.databases.library_read)
         .await
         .map_err(|e| ApiError::database("series neighbors", e))?;

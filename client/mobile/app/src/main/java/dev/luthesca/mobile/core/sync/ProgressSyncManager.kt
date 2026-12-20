@@ -12,6 +12,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.luthesca.mobile.core.network.LuthescaApi
 import dev.luthesca.mobile.core.network.dto.ProgressUpdateRequest
+import dev.luthesca.mobile.core.rust.RustBackend
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -49,6 +50,7 @@ data class PendingProgressEntry(
 class ProgressSyncManager @Inject constructor(
     @ApplicationContext private val context: Context,
     private val api: LuthescaApi,
+    private val rustBackend: RustBackend,
     private val json: Json,
     private val appScope: CoroutineScope,
 ) {
@@ -79,6 +81,9 @@ class ProgressSyncManager @Inject constructor(
                         pct = pct,
                     ),
                 )
+            }.onSuccess {
+                rustBackend.invalidatePrefix("/api/v1/ao3/continue")
+                rustBackend.invalidatePrefix("/api/v1/ao3/works/$workId")
             }
         }
     }
@@ -150,6 +155,7 @@ class ProgressSyncManager @Inject constructor(
                 }.isSuccess
                 if (ok) {
                     remaining.remove(workId)
+                    invalidateAfterProgressWrite(workId)
                 } else {
                     break // Network still down; stop draining
                 }
@@ -168,6 +174,7 @@ class ProgressSyncManager @Inject constructor(
 
             val current = readOutbox().toMutableMap()
             if (ok) {
+                invalidateAfterProgressWrite(workId)
                 if (current.remove(workId) != null) {
                     writeOutbox(current)
                 }
@@ -176,6 +183,12 @@ class ProgressSyncManager @Inject constructor(
                 writeOutbox(current)
             }
         }
+    }
+
+    private suspend fun invalidateAfterProgressWrite(workId: String) {
+        rustBackend.invalidatePrefix("/api/v1/history/continue")
+        rustBackend.invalidatePrefix("/api/v1/works/$workId")
+        rustBackend.invalidatePrefix("/api/v1/series")
     }
 
     private suspend fun readOutbox(): Map<String, PendingProgressEntry> {

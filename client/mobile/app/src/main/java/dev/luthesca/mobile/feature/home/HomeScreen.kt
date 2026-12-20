@@ -90,7 +90,6 @@ class HomeViewModel @Inject constructor(
             runCatching {
                 val force = !initial
                 val meDeferred = async { runCatching { repository.clientMe(forceRefresh = force) }.getOrNull() }
-                val libsDeferred = async { runCatching { repository.libraries(forceRefresh = force) }.getOrDefault(emptyList()) }
                 val contDeferred = async { runCatching { repository.continueReading(forceRefresh = force) }.getOrDefault(emptyList()) }
                 val recentDeferred = async { repository.works(sort = "added", limit = 20, forceRefresh = force).items }
 
@@ -100,7 +99,8 @@ class HomeViewModel @Inject constructor(
                 } else {
                     emptyList()
                 }
-                val libs = libsDeferred.await().ifEmpty { me?.libraries.orEmpty() }
+                val libs = me?.libraries?.takeIf { it.isNotEmpty() }
+                    ?: runCatching { repository.libraries(forceRefresh = force) }.getOrDefault(emptyList())
                 val cont = contDeferred.await()
                 val recent = recentDeferred.await()
                 _state.update {

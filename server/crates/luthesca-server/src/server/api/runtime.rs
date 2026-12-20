@@ -244,12 +244,12 @@ pub async fn authenticate_bearer(
     method: &Method,
     path: &str,
 ) -> Result<SessionContext, ApiError> {
+    if !is_api_key_token(raw_token) {
+        return Err(ApiError::Unauthorized);
+    }
     let policy = load_policy(state).await?;
     if !policy.enabled {
         return Err(ApiError::ApiDisabled);
-    }
-    if !is_api_key_token(raw_token) {
-        return Err(ApiError::Unauthorized);
     }
     let ip_limit = u32::try_from(
         policy

@@ -143,6 +143,8 @@ pub(crate) struct WorkAccess {
     pub chapter_count: u32,
     /// `works.cover_id`.
     pub cover_id: Option<String>,
+    /// `works.series_id`.
+    pub series_id: Option<String>,
 }
 
 /// Loads one work and enforces per-account library scoping.
@@ -159,7 +161,7 @@ pub(crate) async fn load_work(
     let row = if account.role.is_admin() {
         sqlx::query(
             "SELECT w.id, w.format, w.render_pipeline, w.fs_path, w.fs_size, w.fs_mtime_ns, \
-             w.page_count, w.chapter_count, w.cover_id, COALESCE(lr.enabled, 0) AS can_access \
+             w.page_count, w.chapter_count, w.cover_id, w.series_id, COALESCE(lr.enabled, 0) AS can_access \
              FROM works w LEFT JOIN library_roots lr ON lr.id = w.library_id WHERE w.id = ?1",
         )
         .bind(work_id)
@@ -168,7 +170,7 @@ pub(crate) async fn load_work(
     } else {
         sqlx::query(
             "SELECT w.id, w.format, w.render_pipeline, w.fs_path, w.fs_size, w.fs_mtime_ns, \
-             w.page_count, w.chapter_count, w.cover_id, \
+             w.page_count, w.chapter_count, w.cover_id, w.series_id, \
              CASE WHEN lr.enabled = 1 AND a.can_read = 1 THEN 1 ELSE 0 END AS can_access \
              FROM works w \
              LEFT JOIN library_roots lr ON lr.id = w.library_id \
@@ -196,6 +198,7 @@ pub(crate) async fn load_work(
         page_count: u32::try_from(decode::<i64>(&row, "page_count")?).unwrap_or(u32::MAX),
         chapter_count: u32::try_from(decode::<i64>(&row, "chapter_count")?).unwrap_or(u32::MAX),
         cover_id: decode_opt(&row, "cover_id")?,
+        series_id: decode_opt(&row, "series_id")?,
     })
 }
 
@@ -641,10 +644,12 @@ pub(super) async fn load_tags(
     Ok(tags)
 }
 
-/// `?cover=` URL for a work's cover, when it has one.
+/// Versioned cover URL for a work's cover, when it has one.
 pub(crate) fn cover_url(work_id: &str, cover_id: Option<&str>) -> Option<String> {
-    cover_id?;
-    Some(format!("/api/v1/works/{work_id}/cover?size=thumb"))
+    let cover_id = cover_id?;
+    Some(format!(
+        "/api/v1/works/{work_id}/cover?size=thumb&v={cover_id}"
+    ))
 }
 
 /// Validates an optional enum-like query value.

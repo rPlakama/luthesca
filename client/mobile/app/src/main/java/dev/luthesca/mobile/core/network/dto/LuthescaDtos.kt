@@ -129,8 +129,11 @@ data class ProgressUpdateRequest(
 
 @Serializable
 data class ProgressListResponse(
+    val items: List<ProgressDto> = emptyList(),
     val progress: List<ProgressDto> = emptyList(),
-)
+) {
+    val effectiveItems: List<ProgressDto> get() = if (items.isNotEmpty()) items else progress
+}
 
 @Serializable
 data class SingleProgressResponse(
@@ -207,12 +210,12 @@ data class WorkSummaryDto(
             (mediaType.equals("manga", ignoreCase = true) && !renderPipeline.equals("text", ignoreCase = true))
 
     fun resolveCoverUrl(baseUrl: String, full: Boolean = false): String {
-        val cleanBase = baseUrl.trimEnd('/')
-        if (!coverUrl.isNullOrBlank()) {
-            return if (coverUrl.startsWith("http")) coverUrl else "$cleanBase$coverUrl"
-        }
         val size = if (full) "full" else "thumb"
-        return "$cleanBase/api/v1/works/$effectiveId/cover?size=$size"
+        return resolveAbsoluteCoverUrl(
+            baseUrl = baseUrl,
+            rawCoverUrl = if (full) null else coverUrl,
+            fallbackPath = "/api/v1/works/$effectiveId/cover?size=$size",
+        )
     }
 
     fun seedColor(): Color? = parseSeedColor(coverSeed) ?: parseSeedColor(palette?.seed)
@@ -242,9 +245,17 @@ data class SeriesSummaryDto(
     @SerialName("updated_at") val updatedAt: Long? = null,
 ) {
     fun resolveCoverUrl(baseUrl: String, full: Boolean = false): String {
-        val cleanBase = baseUrl.trimEnd('/')
         val size = if (full) "full" else "thumb"
-        return "$cleanBase/api/v1/series/$id/cover?size=$size"
+        val fallback = if (!coverWorkId.isNullOrBlank()) {
+            "/api/v1/works/$coverWorkId/cover?size=$size"
+        } else {
+            "/api/v1/series/$id/cover?size=$size"
+        }
+        return resolveAbsoluteCoverUrl(
+            baseUrl = baseUrl,
+            rawCoverUrl = if (full) coverUrl?.replace("size=thumb", "size=full") else coverUrl,
+            fallbackPath = fallback,
+        )
     }
 
     fun seedColor(): Color? = parseSeedColor(palette?.seed)
@@ -362,7 +373,21 @@ data class NeighborWorkDto(
 data class WorkNeighborsDto(
     val prev: NeighborWorkDto? = null,
     val next: NeighborWorkDto? = null,
-)
+    @SerialName("prev_work_id") val prevWorkId: String? = null,
+    @SerialName("prev_title") val prevTitle: String? = null,
+    @SerialName("next_work_id") val nextWorkId: String? = null,
+    @SerialName("next_title") val nextTitle: String? = null,
+) {
+    val effectivePrev: NeighborWorkDto?
+        get() = prev ?: prevWorkId?.takeIf { it.isNotBlank() }?.let {
+            NeighborWorkDto(id = it, title = prevTitle ?: "Previous")
+        }
+
+    val effectiveNext: NeighborWorkDto?
+        get() = next ?: nextWorkId?.takeIf { it.isNotBlank() }?.let {
+            NeighborWorkDto(id = it, title = nextTitle ?: "Next")
+        }
+}
 
 @Serializable
 data class BlockAnchorDto(
@@ -718,6 +743,22 @@ data class TranslateWorkRequest(
     @SerialName("chapter_idx") val chapterIdx: Int? = null,
     val scope: String? = null,
 )
+
+/**
+ * Shared cover URL resolver across Work, Series, and Search DTOs.
+ */
+fun resolveAbsoluteCoverUrl(baseUrl: String, rawCoverUrl: String?, fallbackPath: String): String {
+    val cleanBase = baseUrl.trimEnd('/')
+    val candidate = rawCoverUrl?.takeIf { it.isNotBlank() }
+    if (candidate != null) {
+        return if (candidate.startsWith("http://") || candidate.startsWith("https://")) {
+            candidate
+        } else {
+            "$cleanBase$candidate"
+        }
+    }
+    return "$cleanBase$fallbackPath"
+}
 
 /**
  * Parses Luthesca's palette seed — either an ARGB u32/i32 number or a `#RRGGBB` hex string.
