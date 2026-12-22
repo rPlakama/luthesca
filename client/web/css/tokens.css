@@ -90,12 +90,16 @@
 
   /* -------------------------------------------------------------------- */
   /* M3 color roles — Resting Light (warm paper #FAF8F5)                   */
-  /* The shell sets data-theme="light" explicitly (system preference is    */
-  /* resolved in web/js/components.js before first paint of the gallery).  */
+  /* One palette block serves both the explicit `data-theme="light"`       */
+  /* choice and the resolved "system"/auto appearance: components.js sets  */
+  /* `data-appearance="light"` on :root when `prefers-color-scheme: light` */
+  /* and no explicit data-theme is present. The former duplicated @media   */
+  /* block was removed so the warm-paper palette lives in one place.       */
   /* -------------------------------------------------------------------- */
 }
 
-:root[data-theme="light"] {
+:root[data-theme="light"],
+:root:not([data-theme])[data-appearance="light"] {
   color-scheme: light;
 
   --md-sys-color-primary: #6750a4;
@@ -163,86 +167,6 @@
   --md-sys-color-snackbar-surface: var(--md-sys-color-inverse-surface);
   --md-sys-color-snackbar-on-surface: var(--md-sys-color-inverse-on-surface);
   --md-sys-color-snackbar-action: var(--md-sys-color-inverse-primary);
-}
-
-/* -------------------------------------------------------------------- */
-/* System / auto appearance (M3-C10 MUST, U2-2)                          */
-/* `components.setTheme("auto")` removes data-theme (the preference is   */
-/* "system"), so this media block resolves the OS appearance with zero JS */
-/* for the first paint. It mirrors :root[data-theme="light"] exactly —    */
-/* CSS has no shared-declaration-block mechanism without a build step, so */
-/* the two lists intentionally duplicate the warm-paper palette.          */
-/* -------------------------------------------------------------------- */
-@media (prefers-color-scheme: light) {
-  :root:not([data-theme]) {
-    color-scheme: light;
-
-    --md-sys-color-primary: #6750a4;
-    --md-sys-color-on-primary: #ffffff;
-    --md-sys-color-primary-container: #eaddff;
-    --md-sys-color-on-primary-container: #21005d;
-    --md-sys-color-primary-fixed: #eaddff;
-    --md-sys-color-primary-fixed-dim: #d0bcff;
-    --md-sys-color-on-primary-fixed: #21005d;
-    --md-sys-color-on-primary-fixed-variant: #4f378b;
-
-    --md-sys-color-secondary: #625b71;
-    --md-sys-color-on-secondary: #ffffff;
-    --md-sys-color-secondary-container: #e8def8;
-    --md-sys-color-on-secondary-container: #1d192b;
-    --md-sys-color-secondary-fixed: #e8def8;
-    --md-sys-color-secondary-fixed-dim: #ccc2dc;
-    --md-sys-color-on-secondary-fixed: #1d192b;
-    --md-sys-color-on-secondary-fixed-variant: #4a4458;
-
-    --md-sys-color-tertiary: #7d5260;
-    --md-sys-color-on-tertiary: #ffffff;
-    --md-sys-color-tertiary-container: #ffd8e4;
-    --md-sys-color-on-tertiary-container: #31111d;
-    --md-sys-color-tertiary-fixed: #ffd8e4;
-    --md-sys-color-tertiary-fixed-dim: #efb8c8;
-    --md-sys-color-on-tertiary-fixed: #31111d;
-    --md-sys-color-on-tertiary-fixed-variant: #633b48;
-
-    --md-sys-color-error: #b3261e;
-    --md-sys-color-on-error: #ffffff;
-    --md-sys-color-error-container: #f9dedc;
-    --md-sys-color-on-error-container: #410e0b;
-
-    --md-sys-color-background: #faf8f5;
-    --md-sys-color-on-background: #1c1b1f;
-    --md-sys-color-surface: #faf8f5;
-    --md-sys-color-on-surface: #1c1b1f;
-    --md-sys-color-surface-variant: #e7e0ec;
-    --md-sys-color-on-surface-variant: #49454f;
-    --md-sys-color-surface-dim: #e0dbd2;
-    --md-sys-color-surface-bright: #fdfbf8;
-    --md-sys-color-surface-container-lowest: #ffffff;
-    --md-sys-color-surface-container-low: #f4f1ec;
-    --md-sys-color-surface-container: #eeeae3;
-    --md-sys-color-surface-container-high: #e8e3db;
-    --md-sys-color-surface-container-highest: #e2ddd4;
-    --md-sys-color-inverse-surface: #313033;
-    --md-sys-color-inverse-on-surface: #f4eff4;
-    --md-sys-color-inverse-primary: #d0bcff;
-    --md-sys-color-outline: #79747e;
-    --md-sys-color-outline-variant: #cac4d0;
-    --md-sys-color-scrim: #000000;
-    --md-sys-color-shadow: #000000;
-    --md-sys-color-surface-tint: #6750a4;
-
-    --md-sys-color-menu-surface: var(--md-sys-color-surface-container-high);
-    --md-sys-color-menu-on-surface: var(--md-sys-color-on-surface);
-    --md-sys-color-sheet-surface: var(--md-sys-color-surface-container-low);
-    --md-sys-color-dialog-surface: var(--md-sys-color-surface-container-high);
-    --md-sys-color-toolbar-docked: var(--md-sys-color-surface-container);
-    --md-sys-color-toolbar-floating: var(--md-sys-color-surface-container-high);
-    --md-sys-color-toolbar-vibrant: var(--md-sys-color-primary-container);
-    --md-sys-color-on-toolbar-vibrant: var(--md-sys-color-on-primary-container);
-    --md-sys-color-snackbar-surface: var(--md-sys-color-inverse-surface);
-    --md-sys-color-snackbar-on-surface: var(--md-sys-color-inverse-on-surface);
-    --md-sys-color-snackbar-action: var(--md-sys-color-inverse-primary);
-  }
 }
 
 /* ==========================================================================

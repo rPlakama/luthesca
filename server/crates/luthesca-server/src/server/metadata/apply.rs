@@ -58,7 +58,7 @@ pub(crate) async fn apply_candidate(
         && let Some(store) = runtime.covers.as_ref()
         && let Ok((ctx, _)) = runtime.provider_bundle()
     {
-        match fetch_cover_image(&ctx.client, url, Some(candidate.provider)).await {
+        match fetch_cover_image(&ctx.user_agent, url, Some(candidate.provider)).await {
             Ok(fetched) => {
                 let options = scan_write::cover_options(&runtime.config);
                 let cover_key = format!("meta:{}:{target_id}", target_kind.as_str());

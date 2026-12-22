@@ -254,6 +254,37 @@ async fn invalid_pdf_returns_typed_error() {
 }
 
 #[tokio::test]
+async fn page_dimensions_probe_returns_media_boxes_without_rasterizing() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = write_fixture(&dir, "dimensions.pdf", &build_pdf(&["one", "two"], None));
+    let tiles = Arc::new(TileCache::with_default_budget());
+    let adapter = MupdfAdapter::with_tile_cache(Arc::clone(&tiles)).expect("adapter");
+    let dims = adapter
+        .page_dimensions(&path, 2)
+        .await
+        .expect("probe page dimensions");
+    assert_eq!(dims, vec![(612, 792), (612, 792)]);
+    assert_eq!(
+        tiles.len(),
+        0,
+        "probing page boxes must not rasterize or cache any page"
+    );
+
+    // `page_count == 0` means "all pages"; an out-of-range cap is clamped.
+    assert_eq!(
+        adapter.page_dimensions(&path, 0).await.expect("all pages"),
+        vec![(612, 792), (612, 792)]
+    );
+    assert_eq!(
+        adapter.page_dimensions(&path, 9).await.expect("clamped"),
+        vec![(612, 792), (612, 792)]
+    );
+
+    let broken = write_fixture(&dir, "broken-dims.pdf", b"%PDF-1.4\nnot a pdf");
+    assert!(adapter.page_dimensions(&broken, 1).await.is_err());
+}
+
+#[tokio::test]
 async fn pdf_without_info_title_uses_cleaned_filename_fallback() {
     let dir = tempfile::TempDir::new().expect("tempdir");
     let path = write_fixture(

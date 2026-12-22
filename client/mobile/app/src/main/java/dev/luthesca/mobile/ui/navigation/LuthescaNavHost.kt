@@ -1,5 +1,6 @@
 package dev.luthesca.mobile.ui.navigation
 
+import android.net.Uri
 import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
@@ -35,6 +36,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import dev.luthesca.mobile.core.network.dto.PdfViewSupport
 import dev.luthesca.mobile.core.network.dto.WorkSummaryDto
 import dev.luthesca.mobile.feature.ao3.Ao3Screen
 import dev.luthesca.mobile.feature.ao3.Ao3WorkDetailScreen
@@ -51,6 +53,7 @@ import dev.luthesca.mobile.feature.more.LikesScreen
 import dev.luthesca.mobile.feature.more.MoreScreen
 import dev.luthesca.mobile.feature.more.SettingsScreen
 import dev.luthesca.mobile.feature.reader.manga.MangaReaderScreen
+import dev.luthesca.mobile.feature.reader.shared.ReaderRoutes
 import dev.luthesca.mobile.feature.reader.novel.NovelReaderScreen
 import dev.luthesca.mobile.feature.search.SearchScreen
 import dev.luthesca.mobile.feature.translations.TranslationsScreen
@@ -107,10 +110,15 @@ fun LuthescaAppShell(
     val fastEffectsSpec = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
 
     fun openWorkReader(work: WorkSummaryDto) {
-        if (work.isFixedPage) {
-            navController.navigate("reader/manga/${work.id}?page=${work.progress?.pageIdx ?: 0}")
+        if (PdfViewSupport.isPdf(work)) {
+            // PDF keeps fixed pages as the default resume surface; the detail screen offers the
+            // explicit "Read as text" choice and both readers expose a switch. Resume maps
+            // text-view progress (`chapter_idx > 1`, `page_idx = 0`) onto its `Pages X–Y` group.
+            navController.navigate(ReaderRoutes.manga(work.id, page = PdfViewSupport.initialPageFor(work)))
+        } else if (work.isFixedPage) {
+            navController.navigate(ReaderRoutes.manga(work.id, page = work.progress?.pageIdx ?: 0))
         } else {
-            navController.navigate("reader/novel/${work.id}?chapter=${work.progress?.chapterIdx ?: 1}")
+            navController.navigate(ReaderRoutes.novel(work.id, chapter = work.progress?.chapterIdx ?: 1))
         }
     }
 
@@ -184,7 +192,7 @@ fun LuthescaAppShell(
 
             composable(TopDestination.HOME.route) {
                 HomeScreen(
-                    onOpenWork = { id -> navController.navigate("work/$id") },
+                    onOpenWork = { id -> navController.navigate("work/${Uri.encode(id)}") },
                     onResumeWork = ::openWorkReader,
                     onSelectLibrary = { libId ->
                         selectedLibraryId = libId
@@ -194,23 +202,24 @@ fun LuthescaAppShell(
                             restoreState = true
                         }
                     },
-                    onOpenAo3Work = { id -> navController.navigate("ao3/work/$id") },
-                    onResumeAo3Work = { id, ch -> navController.navigate("reader/ao3/$id?chapter=$ch") },
+                    onOpenAo3Work = { id -> navController.navigate("ao3/work/${Uri.encode(id)}") },
+                    onResumeAo3Work = { id, ch -> navController.navigate(ReaderRoutes.ao3(id, chapter = ch)) },
                 )
             }
 
             composable(TopDestination.LIBRARY.route) {
                 LibraryScreen(
                     initialLibraryId = selectedLibraryId,
-                    onOpenWork = { id -> navController.navigate("work/$id") },
-                    onOpenSeries = { id -> navController.navigate("series/$id") },
+                    onConsumeInitialLibraryId = { selectedLibraryId = null },
+                    onOpenWork = { id -> navController.navigate("work/${Uri.encode(id)}") },
+                    onOpenSeries = { id -> navController.navigate("series/${Uri.encode(id)}") },
                 )
             }
 
             composable(TopDestination.AO3.route) {
                 Ao3Screen(
-                    onOpenAo3Work = { id -> navController.navigate("ao3/work/$id") },
-                    onResumeAo3Work = { id, ch -> navController.navigate("reader/ao3/$id?chapter=$ch") },
+                    onOpenAo3Work = { id -> navController.navigate("ao3/work/${Uri.encode(id)}") },
+                    onResumeAo3Work = { id, ch -> navController.navigate(ReaderRoutes.ao3(id, chapter = ch)) },
                     initialTag = pendingAo3Tag,
                     onConsumeInitialTag = { pendingAo3Tag = null },
                 )
@@ -221,9 +230,9 @@ fun LuthescaAppShell(
                     initialQuery = pendingSearchQuery,
                     ao3Enabled = ao3Enabled,
                     onConsumeInitialQuery = { pendingSearchQuery = null },
-                    onOpenWork = { id -> navController.navigate("work/$id") },
-                    onOpenSeries = { id -> navController.navigate("series/$id") },
-                    onOpenAo3Work = { id -> navController.navigate("ao3/work/$id") },
+                    onOpenWork = { id -> navController.navigate("work/${Uri.encode(id)}") },
+                    onOpenSeries = { id -> navController.navigate("series/${Uri.encode(id)}") },
+                    onOpenAo3Work = { id -> navController.navigate("ao3/work/${Uri.encode(id)}") },
                 )
             }
 
@@ -243,7 +252,7 @@ fun LuthescaAppShell(
                 WorkDetailScreen(
                     workId = workId,
                     onBack = { navController.popBackStack() },
-                    onOpenSeries = { sid -> navController.navigate("series/$sid") },
+                    onOpenSeries = { sid -> navController.navigate("series/${Uri.encode(sid)}") },
                     onSearchTag = { query ->
                         pendingSearchQuery = query
                         navController.navigate(TopDestination.SEARCH.route) {
@@ -251,10 +260,10 @@ fun LuthescaAppShell(
                         }
                     },
                     onOpenMangaReader = { id, page ->
-                        navController.navigate("reader/manga/$id?page=$page")
+                        navController.navigate(ReaderRoutes.manga(id, page = page))
                     },
                     onOpenNovelReader = { id, chapter, preferOriginal ->
-                        navController.navigate("reader/novel/$id?chapter=$chapter&original=$preferOriginal")
+                        navController.navigate(ReaderRoutes.novel(id, chapter = chapter, original = preferOriginal))
                     },
                 )
             }
@@ -265,7 +274,7 @@ fun LuthescaAppShell(
                     workId = workId,
                     onBack = { navController.popBackStack() },
                     onOpenAo3Reader = { id, chapter, preferOriginal ->
-                        navController.navigate("reader/ao3/$id?chapter=$chapter&original=$preferOriginal")
+                        navController.navigate(ReaderRoutes.ao3(id, chapter = chapter, original = preferOriginal))
                     },
                     onBrowseAo3Tag = { tag ->
                         pendingAo3Tag = tag
@@ -283,7 +292,7 @@ fun LuthescaAppShell(
                 SeriesDetailScreen(
                     seriesId = seriesId,
                     onBack = { navController.popBackStack() },
-                    onOpenWork = { id -> navController.navigate("work/$id") },
+                    onOpenWork = { id -> navController.navigate("work/${Uri.encode(id)}") },
                     onResumeWork = ::openWorkReader,
                     onSearchTag = { query ->
                         pendingSearchQuery = query
@@ -299,21 +308,21 @@ fun LuthescaAppShell(
             composable("likes") {
                 LikesScreen(
                     onBack = { navController.popBackStack() },
-                    onOpenWork = { id -> navController.navigate("work/$id") },
+                    onOpenWork = { id -> navController.navigate("work/${Uri.encode(id)}") },
                 )
             }
 
             composable("bookmarks") {
                 BookmarksScreen(
                     onBack = { navController.popBackStack() },
-                    onOpenWork = { id -> navController.navigate("work/$id") },
+                    onOpenWork = { id -> navController.navigate("work/${Uri.encode(id)}") },
                 )
             }
 
             composable("collections") {
                 CollectionsScreen(
                     onBack = { navController.popBackStack() },
-                    onOpenCollection = { id -> navController.navigate("collection/$id") },
+                    onOpenCollection = { id -> navController.navigate("collection/${Uri.encode(id)}") },
                 )
             }
 
@@ -322,15 +331,15 @@ fun LuthescaAppShell(
                 CollectionDetailScreen(
                     collectionId = id,
                     onBack = { navController.popBackStack() },
-                    onOpenWork = { wid -> navController.navigate("work/$wid") },
-                    onOpenAo3Work = { aid -> navController.navigate("ao3/work/$aid") },
+                    onOpenWork = { wid -> navController.navigate("work/${Uri.encode(wid)}") },
+                    onOpenAo3Work = { aid -> navController.navigate("ao3/work/${Uri.encode(aid)}") },
                 )
             }
 
             composable("history") {
                 HistoryScreen(
                     onBack = { navController.popBackStack() },
-                    onOpenWork = { id -> navController.navigate("work/$id") },
+                    onOpenWork = { id -> navController.navigate("work/${Uri.encode(id)}") },
                 )
             }
 
@@ -352,10 +361,13 @@ fun LuthescaAppShell(
             }
 
             composable(
-                route = "reader/manga/{workId}?page={page}",
+                route = ReaderRoutes.MANGA_ROUTE,
                 arguments = listOf(
                     navArgument("workId") { type = NavType.StringType },
-                    navArgument("page") { type = NavType.IntType; defaultValue = 0 },
+                    // String argument so both numeric pages and the literal `last` (backward
+                    // edge-pull hand-off into the previous volume) are supported; legacy `-1` is
+                    // accepted by ReaderRoutes.parseInitialPage too.
+                    navArgument("page") { type = NavType.StringType; defaultValue = "0" },
                 ),
                 enterTransition = { fadeIn(animationSpec = effectsSpec) },
                 exitTransition = { fadeOut(animationSpec = fastEffectsSpec) },
@@ -363,25 +375,38 @@ fun LuthescaAppShell(
                 popExitTransition = { fadeOut(animationSpec = fastEffectsSpec) },
             ) { entry ->
                 val workId = entry.arguments?.getString("workId").orEmpty()
-                val page = entry.arguments?.getInt("page") ?: 0
+                val initialPage = ReaderRoutes.parseInitialPage(entry.arguments?.getString("page"))
                 MangaReaderScreen(
                     workId = workId,
-                    initialPage = page,
+                    initialPage = initialPage,
                     onBack = { navController.popBackStack() },
-                    onOpenNeighborWork = { neighborId ->
-                        navController.navigate("reader/manga/$neighborId?page=0") {
-                            popUpTo("reader/manga/{workId}?page={page}") { inclusive = true }
+                    onOpenNeighborWork = { neighborId, fromEnd ->
+                        val target = if (fromEnd) {
+                            ReaderRoutes.mangaFromEnd(neighborId)
+                        } else {
+                            ReaderRoutes.manga(neighborId, page = 0)
+                        }
+                        navController.navigate(target) {
+                            popUpTo(ReaderRoutes.MANGA_ROUTE) { inclusive = true }
+                        }
+                    },
+                    // PDF pages → reflowable text at the synthetic `Pages X–Y` chapter containing
+                    // the current page (same work; the reader decides text vs pages from format).
+                    onSwitchToText = { chapter ->
+                        navController.navigate(ReaderRoutes.novel(workId, chapter = chapter)) {
+                            popUpTo(ReaderRoutes.MANGA_ROUTE) { inclusive = true }
                         }
                     },
                 )
             }
 
             composable(
-                route = "reader/novel/{workId}?chapter={chapter}&original={original}",
+                route = ReaderRoutes.NOVEL_ROUTE,
                 arguments = listOf(
                     navArgument("workId") { type = NavType.StringType },
                     navArgument("chapter") { type = NavType.IntType; defaultValue = 1 },
                     navArgument("original") { type = NavType.BoolType; defaultValue = false },
+                    navArgument("pos") { type = NavType.StringType; defaultValue = ReaderRoutes.POS_START },
                 ),
                 enterTransition = { fadeIn(animationSpec = effectsSpec) },
                 exitTransition = { fadeOut(animationSpec = fastEffectsSpec) },
@@ -391,17 +416,40 @@ fun LuthescaAppShell(
                 val workId = entry.arguments?.getString("workId").orEmpty()
                 val chapter = entry.arguments?.getInt("chapter") ?: 1
                 val original = entry.arguments?.getBoolean("original") ?: false
+                val initialFromEnd = ReaderRoutes.parseFromEnd(entry.arguments?.getString("pos"))
                 NovelReaderScreen(
                     workId = workId,
                     initialChapter = chapter,
                     source = "local",
                     initialOriginal = original,
+                    initialFromEnd = initialFromEnd,
                     onBack = { navController.popBackStack() },
+                    onOpenNeighborWork = { neighborId, fromEnd ->
+                        // Backward edge-pull lands at the END of the previous volume (`?pos=end`,
+                        // chapter=-1 → last readable chapter); forward lands at the START.
+                        val target = ReaderRoutes.novel(
+                            workId = neighborId,
+                            chapter = 1,
+                            original = original,
+                            fromEnd = fromEnd,
+                        )
+                        navController.navigate(target) {
+                            popUpTo(ReaderRoutes.NOVEL_ROUTE) { inclusive = true }
+                        }
+                    },
+                    // PDF reflowable text → fixed pages at the first page of the current synthetic
+                    // `Pages X–Y` chapter (same work; no-op for non-PDF works since the reader keeps
+                    // the switch hidden unless the work format is PDF).
+                    onSwitchToFixedPages = { page ->
+                        navController.navigate(ReaderRoutes.manga(workId, page = page)) {
+                            popUpTo(ReaderRoutes.NOVEL_ROUTE) { inclusive = true }
+                        }
+                    },
                 )
             }
 
             composable(
-                route = "reader/ao3/{workId}?chapter={chapter}&original={original}",
+                route = ReaderRoutes.AO3_ROUTE,
                 arguments = listOf(
                     navArgument("workId") { type = NavType.StringType },
                     navArgument("chapter") { type = NavType.IntType; defaultValue = 1 },

@@ -170,6 +170,21 @@ export async function renderHome(ctx) {
 
   const ao3Enabled = Boolean(ctx.features?.ao3Enabled);
   let fallbackHistoryPromise = null;
+  /**
+   * W1-W2: retry through the router (`ctx.rerender`) so the outgoing view's
+   * `onDispose` cleanups run before a fresh Home mounts — calling
+   * `renderHome(ctx)` directly stacked a second set of shelves in the same
+   * root and registered duplicate disposers without ever destroying the old
+   * ones. `dispose()` is idempotent, so calling it first is safe either way.
+   */
+  function retryHome() {
+    dispose();
+    if (typeof ctx.rerender === "function") {
+      void ctx.rerender();
+      return;
+    }
+    void renderHome(ctx);
+  }
   function loadFallbackHistory() {
     if (!fallbackHistoryPromise) {
       fallbackHistoryPromise = api.history.list({ limit: CONTINUE_FETCH_LIMIT }, { signal: ctx.signal })
@@ -208,10 +223,26 @@ export async function renderHome(ctx) {
     if (disposed || ctx.signal?.aborted) return dispose;
 
     let continueCount = 0;
+    let continueErrors = 0;
     const continueByLibrary = {};
     continueShelves.forEach(({ library, shelf }, index) => {
       const result = results[index];
-      const works = result.status === "fulfilled" ? result.value : [];
+      if (result.status === "rejected") {
+        const error = result.reason;
+        if (error?.name === "AbortError") return;
+        // W1-W2: surface a rejected per-library continue request instead of
+        // silently hiding the shelf (previously it looked like "no progress").
+        continueErrors += 1;
+        shelf.setHidden(false);
+        shelf.setContent(errorState({
+          title: "Could not load continue reading",
+          text: errorText(error),
+          onRetry: retryHome,
+        }));
+        if (library) continueByLibrary[library.id] = shelf.snapshot();
+        return;
+      }
+      const works = result.value ?? [];
       continueCount += works.length;
       if (works.length > 0) {
         shelf.setHidden(false);
@@ -224,13 +255,25 @@ export async function renderHome(ctx) {
 
     const ao3ContinueResult = results[continueShelves.length];
     const recentResult = results[continueShelves.length + 1];
-    const ao3Items = ao3Enabled && ao3ContinueResult.status === "fulfilled" && ao3ContinueResult.value
+    let ao3Error = null;
+    if (ao3Enabled && ao3ContinueResult.status === "rejected") {
+      const error = ao3ContinueResult.reason;
+      if (error?.name === "AbortError") return dispose;
+      ao3Error = error;
+      continueAo3Shelf.setHidden(false);
+      continueAo3Shelf.setContent(errorState({
+        title: "Could not load AO3 continue reading",
+        text: errorText(error),
+        onRetry: retryHome,
+      }));
+    }
+    const ao3Items = ao3Enabled && !ao3Error && ao3ContinueResult.status === "fulfilled" && ao3ContinueResult.value
       ? pickList(ao3ContinueResult.value, ["works", "items", "entries", "continue"]).slice(0, CONTINUE_LIMIT)
       : [];
     if (ao3Items.length > 0) {
       continueAo3Shelf.setHidden(false);
       continueAo3Shelf.setItems(ao3Items.map((item) => ao3ContinueCard(item)));
-    } else {
+    } else if (!ao3Error) {
       continueAo3Shelf.setHidden(true);
     }
 
@@ -241,7 +284,7 @@ export async function renderHome(ctx) {
         errorState({
           title: "Could not load your catalog",
           text: errorText(error),
-          onRetry: () => renderHome(ctx),
+          onRetry: retryHome,
         }),
       );
     } else {
@@ -265,6 +308,8 @@ export async function renderHome(ctx) {
     ctx.debug?.patch("home", {
       ready: true,
       continueCount,
+      continueErrors,
+      ao3Error: Boolean(ao3Error),
       continueByLibraryCounts: Object.fromEntries(
         continueShelves
           .filter(({ library }) => library)
@@ -287,7 +332,7 @@ export async function renderHome(ctx) {
       errorState({
         title: "Could not load your catalog",
         text: errorText(error),
-        onRetry: () => renderHome(ctx),
+        onRetry: retryHome,
       }),
     );
   }

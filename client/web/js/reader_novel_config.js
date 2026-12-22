@@ -187,6 +187,17 @@ export function firstReadableChapter(source) {
   return null;
 }
 
+/** Last readable chapter idx (1-based), or `null` when every row is blank. */
+export function lastReadableChapter(source) {
+  const rows = rowsOf(source);
+  if (rows.length === 0) return chapterCountOf(source);
+  if (!hasReadableEvidence(rows)) return rowIdxOf(rows[rows.length - 1], rows.length - 1);
+  for (let position = rows.length - 1; position >= 0; position -= 1) {
+    if (isReadableChapter(rows[position])) return rowIdxOf(rows[position], position);
+  }
+  return null;
+}
+
 /** "front" | "blank" | "back" for a blank row, or `null` for a readable row. */
 export function chapterMatterKind(source, chapterIdx) {
   const rows = rowsOf(source);
@@ -303,6 +314,8 @@ export function normalizeOptions(options) {
     wasmUrl: options.wasmUrl ?? "/wasm/luthesca_wasm.js",
     mode: NOVEL_MODES.includes(options.mode) ? options.mode : "continuous",
     work: options.work ?? null,
+    neighbors: options.neighbors ?? null,
+    initialPosition: options.initialPosition === "end" ? "end" : "start",
     prefs: options.prefs ?? null,
     progress: options.progress ?? null,
     initialAnchor: normalizeAnchorOption(options.initialAnchor ?? options.anchor),
@@ -313,6 +326,7 @@ export function normalizeOptions(options) {
     onProgress: typeof options.onProgress === "function" ? options.onProgress : null,
     onStatus: typeof options.onStatus === "function" ? options.onStatus : null,
     onChapter: typeof options.onChapter === "function" ? options.onChapter : null,
+    onNavigateWork: typeof options.onNavigateWork === "function" ? options.onNavigateWork : null,
     onPrefs: typeof options.onPrefs === "function" ? options.onPrefs : null,
     onBack: typeof options.onBack === "function" ? options.onBack : null,
     onFetchImage: typeof options.onFetchImage === "function" ? options.onFetchImage : null,

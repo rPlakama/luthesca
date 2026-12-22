@@ -4,6 +4,7 @@
 use super::*;
 use std::io::Cursor;
 
+use crate::crypto::sha256_hex;
 use image::{ImageFormat, Rgb, RgbImage};
 use luthesca_theme::SourceMode;
 

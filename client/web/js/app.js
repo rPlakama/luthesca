@@ -10,6 +10,7 @@ import { createRouter } from "./router.js";
 import { createShell } from "./shell.js";
 import { TextCache } from "./text_cache.js";
 import { ROUTES } from "./routes/index.js";
+import { appVersion } from "./views/version.js";
 import {
   THEME_MODE_EVENT,
   clearThemeOverrides,
@@ -18,10 +19,11 @@ import {
   setThemePreferences,
 } from "./views/wasm-client.js";
 
-const APP_VERSION = "0.1.0";
 /** F1: assert the TextCache prefetch default stays at 2 chapters ahead. */
 const TEXT_CACHE_AUTO_PREFETCH = 2;
 const THEME_PREFS_DEBOUNCE_MS = 300;
+/** Session end (sign-out/switch/expiry): view-owned debounce timers drop queued writes. */
+const SESSION_CLEARED_EVENT = "luthesca:session-cleared";
 
 const state = {
   ready: false,
@@ -76,7 +78,7 @@ function setFeatures(next) {
 
 function updateDebugSurface() {
   window.__luthesca = {
-    version: APP_VERSION,
+    version: appVersion(),
     api,
     state,
     get account() { return state.account; },
@@ -115,6 +117,7 @@ function showFatalError(error) {
 /* Session / auth state                                                      */
 /* ------------------------------------------------------------------------- */
 async function adoptSession(result) {
+  cancelThemePrefsSync(); // a new session never inherits the previous account's theme write
   state.account = result.account ?? null;
   state.libraries = Array.isArray(result.libraries) ? result.libraries : [];
   if (state.account && state.libraries.length === 0) {
@@ -148,6 +151,17 @@ function applyAccountTheme() {
   if (theme === "light" || theme === "dark" || theme === "auto") {
     shell.applyTheme(theme, { notify: false });
   }
+}
+
+/** Drop a queued (debounced) theme preference write when the session changes. */
+function cancelThemePrefsSync() {
+  if (themePrefsTimer) { clearTimeout(themePrefsTimer); themePrefsTimer = 0; }
+}
+
+/** Account switch/sign-out/expiry: cancel queued writes and notify view modules. */
+function clearSessionScopedState() {
+  cancelThemePrefsSync();
+  try { window.dispatchEvent(new CustomEvent(SESSION_CLEARED_EVENT)); } catch { /* non-browser harness */ }
 }
 
 /** Refresh anonymous server-config surface (`/setup`: needs_setup + registration_enabled). */
@@ -204,6 +218,7 @@ async function restoreSession() {
 
 async function signOut({ notify = true } = {}) {
   disconnectSse();
+  clearSessionScopedState();
   await teardownTextCache();
   try {
     await api.auth.logout();
@@ -234,6 +249,7 @@ async function switchAccount(username) {
   const target = String(username ?? "").trim();
   shell.notify(target ? `Switching to @${target}…` : "Sign in with another account");
   disconnectSse();
+  clearSessionScopedState();
   await teardownTextCache();
   try {
     await api.auth.logout();
@@ -327,12 +343,12 @@ async function flushProgressQueue() {
     const total = await textCache.pendingProgressCount();
     if (total === 0) return { flushed: 0, remaining: 0 };
     const mine = await textCache.pendingProgressCount(accountId);
-    if (mine !== total) {
-      return { flushed: 0, blocked: true, reason: "other-account-rows", total, mine };
-    }
+    if (mine === 0) return { flushed: 0, blocked: true, reason: "other-account-rows", total, mine };
     activeFlushAccount = accountId;
     try {
-      return await textCache.flushProgressQueue();
+      // Replay only this account's rows; other accounts' rows stay queued.
+      const result = await textCache.flushProgressQueue(accountId);
+      return { ...result, total, mine, skipped: Math.max(0, total - mine) };
     } finally {
       activeFlushAccount = null;
     }
@@ -660,8 +676,10 @@ function onThemeChange(applied) {
   if (!hasActivePalette()) clearThemeOverrides();
   if (!state.account) return;
   state.account.prefs = { ...(state.account.prefs ?? {}), theme: preference };
-  clearTimeout(themePrefsTimer);
+  const accountId = state.account.id; clearTimeout(themePrefsTimer);
   themePrefsTimer = setTimeout(() => {
+    themePrefsTimer = 0;
+    if (!state.account || state.account.id !== accountId) return; // stale account: never cross-write
     api.prefs.patch({ theme: preference }).catch(() => {
       /* preference sync is best-effort */
     });
@@ -687,6 +705,7 @@ function registerGlobalEvents() {
   window.addEventListener("luthesca:unauthorized", async () => {
     if (!state.account) return;
     disconnectSse();
+    clearSessionScopedState();
     void teardownTextCache();
     state.account = null;
     state.libraries = [];

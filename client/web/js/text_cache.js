@@ -18,7 +18,9 @@ const CACHE_STORES = [S.chapters, S.tocs, S.metadata];
 const PIPE = TEXT_CACHE_RENDER_PIPELINE;
 const CHAPTER_PATH_RE = /^\/api\/v1\/works\/[^/]+\/chapters\/[^/]+$/;
 const WORK_PATH_RE = /^\/api\/v1\/works\/[^/]+$/;
-const FORBIDDEN_PATH_RE = /\/pages\/|\/cover(?:[/?"'\s)\],;]|$)/i;
+// Matched against URL paths only (rooted or absolute), never bare prose that
+// merely contains "/pages/" or "/cover": a chapter may quote either word.
+const FORBIDDEN_PATH_RE = /^\s*(?:(?:https?:)?\/\/[^/\s]+)?\/(?:.*\/)?(?:pages\/|cover(?:[/?"'\s)\],;]|$))/i;
 const FORBIDDEN_BINARY_RE =
   /(?:data:(?:image|video|audio|font|application\/(?:pdf|zip|x-rar|x-7z|x-tar|octet-stream))|blob:)/i;
 const BINARY_MIME_RE =
@@ -65,8 +67,11 @@ function jsonOf(value, label) {
   if (typeof text !== 'string') throw new TextCachePolicyError(`${label}: value is not JSON serializable`);
   return text;
 }
-const containsForbidden = (value) =>
-  typeof value === 'string' && (FORBIDDEN_PATH_RE.test(value) || FORBIDDEN_BINARY_RE.test(value));
+// `srcset` carries comma-separated URL candidates; only slash-rooted values
+// are split, so large prose bodies never allocate substrings.
+const containsForbidden = (value) => typeof value === 'string' && (FORBIDDEN_BINARY_RE.test(value) ||
+  FORBIDDEN_PATH_RE.test(value) || (value.includes(',') && /^\s*\//.test(value) &&
+    value.split(',').some((part) => FORBIDDEN_PATH_RE.test(part.trim()))));
 function idOf(value, label) {
   if (value === undefined || value === null || value === '') throw new TypeError(`TextCache: ${label} is required`);
   if (typeof value !== 'string' && typeof value !== 'number') {
@@ -270,7 +275,7 @@ async function parseChapterResponse(response) {
   } catch {
     return raw; // HTML that merely starts with a brace stays text
   }
-  const chapter = parsed && typeof parsed === 'object' && typeof parsed.chapter === 'object' ? parsed.chapter : parsed; // D2 envelope
+  const chapter = parsed && typeof parsed === 'object' && parsed.chapter !== null && typeof parsed.chapter === 'object' ? parsed.chapter : parsed; // D2 envelope (null `chapter` falls back to flat)
   const body = chapter?.html ?? chapter?.body ?? chapter?.content ?? chapter?.text;
   if (typeof body !== 'string') throw new TextCacheProtocolError('JSON chapter response has no html/body/content');
   return body;
@@ -369,24 +374,14 @@ export class TextCache {
   async close() {
     this.stopProgressReplay();
     await this.whenIdle();
-    if (this._flushing) {
-      try {
-        await this._flushing;
-      } catch {}
-    }
-    if (this._db) {
-      try {
-        this._db.close();
-      } catch {}
-    }
+    if (this._flushing) { try { await this._flushing; } catch {} }
+    if (this._db) { try { this._db.close(); } catch {} }
     this._db = null;
     this._openPromise = null;
   }
   async stats() {
     await this.open();
-    let chapters = 0;
-    let tocs = 0;
-    let metadata = 0;
+    let chapters = 0; let tocs = 0; let metadata = 0;
     for (const entry of this._entries.values()) {
       if (entry.kind === 'chapter') chapters += 1; else if (entry.kind === 'toc') tocs += 1; else metadata += 1;
     }
@@ -405,26 +400,30 @@ export class TextCache {
     return true;
   }
   async _loadStats() {
-    const lists = await this._tx(CACHE_STORES, 'readonly', (stores) =>
-      Promise.all(CACHE_STORES.map((name) => requestPromise(stores[name].getAll()))));
+    // Cursor-walk each store and copy only accounting fields into the entry
+    // map: `getAll()` would materialize the whole 50 MiB chapter cache in RAM.
     this._entries.clear(); this._sizeBytes = 0; this._evictions = 0;
     let maxSeq = 0;
-    const kinds = [
-      ['chapter', (r) => entryKey('chapter', r.account_id, r.work_id, r.chapter_idx),
-        (r) => [r.account_id, r.work_id, r.chapter_idx]],
-      ['toc', (r) => entryKey('toc', r.account_id, r.work_id), (r) => [r.account_id, r.work_id]],
-      ['metadata', (r) => entryKey('metadata', r.account_id, r.work_id), (r) => [r.account_id, r.work_id]],
-    ];
-    lists.forEach((records, listIndex) => {
-      const [kind, keyOf, primaryOf] = kinds[listIndex];
-      for (const record of records) {
-        const seq = Number(record.last_access_seq) || 0;
-        maxSeq = Math.max(maxSeq, seq);
-        const entry = { kind, store: CACHE_STORES[listIndex], primaryKey: primaryOf(record),
-          size: Number(record.byte_size) || 0, seq };
-        this._remember(entry, keyOf(record));
-      }
-    });
+    await this._tx(CACHE_STORES, 'readonly', (stores) => Promise.all(CACHE_STORES.map((name) =>
+      new Promise((resolve, reject) => {
+        const request = stores[name].openCursor();
+        request.onerror = () => reject(request.error ?? new TextCacheError('IndexedDB cursor failed'));
+        request.onsuccess = () => {
+          const cursor = request.result;
+          if (!cursor) { resolve(); return; }
+          const record = cursor.value;
+          const kind = name === S.chapters ? 'chapter' : name === S.tocs ? 'toc' : 'metadata';
+          const seq = Number(record.last_access_seq) || 0;
+          maxSeq = Math.max(maxSeq, seq);
+          const primaryKey = kind === 'chapter'
+            ? [record.account_id, record.work_id, record.chapter_idx] : [record.account_id, record.work_id];
+          const key = kind === 'chapter'
+            ? entryKey(kind, record.account_id, record.work_id, record.chapter_idx)
+            : entryKey(kind, record.account_id, record.work_id);
+          this._remember({ kind, store: name, primaryKey, size: Number(record.byte_size) || 0, seq }, key);
+          cursor.continue();
+        };
+      }))));
     this._seq = Math.max(this._seq, Date.now(), maxSeq);
     await this._enforceBudget(null);
   }
@@ -501,12 +500,10 @@ export class TextCache {
       accountId: record.account_id, workId: record.work_id, chapterIdx: record.chapter_idx,
       renderPipeline: record.render_pipeline, format: record.format ?? null, body: record.body,
       etag: record.etag ?? null, contentType: record.content_type ?? null, url: record.url,
-      byteSize: Number(record.byte_size) || 0, createdAt: record.created_at ?? null,
-      lastAccessSeq: Number(record.last_access_seq) || 0 };
+      byteSize: Number(record.byte_size) || 0, createdAt: record.created_at ?? null, lastAccessSeq: Number(record.last_access_seq) || 0 };
   }
   _cachedResult(record, source, extra = {}) {
-    return { ...this._publicChapter(record), source, cached: true, revalidated: source === 'cache-revalidated',
-      offline: source === 'cache-offline' || source === 'cache-stale', ...extra };
+    return { ...this._publicChapter(record), source, cached: true, revalidated: source === 'cache-revalidated', offline: source === 'cache-offline' || source === 'cache-stale', ...extra };
   }
   async peekChapter({ accountId, workId, chapterIdx, touch = true } = {}) {
     const record = await this._readChapter(idOf(accountId, 'accountId'), idOf(workId, 'workId'), idxOf(chapterIdx));
@@ -529,11 +526,8 @@ export class TextCache {
     const url = assertUrl(input.url ?? chapterUrl(work, index), 'chapter', 'chapter');
     const seq = this._nextSeq();
     const now = Date.now();
-    const record = {
-      account_id: account, work_id: work, chapter_idx: index, render_pipeline: PIPE,
-      format, body, content_type: contentType, etag, url,
-      created_at: now, last_access: now, last_access_seq: seq,
-    };
+    const record = { account_id: account, work_id: work, chapter_idx: index, render_pipeline: PIPE,
+      format, body, content_type: contentType, etag, url, created_at: now, last_access: now, last_access_seq: seq };
     record.byte_size = byteSize(record);
     if (record.byte_size > this._maxBytes) {
       throw new TextCacheBudgetError(`chapter payload (${record.byte_size} B) exceeds the ${this._maxBytes} B budget`);
@@ -744,15 +738,19 @@ export class TextCache {
     if (accountId === undefined) return pending.length;
     return pending.filter((record) => String(record.account_id) === String(accountId)).length;
   }
-  async flushProgressQueue() {
+  async flushProgressQueue(accountId) {
     if (this._flushing) return this._flushing;
     this._flushing = (async () => {
       await this.open();
       const pending = await this._pendingProgress();
-      if (!this._isOnline()) return { flushed: 0, remaining: pending.length, offline: true };
+      // Optionally scope the replay to one account so a queue holding rows from
+      // another account never blocks (or leaks) the active account's rows.
+      const rows = accountId === undefined ? pending
+        : pending.filter((record) => String(record.account_id) === String(accountId));
+      if (!this._isOnline()) return { flushed: 0, remaining: rows.length, offline: true };
       let flushed = 0;
       let error = null;
-      for (const item of pending) {
+      for (const item of rows) {
         if (!this._isOnline()) {
           error = 'offline';
           break;
@@ -766,7 +764,7 @@ export class TextCache {
         await this._tx(S.progress, 'readwrite', (stores) => requestPromise(stores[S.progress].delete(item.seq)));
         flushed += 1;
       }
-      return { flushed, remaining: pending.length - flushed, offline: !this._isOnline(), error };
+      return { flushed, remaining: rows.length - flushed, offline: !this._isOnline(), error };
     })();
     try {
       return await this._flushing;

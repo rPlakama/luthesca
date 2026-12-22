@@ -40,6 +40,10 @@ const MAX_USER_AGENT_CHARS: usize = 256;
 /// sessions from turning every request into a WAL write.
 const LAST_SEEN_REFRESH_SECS: i64 = 60;
 
+/// Concurrent browser sessions kept per account; older sessions are pruned on
+/// login so multi-device use works without unbounded session growth.
+const MAX_SESSIONS_PER_ACCOUNT: i64 = 10;
+
 const SELECT_SESSION: &str = "SELECT s.token_hash, s.csrf_secret_enc, s.last_seen_at, \
      s.expires_at, a.id, a.username, a.display_name, a.role, a.is_active, a.prefs_json \
      FROM sessions s JOIN accounts a ON a.id = s.account_id WHERE s.token_hash = ?1";
@@ -521,9 +525,9 @@ pub(crate) struct CreatedSession {
     pub(crate) expires_at: i64,
 }
 
-/// Mints a fresh session for `account_id` and rotates the account's previous
-/// session out ("session id regenerated on login"). Stores only the token hash
-/// and the encrypted CSRF secret.
+/// Mints a fresh session for `account_id`, keeping up to
+/// [`MAX_SESSIONS_PER_ACCOUNT`] concurrent devices (oldest pruned first).
+/// Stores only the token hash and the encrypted CSRF secret.
 pub(crate) async fn create_session(
     state: &AppState,
     account_id: &str,
@@ -551,11 +555,16 @@ pub(crate) async fn create_session(
         .begin()
         .await
         .map_err(|error| ApiError::database("begin login transaction", error))?;
-    sqlx::query("DELETE FROM sessions WHERE account_id = ?1")
-        .bind(account_id)
-        .execute(&mut *transaction)
-        .await
-        .map_err(|error| ApiError::database("rotate previous sessions", error))?;
+    sqlx::query(
+        "DELETE FROM sessions WHERE account_id = ?1 AND token_hash NOT IN ( \
+         SELECT token_hash FROM sessions WHERE account_id = ?1 \
+         ORDER BY last_seen_at DESC, created_at DESC, rowid DESC LIMIT ?2)",
+    )
+    .bind(account_id)
+    .bind(MAX_SESSIONS_PER_ACCOUNT - 1)
+    .execute(&mut *transaction)
+    .await
+    .map_err(|error| ApiError::database("prune old sessions", error))?;
     sqlx::query(INSERT_SESSION)
         .bind(&token_hash)
         .bind(account_id)

@@ -37,11 +37,12 @@ use super::ao3::Ao3Runtime;
 use super::events::EventBus;
 use super::metadata::MetadataRuntime;
 use crate::config::Config;
+use crate::crypto::sha256_hex;
 use crate::db::Databases;
 use crate::formats::Registry;
 use crate::formats::mupdf::MupdfAdapter;
 use crate::fsync_batcher::{FsyncBatcherHandle, FsyncMetricsSnapshot};
-use crate::scanner::covers::{CoverStore, sha256_hex};
+use crate::scanner::covers::CoverStore;
 use crate::search::{self, CatalogHandle, FuzzyCatalog};
 
 /// Directory (under `storage.cache_dir`) for the archive hot-unpack cache.

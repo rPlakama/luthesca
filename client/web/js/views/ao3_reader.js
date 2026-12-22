@@ -125,7 +125,7 @@ export async function renderAo3Reader(ctx) {
   let userChoseLang = preferOriginal;
   let translationJob = null; // { status, pct, completedChunks, totalChunks, targetLang, error }
   let lastProgress = null;
-  let readerHandle = null;
+  let readerHandle = null; let mountSeq = 0;
   let disposed = false;
 
   const writesAllowed = () => Boolean(ctx.features?.ao3WritesEnabled && session.usable);
@@ -388,11 +388,9 @@ export async function renderAo3Reader(ctx) {
     const prose = mountHost.querySelector("#novel-prose");
     if (!prose) return;
     const ch = chapterCache.get(currentChapter);
-    if (showTranslated && ch?.translationLang) {
-      prose.setAttribute("lang", ch.translationLang);
-    } else if (work.language) {
-      prose.removeAttribute("lang");
-    }
+    const lang = showTranslated && ch?.translationLang ? ch.translationLang : work.language;
+    if (lang) prose.setAttribute("lang", lang);
+    else prose.removeAttribute("lang");
   }
 
   async function loadChapterData(idx, { forceRefresh = false } = {}) {
@@ -519,13 +517,14 @@ export async function renderAo3Reader(ctx) {
 
   /* ---- Mount / remount mountNovelReader ---- */
   async function mountEngine({ chapterIdx = currentChapter, initialAnchor = null } = {}) {
-    if (readerHandle) {
-      try { readerHandle.destroy(); } catch { /* ignore */ }
-      readerHandle = null;
-    }
+    const seq = ++mountSeq; // newest mount owns the handle; older resolves self-destruct
+    if (readerHandle) { try { readerHandle.destroy(); } catch { /* ignore */ } readerHandle = null; }
     const { mountNovelReader } = await import("../reader_novel.js");
-    readerHandle = await mountNovelReader({
-      root: mountHost,
+    if (seq !== mountSeq || disposed) return;
+    // Per-mount slot: a superseded mount's destroy() only clears its own detached slot.
+    const slot = h("div", { class: "ao3-reader-mount__slot" }); mountHost.replaceChildren(slot);
+    const handle = await mountNovelReader({
+      root: slot,
       apiBase: AO3_API_BASE,
       workId: work.id,
       chapterIdx,
@@ -569,6 +568,8 @@ export async function renderAo3Reader(ctx) {
       },
       onBack: () => ctx.navigate(`/ao3/works/${encodeURIComponent(work.id)}`),
     });
+    if (seq !== mountSeq || disposed) { try { handle.destroy?.(); } catch { /* superseded */ } return; }
+    readerHandle = handle;
     syncNotesPanel();
     syncTranslationBanner();
     renderTranslateControls();
@@ -768,20 +769,22 @@ export async function renderAo3Reader(ctx) {
 
   /* ---- Flush AO3 progress on pagehide / dispose ---- */
   const onPageHide = () => {
-    if (lastProgress) {
-      void api.ao3.saveProgress(workId, lastProgress).catch(() => {});
-    }
+    if (!lastProgress) return;
+    // Unload path: sendBeacon (+ `?csrf_token=`) cannot be aborted like a fetch.
+    const token = ctx.api?.getCsrfToken?.() ?? api.getCsrfToken?.() ?? null;
+    const base = `/api/v1/ao3/works/${encodeURIComponent(String(workId))}/progress`;
+    const body = new Blob([JSON.stringify(lastProgress)], { type: "application/json" });
+    try { if (navigator.sendBeacon?.(token ? `${base}?csrf_token=${encodeURIComponent(token)}` : base, body)) return; } catch { /* keepalive PUT */ }
+    void api.ao3.saveProgress(workId, lastProgress).catch(() => {}); // keepalive: true
   };
   window.addEventListener("pagehide", onPageHide);
 
   const dispose = () => {
     if (disposed) return;
-    disposed = true;
+    disposed = true; mountSeq += 1;
     window.removeEventListener("luthesca:sse-event", onSseEvent);
     window.removeEventListener("pagehide", onPageHide);
-    if (lastProgress) {
-      void api.ao3.saveProgress(workId, lastProgress).catch(() => {});
-    }
+    if (lastProgress) void api.ao3.saveProgress(workId, lastProgress).catch(() => {}); // keepalive: true
     try { readerHandle?.destroy?.(); } catch { /* ignore */ }
     readerHandle = null;
   };

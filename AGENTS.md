@@ -15,7 +15,7 @@ This file is the authoritative engineering contract for all AI agents and contri
   - Keep WASM gzipped bundle size strictly under **350 KiB** (`scripts/check-wasm-size.sh`).
 - **Web (`client/web/`):**
   - Zero-bundler vanilla ES modules; no Node build toolchain or framework bloat.
-  - Keep fixed-page reader bitmap ring `< 150 MiB`, reflowable page turns `< 1 ms` via WASM Canvas2D, and avoid layout thrashing.
+  - Keep the fixed-page reader bitmap ring `< 150 MiB`; the reflowable novel reader paginates with native DOM **CSS Multi-Column** (`reader_novel_canvas.js` / `reader_novel_measure.js`, with WASM geometry helpers) and continuous scroll, measuring page geometry once per resize/typography change to avoid layout thrashing on page turns.
 - **Mobile (`client/mobile/`):**
   - Never block the Android main thread (no sync disk/network/HTML parsing on UI thread).
   - Minimize Jetpack Compose recompositions: use `@Immutable`/`@Stable` types, `kotlinx.collections.immutable` (`ImmutableList`), stable keys in `LazyColumn`/`LazyVerticalGrid`, `derivedStateOf`, and `compose-stability.conf`.
@@ -44,7 +44,7 @@ This file is the authoritative engineering contract for all AI agents and contri
 
 ### 1.5 Web <-> Native 1:1 Parity
 - The Web UI (`client/web/`) and Native Mobile Client (`client/mobile/`) must maintain near **1:1 parity** in:
-  - Features & user flows (Home, Library, Series/Work detail, Search with `@tag` / `!@tag`, Fixed-page Manga & Reflowable Novel readers, Reading Progress/History, Bookmarks/Annotations, Collections, AO3 integration, Translations, Settings & API keys).
+  - Features & user flows (Home, Library, Series/Work detail, Search with `@tag` / `!@tag`, Fixed-page Manga & Reflowable Novel readers, Reading Progress/History, Likes, Bookmarks/Annotations, Collections, AO3 integration, Translations, Settings & API keys).
   - Navigation structure and mental model.
   - Visual hierarchy, Material 3 tokens, dynamic cover theming, and responsive states.
 - When adding or modifying a user-facing feature or API contract, update both clients or explicitly track any platform-justified exception.

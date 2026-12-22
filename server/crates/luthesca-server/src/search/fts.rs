@@ -19,6 +19,30 @@ const INSERT_BATCH: usize = 32;
 const FTS_SELECT: &str = "SELECT work_id, library_id, media_type, title, author, \
      series_title, tags_text, 0 AS sort_score FROM work_search";
 
+/// One row of the standalone `series_search` FTS5 projection.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SeriesSearchRow {
+    pub series_id: String,
+    pub library_id: String,
+    pub title: String,
+    pub author: Option<String>,
+}
+
+impl<'r> sqlx::FromRow<'r, sqlx::sqlite::SqliteRow> for SeriesSearchRow {
+    fn from_row(row: &'r sqlx::sqlite::SqliteRow) -> std::result::Result<Self, sqlx::Error> {
+        use sqlx::Row;
+        Ok(Self {
+            series_id: row.try_get("series_id")?,
+            library_id: row.try_get("library_id")?,
+            title: row.try_get("title")?,
+            author: row.try_get("author")?,
+        })
+    }
+}
+
+/// The clause every series FTS5 query selects, aliased to [`SeriesSearchRow`].
+const SERIES_FTS_SELECT: &str = "SELECT series_id, library_id, title, author FROM series_search";
+
 /// Full-text search over `work_search`, ranked by SQLite's bm25 `rank`.
 ///
 /// `limit` is clamped to [`MAX_SEARCH_LIMIT`]; an empty sanitized query returns
@@ -59,6 +83,68 @@ pub async fn fts_search(pool: &SqlitePool, raw: &str, limit: i64) -> Result<Vec<
         .context("FTS5 relaxed search query failed")
 }
 
+/// Full-text series search over `series_search`, ranked by SQLite's bm25
+/// `rank` and restricted in SQL to the readable libraries.
+///
+/// Mirrors [`fts_search`]: the prefix-AND query runs first, then a relaxed
+/// OR-prefix fallback for multi-token queries with a typo or missing word.
+pub async fn series_fts_search(
+    pool: &SqlitePool,
+    raw: &str,
+    allowed_library_ids: &[String],
+    limit: i64,
+) -> Result<Vec<SeriesSearchRow>> {
+    let query = fts_query(raw);
+    if query.is_empty() || limit <= 0 || allowed_library_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let limit = limit.min(MAX_SEARCH_LIMIT);
+    let mut in_list = String::new();
+    for index in 0..allowed_library_ids.len() {
+        if index > 0 {
+            in_list.push(',');
+        }
+        in_list.push('?');
+    }
+    let sql = format!(
+        "{SERIES_FTS_SELECT} WHERE series_search MATCH ? AND library_id IN ({in_list}) \
+         ORDER BY rank LIMIT ?"
+    );
+    let rows = {
+        let mut statement =
+            sqlx::query_as::<_, SeriesSearchRow>(AssertSqlSafe(sql.clone())).bind(&query);
+        for library_id in allowed_library_ids {
+            statement = statement.bind(library_id);
+        }
+        statement
+            .bind(limit)
+            .fetch_all(pool)
+            .await
+            .context("FTS5 series search query failed")?
+    };
+    if !rows.is_empty() {
+        return Ok(rows);
+    }
+
+    let tokens: Vec<String> = clean_query(raw)
+        .split_whitespace()
+        .map(|token| format!("\"{}\"*", token.replace('"', "\"\"")))
+        .collect();
+    if tokens.len() < 2 {
+        return Ok(rows);
+    }
+    let relaxed = tokens.join(" OR ");
+    let mut statement = sqlx::query_as::<_, SeriesSearchRow>(AssertSqlSafe(sql)).bind(relaxed);
+    for library_id in allowed_library_ids {
+        statement = statement.bind(library_id);
+    }
+    statement
+        .bind(limit)
+        .fetch_all(pool)
+        .await
+        .context("FTS5 relaxed series search query failed")
+}
+
 /// The `work_search` index rebuild, gated on `meta.library_rev == meta.search_rev`
 /// plus a row-count check (a wiped FTS table with preserved `meta` is repaired).
 ///
@@ -81,6 +167,9 @@ pub async fn rebuild_from_library(pool: &SqlitePool) -> Result<bool> {
     sqlx::query("DELETE FROM work_search")
         .execute(&mut *tx)
         .await?;
+    sqlx::query("DELETE FROM series_search")
+        .execute(&mut *tx)
+        .await?;
 
     let mut after = String::new();
     loop {
@@ -90,6 +179,16 @@ pub async fn rebuild_from_library(pool: &SqlitePool) -> Result<bool> {
         };
         after.clone_from(&last.work_id);
         insert_search_rows(&mut tx, &rows).await?;
+    }
+
+    let mut after_series = String::new();
+    loop {
+        let rows = fetch_series_page(&mut *tx, &after_series, KEY_PAGE).await?;
+        let Some(last) = rows.last() else {
+            break;
+        };
+        after_series.clone_from(&last.series_id);
+        insert_series_rows(&mut tx, &rows).await?;
     }
 
     tx.commit().await?;
@@ -160,6 +259,25 @@ where
         .context("failed to page works for search indexing")
 }
 
+/// One keyset page of the `series` projection, ordered by `series.id`.
+async fn fetch_series_page<'e, E>(
+    executor: E,
+    after_id: &str,
+    limit: i64,
+) -> Result<Vec<SeriesSearchRow>>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Sqlite>,
+{
+    const SQL: &str = "SELECT s.id AS series_id, s.library_id, s.title, s.author \
+         FROM series s WHERE s.id > ?1 ORDER BY s.id LIMIT ?2";
+    sqlx::query_as::<_, SeriesSearchRow>(SQL)
+        .bind(after_id)
+        .bind(limit)
+        .fetch_all(executor)
+        .await
+        .context("failed to page series for search indexing")
+}
+
 /// Binds one page of rows into the `work_search` FTS5 table.
 async fn insert_search_rows(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
@@ -184,15 +302,37 @@ async fn insert_search_rows(
     Ok(())
 }
 
+/// Binds one page of series rows into the `series_search` FTS5 table.
+async fn insert_series_rows(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    rows: &[SeriesSearchRow],
+) -> Result<()> {
+    const INSERT: &str = "INSERT INTO series_search (series_id, library_id, title, author) ";
+    for chunk in rows.chunks(INSERT_BATCH) {
+        let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(INSERT);
+        query.push_values(chunk, |mut values, row| {
+            values
+                .push_bind(&row.series_id)
+                .push_bind(&row.library_id)
+                .push_bind(&row.title)
+                .push_bind(row.author.as_deref().unwrap_or(""));
+        });
+        query.build().execute(&mut **tx).await?;
+    }
+    Ok(())
+}
+
 /// The revision alone is not enough to trust the table: a wipe that kept
 /// `meta` (or an interrupted rebuild) must be repaired when the indexed row
 /// count no longer matches the library.
 async fn indexed_row_count_matches(pool: &SqlitePool) -> Result<bool> {
-    let (works, indexed): (i64, i64) =
-        sqlx::query_as("SELECT (SELECT COUNT(*) FROM works), (SELECT COUNT(*) FROM work_search)")
-            .fetch_one(pool)
-            .await?;
-    Ok(works == indexed)
+    let (works, indexed, series, indexed_series): (i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT COUNT(*) FROM works), (SELECT COUNT(*) FROM work_search), \
+         (SELECT COUNT(*) FROM series), (SELECT COUNT(*) FROM series_search)",
+    )
+    .fetch_one(pool)
+    .await?;
+    Ok(works == indexed && series == indexed_series)
 }
 
 /// Reads one integer `meta` row; missing or malformed values count as absent.

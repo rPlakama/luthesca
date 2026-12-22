@@ -18,6 +18,7 @@ async fn progress_updates_accept_json_text_and_form_payloads() {
         &app,
         &FixtureWork {
             id: "w-progress",
+            chapter_count: 4,
             ..Default::default()
         },
     )

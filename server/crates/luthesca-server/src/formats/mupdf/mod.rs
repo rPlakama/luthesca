@@ -60,6 +60,12 @@ enum Request {
         page_idx: u32,
         reply: Reply<String>,
     },
+    /// Probes page media boxes (width/height in points) without rasterizing.
+    Probe {
+        path: PathBuf,
+        page_count: u32,
+        reply: Reply<Vec<(u32, u32)>>,
+    },
     ReadChapter {
         path: PathBuf,
         work_id: String,
@@ -84,7 +90,7 @@ pub struct MupdfAdapter {
     render_flight: Singleflight<String, Result<PagePayload, Arc<FormatError>>>,
     #[cfg_attr(
         not(test),
-        allow(dead_code, reason = "tile cache is inspected by tests")
+        expect(dead_code, reason = "tile cache is inspected by tests")
     )]
     tiles: Arc<TileCache>,
 }
@@ -382,6 +388,16 @@ impl Worker {
                     return;
                 }
                 let _ = reply.send(self.text_boxes(&path, page_idx));
+            }
+            Request::Probe {
+                path,
+                page_count,
+                reply,
+            } => {
+                if reply.is_closed() {
+                    return;
+                }
+                let _ = reply.send(self.probe_dimensions(&path, page_count));
             }
             Request::ReadChapter {
                 path,
@@ -742,6 +758,8 @@ fn pixmap_to_rgb_image(pixmap: &mupdf::Pixmap) -> FormatResult<image::RgbImage> 
     };
     image.ok_or_else(|| FormatError::invalid("MuPDF pixmap buffer size mismatch"))
 }
+
+mod probe;
 
 #[cfg(test)]
 mod tests;

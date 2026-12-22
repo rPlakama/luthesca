@@ -44,6 +44,12 @@ async fn session_handoff_accepts_curl_persists_store_and_clears_on_logout() {
     )
     .await;
     assert_eq!(response.status, StatusCode::OK, "{:?}", response.body);
+    assert!(
+        response
+            .header(axum::http::header::HeaderName::from_static("deprecation"))
+            .is_none(),
+        "canonical /api/v1 handoff route must not be marked deprecated"
+    );
     let body = response.json();
     assert_eq!(body["handoff"]["accepted"], json!(true));
     assert_eq!(body["handoff"]["source"], json!("curl"));
@@ -133,6 +139,16 @@ async fn session_handoff_accepts_extension_payload_and_alias_route() {
     )
     .await;
     assert_eq!(response.status, StatusCode::OK, "{:?}", response.body);
+    assert_eq!(
+        response.header(axum::http::header::HeaderName::from_static("deprecation")),
+        Some("true"),
+        "deprecated /api handoff alias must advertise its deprecation"
+    );
+    assert_eq!(
+        response.header(axum::http::header::LINK),
+        Some("</api/v1/ao3/session/handoff>; rel=\"successor-version\""),
+        "deprecated /api handoff alias must link to the canonical /api/v1 route"
+    );
     assert_eq!(response.json()["handoff"]["source"], json!("extension"));
     assert_eq!(
         response.json()["session"]["ao3_username"],

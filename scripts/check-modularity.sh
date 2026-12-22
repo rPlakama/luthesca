@@ -3,12 +3,13 @@
 #
 # Read-only gate. It never edits the tree. Checks, in order:
 #
-#   1. size budget: every tracked source file (Rust / JS / MJS / CSS / HTML /
-#      SQL / shell / Nix) is at most 800 lines. A small allow-list raises the
-#      cap for pure-data files (SQL migrations, generated design-token CSS),
+#   1. size budget: every tracked source file (Rust / Kotlin / JS / MJS / CSS /
+#      HTML / SQL / shell / Nix) is at most 800 lines. A small allow-list raises
+#      the cap for pure-data files (SQL migrations, generated design-token CSS),
 #      which are data, not logic. Set MODULARITY_MAX_LOC to change the default.
 #      Generated artifacts (wasm-bindgen `server/crates/luthesca-wasm/pkg/`,
-#      vendored trees, fixtures) are not hand-maintained source and are skipped.
+#      vendored trees, fixtures, Gradle build outputs) are not hand-maintained
+#      source and are skipped.
 #   2. zero `unwrap`/`expect`/`panic` policy: no `.unwrap()`, `.unwrap_err()`,
 #      `.expect(`, `panic!`, `unreachable!`, `todo!`, `unimplemented!` or
 #      `dbg!` in non-test Rust source. Test code is skipped: inline
@@ -131,11 +132,11 @@ fail_line() {
 collect_files() {
     if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
         git ls-files -z -co --exclude-standard -- \
-            '*.rs' '*.js' '*.mjs' '*.css' '*.html' '*.sql' '*.sh' '*.nix'
+            '*.rs' '*.kt' '*.js' '*.mjs' '*.css' '*.html' '*.sql' '*.sh' '*.nix'
     else
         # Fallback for a tarball checkout without .git.
         find . -type f \
-            \( -name '*.rs' -o -name '*.js' -o -name '*.mjs' -o -name '*.css' \
+            \( -name '*.rs' -o -name '*.kt' -o -name '*.js' -o -name '*.mjs' -o -name '*.css' \
             -o -name '*.html' -o -name '*.sql' -o -name '*.sh' -o -name '*.nix' \) \
             -not -path './references/*' -not -path './target/*' \
             -not -path './server/target/*' -not -path './client/mobile/app/build/*' \
@@ -156,6 +157,7 @@ is_excluded() {
         references/* | target/* | server/target/* | result | result-* | .nix-cache/* | .nix-state/*) return 0 ;;
         web/vendor/* | web/pkg/* | web/assets/wasm/*) return 0 ;;
         client/web/vendor/* | client/web/pkg/* | client/web/assets/wasm/*) return 0 ;;
+        client/mobile/.gradle/* | client/mobile/.kotlin/*) return 0 ;;
         client/mobile/build/* | client/mobile/app/build/* | client/mobile/rust-core/target/*) return 0 ;;
         crates/luthesca-wasm/pkg/* | server/crates/luthesca-wasm/pkg/*) return 0 ;;
         crates/luthesca-server/assets/wasm/* | server/crates/luthesca-server/assets/wasm/*) return 0 ;;

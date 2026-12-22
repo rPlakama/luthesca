@@ -1,22 +1,34 @@
 package dev.luthesca.mobile.core.network
 
-import dev.luthesca.mobile.core.rust.ParsedNovelChapter
-import dev.luthesca.mobile.core.rust.RustBackend
-import dev.luthesca.mobile.core.rust.RustCacheStatsDto
+import dev.luthesca.mobile.core.download.WorkDownloadStore
+import dev.luthesca.mobile.core.network.dto.Ao3ActionResponse
 import dev.luthesca.mobile.core.network.dto.Ao3AutocompleteHitDto
+import dev.luthesca.mobile.core.network.dto.Ao3BookmarkMutationResponse
+import dev.luthesca.mobile.core.network.dto.Ao3BookmarkRequest
 import dev.luthesca.mobile.core.network.dto.Ao3CachedWorksResponse
+import dev.luthesca.mobile.core.network.dto.Ao3CommentRequest
+import dev.luthesca.mobile.core.network.dto.Ao3CommentUpdateRequest
+import dev.luthesca.mobile.core.network.dto.Ao3CommentsResponse
 import dev.luthesca.mobile.core.network.dto.Ao3ContinueItemDto
 import dev.luthesca.mobile.core.network.dto.Ao3ContinueResponse
+import dev.luthesca.mobile.core.network.dto.Ao3CookieImportRequest
+import dev.luthesca.mobile.core.network.dto.Ao3LoginRequest
 import dev.luthesca.mobile.core.network.dto.Ao3ProgressUpdateRequest
 import dev.luthesca.mobile.core.network.dto.Ao3SearchFilters
 import dev.luthesca.mobile.core.network.dto.Ao3SearchResponse
+import dev.luthesca.mobile.core.network.dto.Ao3SessionPingResponse
+import dev.luthesca.mobile.core.network.dto.Ao3SessionStatusDto
+import dev.luthesca.mobile.core.network.dto.Ao3SubscribeRequest
 import dev.luthesca.mobile.core.network.dto.Ao3WorkDetailResponse
+import dev.luthesca.mobile.core.network.dto.AnnotationDto
 import dev.luthesca.mobile.core.network.dto.BookmarkDto
 import dev.luthesca.mobile.core.network.dto.ChapterResponseDto
+import dev.luthesca.mobile.core.network.dto.ChapterSummaryDto
 import dev.luthesca.mobile.core.network.dto.ClientMeResponse
 import dev.luthesca.mobile.core.network.dto.CollectionDetailResponse
 import dev.luthesca.mobile.core.network.dto.CollectionDto
 import dev.luthesca.mobile.core.network.dto.ContinueReadingResponse
+import dev.luthesca.mobile.core.network.dto.CreateAnnotationRequest
 import dev.luthesca.mobile.core.network.dto.CreateBookmarkRequest
 import dev.luthesca.mobile.core.network.dto.CreateCollectionRequest
 import dev.luthesca.mobile.core.network.dto.CursorPageResponse
@@ -26,6 +38,7 @@ import dev.luthesca.mobile.core.network.dto.LibraryDto
 import dev.luthesca.mobile.core.network.dto.LuthescaErrorEnvelope
 import dev.luthesca.mobile.core.network.dto.PageManifestDto
 import dev.luthesca.mobile.core.network.dto.PatchTranslationPrefsRequest
+import dev.luthesca.mobile.core.network.dto.PrefsResponseDto
 import dev.luthesca.mobile.core.network.dto.ProgressUpdateRequest
 import dev.luthesca.mobile.core.network.dto.SearchResponse
 import dev.luthesca.mobile.core.network.dto.SeriesDetailResponse
@@ -33,23 +46,32 @@ import dev.luthesca.mobile.core.network.dto.SeriesSummaryDto
 import dev.luthesca.mobile.core.network.dto.TranslateWorkRequest
 import dev.luthesca.mobile.core.network.dto.TranslationJobsResponse
 import dev.luthesca.mobile.core.network.dto.TranslationPrefsResponse
+import dev.luthesca.mobile.core.network.dto.UpdateAnnotationRequest
 import dev.luthesca.mobile.core.network.dto.UpdateCollectionRequest
 import dev.luthesca.mobile.core.network.dto.WorkNeighborsDto
 import dev.luthesca.mobile.core.network.dto.WorkSummaryDto
+import dev.luthesca.mobile.core.network.dto.completeProgressRequest
+import dev.luthesca.mobile.core.rust.ParsedNovelChapter
+import dev.luthesca.mobile.core.rust.RustBackend
+import dev.luthesca.mobile.core.rust.RustCacheStatsDto
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
+import okhttp3.ResponseBody
 import retrofit2.HttpException
+import retrofit2.Response
 import java.net.URLEncoder
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.coroutines.cancellation.CancellationException
 
 @Singleton
 class LuthescaRepository @Inject constructor(
     private val api: LuthescaApi,
     private val json: Json,
     private val rustBackend: RustBackend,
+    private val downloadStore: WorkDownloadStore,
 ) {
     val isRustBackendActive: Boolean get() = rustBackend.isNativeActive
 
@@ -193,26 +215,51 @@ class LuthescaRepository @Inject constructor(
         api.chapter(workId, chapterIdx)
 
     /**
-     * Loads and parses a local novel chapter through the Rust backend (SQLite + ETag + native html5ever).
+     * Loads and parses a local novel chapter through the Rust backend (SQLite + ETag + native
+     * html5ever), preferring a downloaded structured-JSON copy when one exists and falling
+     * back to it when the network path fails (offline reading).
+     *
+     * `preferOriginal = true` requests original-language content (`local_orig`) and always
+     * bypasses downloads (downloads only store the translated/default rendering).
      */
     suspend fun parsedChapter(
         workId: String,
         chapterIdx: Int,
         forceRefresh: Boolean = false,
         preferOriginal: Boolean = false,
-    ): ParsedNovelChapter = rustBackend.fetchAndParseChapter(
-        source = if (preferOriginal) "local_orig" else "local",
-        workId = workId,
-        chapterIdx = chapterIdx,
-        forceRefresh = forceRefresh || preferOriginal,
-    ) {
-        val resp = api.chapter(workId, chapterIdx)
-        val html = if (preferOriginal) {
-            resp.chapter.html
-        } else {
-            resp.translation?.bodyHtml?.takeIf { it.isNotBlank() } ?: resp.chapter.html
+    ): ParsedNovelChapter {
+        if (!preferOriginal) {
+            val downloaded = downloadStore.readDownloadedChapter(workId, chapterIdx)
+            if (downloaded != null && !forceRefresh) return downloaded
+            return try {
+                rustBackend.fetchAndParseChapter(
+                    source = "local",
+                    workId = workId,
+                    chapterIdx = chapterIdx,
+                    forceRefresh = forceRefresh,
+                ) {
+                    val resp = api.chapter(workId, chapterIdx)
+                    val html = resp.translation?.bodyHtml?.takeIf { it.isNotBlank() } ?: resp.chapter.html
+                    Triple(resp.chapter.title.ifBlank { "Chapter $chapterIdx" }, html, resp.chapter.blocks)
+                }
+            } catch (err: Throwable) {
+                if (err is CancellationException) throw err
+                downloaded ?: throw err
+            }
         }
-        Triple(resp.chapter.title.ifBlank { "Chapter $chapterIdx" }, html, resp.chapter.blocks)
+        return rustBackend.fetchAndParseChapter(
+            source = "local_orig",
+            workId = workId,
+            chapterIdx = chapterIdx,
+            forceRefresh = forceRefresh,
+        ) {
+            val resp = api.chapter(workId, chapterIdx)
+            Triple(
+                resp.chapter.title.ifBlank { "Chapter $chapterIdx" },
+                resp.chapter.html,
+                resp.chapter.blocks,
+            )
+        }
     }
 
     /**
@@ -227,7 +274,7 @@ class LuthescaRepository @Inject constructor(
         source = if (preferOriginal) "ao3_orig" else "ao3",
         workId = workId,
         chapterIdx = chapterIdx,
-        forceRefresh = forceRefresh || preferOriginal,
+        forceRefresh = forceRefresh,
     ) {
         val resp = api.ao3Chapter(workId, chapterIdx)
         val ch = resp.chapter
@@ -245,16 +292,126 @@ class LuthescaRepository @Inject constructor(
         Triple(ch.title?.takeIf { it.isNotBlank() } ?: "Chapter $chapterIdx", combined, emptyList())
     }
 
-    suspend fun upsertProgress(workId: String, request: ProgressUpdateRequest) =
-        api.upsertProgress(workId, request).also {
-            rustBackend.invalidatePrefix("/api/v1/history/continue")
-            rustBackend.invalidatePrefix("/api/v1/works/$workId")
-        }
+    suspend fun upsertProgress(workId: String, request: ProgressUpdateRequest) {
+        api.upsertProgress(workId, request)
+        rustBackend.invalidatePrefix("/api/v1/history/continue")
+        rustBackend.invalidatePrefix("/api/v1/works/$workId")
+    }
 
     suspend fun clearProgress(workId: String) {
         api.clearProgress(workId)
         rustBackend.invalidatePrefix("/api/v1/history/continue")
         rustBackend.invalidatePrefix("/api/v1/works/$workId")
+    }
+
+    // ── Chapter-level read markers & bulk mark-up-to-chapter (parity with Web read_actions.js) ──
+
+    /** Marks a whole work completed (`PUT /progress/{id}` with `completed=true`). */
+    suspend fun markWorkRead(work: WorkSummaryDto) {
+        upsertProgress(work.effectiveId, completeProgressRequest(work))
+    }
+
+    /** Clears a work's progress / marks the whole work unread (`DELETE /progress/{id}`). */
+    suspend fun markWorkUnread(workId: String) {
+        clearProgress(workId)
+    }
+
+    /** Marks one chapter read (`pct=1`); pass [isLastChapter] to complete the whole work. */
+    suspend fun markChapterRead(
+        workId: String,
+        chapterIdx: Int,
+        isLastChapter: Boolean = false,
+    ) {
+        upsertProgress(
+            workId,
+            ProgressUpdateRequest(
+                chapterIdx = chapterIdx.coerceAtLeast(1),
+                pct = 1.0,
+                completed = isLastChapter,
+            ),
+        )
+    }
+
+    /**
+     * Sets the chapter read boundary for a text work, mirroring Web's
+     * `setChapterReadBoundary`:
+     * - `markRead = true`: marks all chapters up to [targetIdx] read (and completes the work
+     *   when [targetIdx] is the last chapter). This is the bulk "mark up to chapter" action.
+     * - `markRead = false`: rewinds to the chapter before [targetIdx] (or clears progress when
+     *   [targetIdx] is the first chapter / the work was completed).
+     */
+    suspend fun setChapterReadBoundary(
+        work: WorkSummaryDto,
+        chapters: List<ChapterSummaryDto> = work.chapters,
+        targetIdx: Int,
+        markRead: Boolean,
+    ) {
+        val workId = work.effectiveId
+        val rows = chapters.ifEmpty { work.chapters }
+        val lastIdx = rows.lastOrNull()?.idx ?: work.chapterCount.coerceAtLeast(1)
+        if (markRead) {
+            upsertProgress(
+                workId,
+                ProgressUpdateRequest(
+                    chapterIdx = targetIdx.coerceAtLeast(1),
+                    pct = 1.0,
+                    completed = targetIdx >= lastIdx,
+                ),
+            )
+            return
+        }
+        val wasCompleted = work.progress?.completed == true
+        val position = rows.indexOfFirst { it.idx == targetIdx }
+        val previousChapter = if (position > 0) rows[position - 1] else null
+        if (wasCompleted || previousChapter == null) {
+            clearProgress(workId)
+        }
+        if (previousChapter != null) {
+            upsertProgress(
+                workId,
+                ProgressUpdateRequest(
+                    chapterIdx = previousChapter.idx.coerceAtLeast(1),
+                    pct = 1.0,
+                    completed = false,
+                ),
+            )
+        }
+    }
+
+    // ── Annotations / highlights CRUD ────────────────────────────────────────────────────────
+
+    suspend fun workAnnotations(workId: String): List<AnnotationDto> =
+        api.workAnnotations(workId).annotations
+
+    suspend fun createAnnotation(workId: String, request: CreateAnnotationRequest): AnnotationDto =
+        api.createAnnotation(workId, request).annotation
+
+    suspend fun updateAnnotation(annotationId: String, request: UpdateAnnotationRequest) {
+        val resp = api.updateAnnotation(annotationId, request)
+        if (!resp.isSuccessful) throw HttpException(resp)
+        rustBackend.invalidatePrefix("/api/v1/works")
+    }
+
+    suspend fun deleteAnnotation(annotationId: String) {
+        val resp = api.deleteAnnotation(annotationId)
+        if (!resp.isSuccessful) throw HttpException(resp)
+        rustBackend.invalidatePrefix("/api/v1/works")
+    }
+
+    // ── Account preferences sync (`/api/v1/prefs`) ──────────────────────────────────────────
+
+    suspend fun prefs(forceRefresh: Boolean = false): PrefsResponseDto =
+        rustBackend.cachedJson(
+            path = "/api/v1/prefs",
+            category = "meta",
+            ttlSecs = 60,
+            forceRefresh = forceRefresh,
+        ) { api.prefs() }
+
+    suspend fun patchPrefs(patch: JsonObject): PrefsResponseDto {
+        val resp = api.patchPrefs(patch)
+        rustBackend.invalidatePrefix("/api/v1/prefs")
+        return resp
     }
 
     // Likes
@@ -311,7 +468,8 @@ class LuthescaRepository @Inject constructor(
         rustBackend.invalidatePrefix("/api/v1/history/continue")
     }
 
-    // AO3 integration
+    // ── AO3 integration ─────────────────────────────────────────────────────────────────────
+
     suspend fun ao3Cached(
         query: String? = null,
         page: Int = 1,
@@ -378,14 +536,156 @@ class LuthescaRepository @Inject constructor(
         ) { api.ao3WorkDetail(workId, if (forceRefresh) 1 else 0) }
 
     suspend fun ao3UpsertProgress(workId: String, request: Ao3ProgressUpdateRequest) {
-        api.ao3UpsertProgress(workId, request)
+        requireSuccess(api.ao3UpsertProgress(workId, request))
         rustBackend.invalidatePrefix("/api/v1/ao3/continue")
         rustBackend.invalidatePrefix("/api/v1/ao3/works/$workId")
     }
 
     suspend fun ao3Kudos(workId: String) {
-        api.ao3Kudos(workId)
+        requireSuccess(api.ao3Kudos(workId))
         rustBackend.invalidatePrefix("/api/v1/ao3/works/$workId")
+    }
+
+    // ── AO3 session management ──────────────────────────────────────────────────────────────
+
+    suspend fun ao3Session(forceRefresh: Boolean = false): Ao3SessionStatusDto {
+        // Session state is account/device-local and changes on ping/login; always fetch live.
+        rustBackend.invalidatePrefix("/api/v1/ao3/session")
+        return api.ao3Session().session
+    }
+
+    suspend fun ao3PingSession(): Ao3SessionPingResponse = api.ao3PingSession()
+
+    suspend fun ao3Logout(): Ao3SessionStatusDto {
+        val status = api.ao3LogoutSession().session
+        rustBackend.invalidatePrefix("/api/v1/ao3/continue")
+        rustBackend.invalidatePrefix("/api/v1/ao3/session")
+        return status
+    }
+
+    suspend fun ao3ImportCookies(cookies: String, usernameHint: String? = null): Ao3SessionStatusDto {
+        val status = api.ao3ImportCookies(
+            Ao3CookieImportRequest(cookies = cookies, usernameHint = usernameHint),
+        ).session
+        rustBackend.invalidatePrefix("/api/v1/ao3/continue")
+        return status
+    }
+
+    suspend fun ao3LoginPassword(username: String, password: String): Ao3SessionStatusDto {
+        val status = api.ao3LoginPassword(
+            Ao3LoginRequest(username = username, password = password),
+        ).session
+        rustBackend.invalidatePrefix("/api/v1/ao3/continue")
+        return status
+    }
+
+    // ── AO3 social / bookmarks / comments (write actions throw HttpException on non-2xx) ─────
+
+    suspend fun ao3Subscribe(
+        workId: String,
+        kind: String = "Work",
+        title: String? = null,
+    ): Ao3ActionResponse {
+        val resp = api.ao3Subscribe(workId, Ao3SubscribeRequest(kind = kind, title = title))
+        rustBackend.invalidatePrefix("/api/v1/ao3/works/$workId")
+        return resp
+    }
+
+    suspend fun ao3Unsubscribe(workId: String, subscriptionId: Long? = null): Ao3ActionResponse {
+        val resp = api.ao3Unsubscribe(workId, subscriptionId)
+        rustBackend.invalidatePrefix("/api/v1/ao3/works/$workId")
+        return resp
+    }
+
+    suspend fun ao3MarkForLater(workId: String): Ao3ActionResponse {
+        val resp = api.ao3MarkForLater(workId)
+        invalidateAo3WorkCaches(workId)
+        return resp
+    }
+
+    suspend fun ao3ClearMarkForLater(workId: String): Ao3ActionResponse {
+        val resp = api.ao3ClearMarkForLater(workId)
+        invalidateAo3WorkCaches(workId)
+        return resp
+    }
+
+    suspend fun ao3MarkAsRead(workId: String): Ao3ActionResponse {
+        val resp = api.ao3MarkAsRead(workId)
+        invalidateAo3WorkCaches(workId)
+        return resp
+    }
+
+    suspend fun ao3CreateBookmark(
+        workId: String,
+        request: Ao3BookmarkRequest,
+    ): Ao3BookmarkMutationResponse {
+        val resp = api.ao3CreateBookmark(workId, request)
+        invalidateAo3WorkCaches(workId)
+        return resp
+    }
+
+    suspend fun ao3UpdateBookmark(
+        bookmarkId: Long,
+        request: Ao3BookmarkRequest,
+        workId: String? = null,
+    ): Ao3BookmarkMutationResponse {
+        val resp = api.ao3UpdateBookmark(bookmarkId, request)
+        if (!workId.isNullOrBlank()) invalidateAo3WorkCaches(workId) else invalidateAo3WorksCaches()
+        return resp
+    }
+
+    suspend fun ao3DeleteBookmark(bookmarkId: Long, workId: String? = null): Ao3ActionResponse {
+        val resp = api.ao3DeleteBookmark(bookmarkId)
+        if (!workId.isNullOrBlank()) invalidateAo3WorkCaches(workId) else invalidateAo3WorksCaches()
+        return resp
+    }
+
+    suspend fun ao3Comments(
+        workId: String,
+        chapterIdx: Int = 1,
+        refresh: Boolean = false,
+    ): Ao3CommentsResponse = api.ao3Comments(
+        workId = workId,
+        chapterIdx = chapterIdx.coerceAtLeast(1),
+        refresh = if (refresh) 1 else 0,
+    )
+
+    suspend fun ao3PostComment(workId: String, request: Ao3CommentRequest): Ao3ActionResponse {
+        val resp = api.ao3PostComment(workId, request)
+        invalidateAo3WorkCaches(workId)
+        return resp
+    }
+
+    suspend fun ao3UpdateComment(
+        commentId: String,
+        request: Ao3CommentUpdateRequest,
+    ): Ao3ActionResponse {
+        val resp = api.ao3UpdateComment(commentId, request)
+        invalidateAo3WorksCaches()
+        return resp
+    }
+
+    suspend fun ao3DeleteComment(commentId: String, authorLogin: String? = null): Ao3ActionResponse {
+        val resp = api.ao3DeleteComment(commentId, authorLogin)
+        invalidateAo3WorksCaches()
+        return resp
+    }
+
+    /** Live AO3 account lists (`bookmarks`, `subscriptions`, `history`, `marked-for-later`, `my_works`, `my_drafts`). */
+    suspend fun ao3LiveList(
+        kind: String,
+        page: Int = 1,
+        forceRefresh: Boolean = false,
+    ): JsonObject = api.ao3LiveList(kind = kind, page = page.coerceAtLeast(1), refresh = if (forceRefresh) 1 else 0)
+
+    private suspend fun invalidateAo3WorkCaches(workId: String) {
+        rustBackend.invalidatePrefix("/api/v1/ao3/continue")
+        rustBackend.invalidatePrefix("/api/v1/ao3/works/$workId")
+    }
+
+    private suspend fun invalidateAo3WorksCaches() {
+        rustBackend.invalidatePrefix("/api/v1/ao3/continue")
+        rustBackend.invalidatePrefix("/api/v1/ao3/works")
     }
 
     // Machine Translation
@@ -439,6 +739,11 @@ class LuthescaRepository @Inject constructor(
     suspend fun cacheStats(): RustCacheStatsDto = rustBackend.cacheStats()
     suspend fun clearCache(category: String = "all"): Long = rustBackend.clearCache(category)
     suspend fun pruneCache(): Long = rustBackend.pruneCache()
+
+    private fun requireSuccess(resp: Response<ResponseBody>) {
+        if (!resp.isSuccessful) throw HttpException(resp)
+        resp.body()?.close()
+    }
 
     private fun buildPath(base: String, params: Map<String, String?>): String {
         val qs = params.entries

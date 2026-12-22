@@ -8,6 +8,7 @@ import android.graphics.PointF
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.FrameLayout
@@ -17,6 +18,7 @@ import android.widget.TextView
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidColorFilter
 import androidx.compose.ui.viewinterop.AndroidView
@@ -24,6 +26,8 @@ import androidx.viewpager.widget.DirectionalViewPager
 import androidx.viewpager.widget.PagerAdapter
 import androidx.viewpager.widget.ViewPager
 import coil3.load
+import coil3.request.ErrorResult
+import coil3.request.ImageRequest
 import com.davemorrissey.labs.subscaleview.ImageSource
 import com.davemorrissey.labs.subscaleview.SubsamplingScaleImageView
 import com.github.chrisbanes.photoview.PhotoView
@@ -32,23 +36,34 @@ import dev.luthesca.mobile.feature.reader.manga.model.MangaPage
 import dev.luthesca.mobile.feature.reader.manga.model.MangaScaleType
 import dev.luthesca.mobile.feature.reader.manga.model.PageLoadState
 import dev.luthesca.mobile.feature.reader.manga.model.ViewerItem
-import dev.luthesca.mobile.feature.reader.manga.model.WorkTransition
 import dev.luthesca.mobile.feature.reader.manga.model.ZoomStartPosition
+import dev.luthesca.mobile.feature.reader.manga.model.viewerItemsSameContent
 import dev.luthesca.mobile.feature.reader.manga.viewer.DisallowInterceptBarrier
 import dev.luthesca.mobile.feature.reader.manga.viewer.GestureDetectorWithLongTap
 import dev.luthesca.mobile.feature.reader.manga.viewer.LocalPageColorFilter
 import dev.luthesca.mobile.feature.reader.manga.viewer.MangaViewer
+import dev.luthesca.mobile.feature.reader.shared.ChapterEdgeMapping
+import dev.luthesca.mobile.feature.reader.shared.ChapterEdgePullState
+import dev.luthesca.mobile.feature.reader.shared.ChapterPullDirection
+import dev.luthesca.mobile.feature.reader.shared.ChapterPullTarget
+import dev.luthesca.mobile.feature.reader.shared.PullEdge
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 /**
  * Mihon-inspired Pager Viewer supporting LTR, RTL (reversed list), Vertical paging,
- * Mihon's SSIV fork (`setCropBorders`, scale types, zoom start), `PhotoView` for animated images,
- * double-page spreads, and `DisallowInterceptBarrier` for smooth Compose pointer handoff.
+ * Mihon's SSIV fork (`setCropBorders`, scale types incl. `FIT_WIDTH`/`ORIGINAL`, zoom start),
+ * `PhotoView` for animated images, double-page spreads, and `DisallowInterceptBarrier` for smooth
+ * Compose pointer handoff.
+ *
+ * Edge-pull zoom/pan awareness: at the first/last pager item a drag only becomes a chapter pull when
+ * the active page cannot pan further in that direction (works for LTR, RTL reversed list and
+ * vertical paging, and for fit-width pages taller than the viewport).
  */
 class PagerViewer(
     private val isHorizontal: Boolean = true,
@@ -60,6 +75,7 @@ class PagerViewer(
     private var pager: LuthescaDirectionalPager? = null
     private var adapter: LuthescaPagerAdapter? = null
     private var displayedItems: List<ViewerItem> = emptyList()
+    private var commitPullCallback: ((ChapterPullDirection) -> Unit)? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     @Composable
@@ -67,13 +83,25 @@ class PagerViewer(
         items: List<ViewerItem>,
         initialPageIndex: Int,
         prefs: MangaReaderPrefs,
+        pullState: ChapterEdgePullState,
+        prevTarget: ChapterPullTarget,
+        nextTarget: ChapterPullTarget,
         onPageChanged: (Int) -> Unit,
         onTapNormalized: (Float, Float) -> Unit,
         onRetryPage: (Int) -> Unit,
-        onOpenNeighborWork: (String) -> Unit,
+        onCommitChapterPull: (ChapterPullDirection) -> Unit,
         modifier: Modifier,
     ) {
         val pageColorFilter = LocalPageColorFilter.current?.asAndroidColorFilter()
+        val prevTargetRef = rememberUpdatedState(prevTarget)
+        val nextTargetRef = rememberUpdatedState(nextTarget)
+        val onCommitRef = rememberUpdatedState(onCommitChapterPull)
+        // AndroidView's factory runs once; always dispatch through refs so tap-zone prefs,
+        // tap-zone guide state and page/retry callbacks never go stale.
+        val onPageChangedRef = rememberUpdatedState(onPageChanged)
+        val onTapRef = rememberUpdatedState(onTapNormalized)
+        val onRetryRef = rememberUpdatedState(onRetryPage)
+        commitPullCallback = onCommitRef.value
 
         DisposableEffect(this) {
             onDispose { destroy() }
@@ -83,12 +111,36 @@ class PagerViewer(
             modifier = modifier,
             factory = { ctx ->
                 val barrier = DisallowInterceptBarrier(ctx)
-                val vp = LuthescaDirectionalPager(ctx, isHorizontal = isHorizontal).apply {
+                val adp = LuthescaPagerAdapter(
+                    scope = scope,
+                    isReversed = isReversed,
+                    onRetryPage = { pageIndex -> onRetryRef.value(pageIndex) },
+                )
+                val vp = LuthescaDirectionalPager(ctx, isHorizontalPager = isHorizontal).apply {
                     offscreenPageLimit = 1
                     descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                    canActivePageScroll = { pos, horizontal, dirSign ->
+                        adp.canActivePageScroll(pos, horizontal, dirSign)
+                    }
+                    onEdgePullDelta = { edge, deltaPx ->
+                        val direction = ChapterEdgeMapping.pagerPullDirection(edge, isReversed)
+                        val target = if (direction == ChapterPullDirection.PREV) {
+                            prevTargetRef.value
+                        } else {
+                            nextTargetRef.value
+                        }
+                        pullState.onDragDelta(edge, direction, target, deltaPx)
+                    }
+                    onEdgePullRelease = {
+                        val committed = pullState.onRelease()
+                        if (committed != null) {
+                            onCommitRef.value(committed)
+                        }
+                    }
+                    onEdgePullCancel = { pullState.onCancel() }
                     onSingleTap = { x, y ->
                         if (width > 0 && height > 0) {
-                            onTapNormalized(x / width.toFloat(), y / height.toFloat())
+                            onTapRef.value(x / width.toFloat(), y / height.toFloat())
                         }
                     }
                     addOnPageChangeListener(object : ViewPager.SimpleOnPageChangeListener() {
@@ -97,20 +149,11 @@ class PagerViewer(
                             val pageIdx = when (item) {
                                 is ViewerItem.SinglePage -> item.page.index
                                 is ViewerItem.SpreadPage -> minOf(item.first.index, item.second.index)
-                                is ViewerItem.Transition -> null
                             }
-                            if (pageIdx != null) {
-                                onPageChanged(pageIdx)
-                            }
+                            onPageChangedRef.value(pageIdx)
                         }
                     })
                 }
-                val adp = LuthescaPagerAdapter(
-                    scope = scope,
-                    isReversed = isReversed,
-                    onRetryPage = onRetryPage,
-                    onOpenNeighborWork = onOpenNeighborWork,
-                )
                 vp.adapter = adp
                 pager = vp
                 adapter = adp
@@ -127,7 +170,10 @@ class PagerViewer(
                 val ordered = if (isReversed) items.reversed() else items
                 val adp = adapter ?: return@AndroidView
                 val vp = pager ?: return@AndroidView
-                val listChanged = displayedItems !== ordered && displayedItems.size != ordered.size
+                // Structural content diff: detects same-size spread/reorder/page-replacement changes
+                // (an identity-only `!==` check missed same-size updates; a size-only check missed
+                // reorders and spread pairing changes).
+                val listChanged = !viewerItemsSameContent(displayedItems, ordered)
                 displayedItems = ordered
                 adp.updateConfig(prefs, pageColorFilter)
                 if (listChanged || adp.count == 0) {
@@ -147,16 +193,28 @@ class PagerViewer(
 
     override fun moveForward() {
         val vp = pager ?: return
+        val count = vp.adapter?.count ?: 0
+        if (count <= 0) return
         val delta = if (isReversed) -1 else 1
-        val next = (vp.currentItem + delta).coerceIn(0, (vp.adapter?.count ?: 1) - 1)
-        vp.setCurrentItem(next, true)
+        val next = vp.currentItem + delta
+        if (next in 0 until count) {
+            vp.setCurrentItem(next, true)
+        } else {
+            commitPullCallback?.invoke(ChapterPullDirection.NEXT)
+        }
     }
 
     override fun moveBackward() {
         val vp = pager ?: return
+        val count = vp.adapter?.count ?: 0
+        if (count <= 0) return
         val delta = if (isReversed) 1 else -1
-        val prev = (vp.currentItem + delta).coerceIn(0, (vp.adapter?.count ?: 1) - 1)
-        vp.setCurrentItem(prev, true)
+        val prev = vp.currentItem + delta
+        if (prev in 0 until count) {
+            vp.setCurrentItem(prev, true)
+        } else {
+            commitPullCallback?.invoke(ChapterPullDirection.PREV)
+        }
     }
 
     override fun jumpToPage(pageIndex: Int) {
@@ -171,6 +229,7 @@ class PagerViewer(
         scope.cancel()
         pager = null
         adapter = null
+        commitPullCallback = null
     }
 
     private fun findAdapterPosition(list: List<ViewerItem>, pageIndex: Int): Int {
@@ -178,7 +237,6 @@ class PagerViewer(
             when (item) {
                 is ViewerItem.SinglePage -> item.page.index == pageIndex
                 is ViewerItem.SpreadPage -> item.first.index == pageIndex || item.second.index == pageIndex
-                is ViewerItem.Transition -> false
             }
         }
         return if (idx >= 0) idx else 0
@@ -187,10 +245,22 @@ class PagerViewer(
 
 private class LuthescaDirectionalPager(
     context: Context,
-    isHorizontal: Boolean,
-) : DirectionalViewPager(context, isHorizontal) {
+    private val isHorizontalPager: Boolean,
+) : DirectionalViewPager(context, isHorizontalPager) {
 
     var onSingleTap: ((Float, Float) -> Unit)? = null
+    var canActivePageScroll: ((position: Int, horizontal: Boolean, dirSign: Int) -> Boolean)? = null
+    var onEdgePullDelta: ((PullEdge, Float) -> Boolean)? = null
+    var onEdgePullRelease: (() -> Unit)? = null
+    var onEdgePullCancel: (() -> Unit)? = null
+
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+    private var activePointerId = MotionEvent.INVALID_POINTER_ID
+    private var downX = 0f
+    private var downY = 0f
+    private var lastX = 0f
+    private var lastY = 0f
+    private var pullingEdge: PullEdge? = null
 
     private val gestureDetector = GestureDetectorWithLongTap(
         context,
@@ -202,6 +272,96 @@ private class LuthescaDirectionalPager(
     )
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                activePointerId = ev.getPointerId(0)
+                downX = ev.x
+                downY = ev.y
+                lastX = ev.x
+                lastY = ev.y
+                pullingEdge = null
+            }
+
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                if (pullingEdge != null) {
+                    pullingEdge = null
+                    onEdgePullCancel?.invoke()
+                }
+                activePointerId = MotionEvent.INVALID_POINTER_ID
+            }
+
+            MotionEvent.ACTION_MOVE -> {
+                val ptrIdx = if (activePointerId != MotionEvent.INVALID_POINTER_ID) {
+                    ev.findPointerIndex(activePointerId)
+                } else {
+                    -1
+                }
+                if (ptrIdx >= 0 && ev.pointerCount == 1) {
+                    val x = ev.getX(ptrIdx)
+                    val y = ev.getY(ptrIdx)
+                    val stepDx = x - lastX
+                    val stepDy = y - lastY
+                    val totalDx = x - downX
+                    val totalDy = y - downY
+                    lastX = x
+                    lastY = y
+
+                    val stepPrimary = if (isHorizontalPager) stepDx else stepDy
+                    val totalPrimary = if (isHorizontalPager) totalDx else totalDy
+                    val totalCross = if (isHorizontalPager) totalDy else totalDx
+
+                    val activeEdge = pullingEdge
+                    if (activeEdge != null) {
+                        val signedStep = when (activeEdge) {
+                            PullEdge.START, PullEdge.TOP -> stepPrimary
+                            PullEdge.END, PullEdge.BOTTOM -> -stepPrimary
+                        }
+                        val consumed = onEdgePullDelta?.invoke(activeEdge, signedStep) ?: false
+                        if (!consumed) {
+                            pullingEdge = null
+                        }
+                        return true
+                    }
+
+                    val count = adapter?.count ?: 0
+                    if (count > 0) {
+                        val pulledEdge = ChapterEdgeMapping.resolvePagerPullEdge(
+                            isHorizontal = isHorizontalPager,
+                            totalPrimary = totalPrimary,
+                            totalCross = totalCross,
+                            touchSlop = touchSlop,
+                            atStart = currentItem <= 0,
+                            atEnd = currentItem >= count - 1,
+                            canPanStart = canActivePageScroll?.invoke(currentItem, isHorizontalPager, -1) == true,
+                            canPanEnd = canActivePageScroll?.invoke(currentItem, isHorizontalPager, +1) == true,
+                        )
+                        if (pulledEdge != null && onEdgePullDelta?.invoke(pulledEdge, abs(totalPrimary)) == true) {
+                            pullingEdge = pulledEdge
+                            cancelChildTouch(ev)
+                            return true
+                        }
+                    }
+                }
+            }
+
+            MotionEvent.ACTION_UP -> {
+                activePointerId = MotionEvent.INVALID_POINTER_ID
+                if (pullingEdge != null) {
+                    pullingEdge = null
+                    onEdgePullRelease?.invoke()
+                    return true
+                }
+            }
+
+            MotionEvent.ACTION_CANCEL -> {
+                activePointerId = MotionEvent.INVALID_POINTER_ID
+                if (pullingEdge != null) {
+                    pullingEdge = null
+                    onEdgePullCancel?.invoke()
+                }
+            }
+        }
+
         gestureDetector.onTouchEvent(ev)
         return try {
             super.dispatchTouchEvent(ev)
@@ -212,6 +372,18 @@ private class LuthescaDirectionalPager(
         }
     }
 
+    private fun cancelChildTouch(ev: MotionEvent) {
+        val cancelEv = MotionEvent.obtain(ev)
+        cancelEv.action = MotionEvent.ACTION_CANCEL
+        try {
+            super.dispatchTouchEvent(cancelEv)
+        } catch (_: Exception) {
+            // Best-effort child cancel
+        } finally {
+            cancelEv.recycle()
+        }
+    }
+
     override fun executeKeyEvent(event: android.view.KeyEvent): Boolean = false
 }
 
@@ -219,17 +391,23 @@ private class LuthescaPagerAdapter(
     private val scope: CoroutineScope,
     private val isReversed: Boolean,
     private val onRetryPage: (Int) -> Unit,
-    private val onOpenNeighborWork: (String) -> Unit,
 ) : PagerAdapter() {
 
     private var items: List<ViewerItem> = emptyList()
     private var prefs: MangaReaderPrefs = MangaReaderPrefs()
     private var colorFilter: ColorFilter? = null
     private val activeHolders = mutableSetOf<PageSlotView>()
+    private val slotsByPosition = mutableMapOf<Int, List<PageSlotView>>()
 
     fun submitItems(newItems: List<ViewerItem>) {
         items = newItems
+        slotsByPosition.clear()
         notifyDataSetChanged()
+    }
+
+    fun canActivePageScroll(position: Int, horizontal: Boolean, dirSign: Int): Boolean {
+        val slots = slotsByPosition[position] ?: return false
+        return slots.any { it.canPanInDirection(horizontal, dirSign) }
     }
 
     fun updateConfig(newPrefs: MangaReaderPrefs, filter: ColorFilter?) {
@@ -262,6 +440,7 @@ private class LuthescaPagerAdapter(
             is ViewerItem.SinglePage -> PageSlotView(ctx, scope, isReversed, onRetryPage).also {
                 it.bind(item.page, prefs, colorFilter)
                 activeHolders += it
+                slotsByPosition[position] = listOf(it)
             }
 
             is ViewerItem.SpreadPage -> LinearLayout(ctx).apply {
@@ -280,10 +459,10 @@ private class LuthescaPagerAdapter(
                 }
                 addView(leftSlot, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
                 addView(rightSlot, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
-                tag = listOf(leftSlot, rightSlot)
+                val slots = listOf(leftSlot, rightSlot)
+                tag = slots
+                slotsByPosition[position] = slots
             }
-
-            is ViewerItem.Transition -> buildTransitionView(ctx, item.transition, onOpenNeighborWork)
         }
         container.addView(view)
         return view
@@ -291,6 +470,7 @@ private class LuthescaPagerAdapter(
 
     override fun destroyItem(container: ViewGroup, position: Int, obj: Any) {
         val view = obj as View
+        slotsByPosition.remove(position)
         if (view is PageSlotView) {
             view.unbind()
             activeHolders -= view
@@ -302,51 +482,6 @@ private class LuthescaPagerAdapter(
             }
         }
         container.removeView(view)
-    }
-
-    private fun buildTransitionView(
-        context: Context,
-        transition: WorkTransition,
-        onOpenNeighborWork: (String) -> Unit,
-    ): View {
-        return LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setPadding(48, 48, 48, 48)
-            setBackgroundColor(Color.parseColor("#141218"))
-
-            val heading = TextView(context).apply {
-                setTextColor(Color.WHITE)
-                textSize = 20f
-                gravity = Gravity.CENTER
-                text = when (transition) {
-                    is WorkTransition.Prev -> "Previous in series"
-                    is WorkTransition.Next -> "Finished ${transition.currentTitle}"
-                }
-            }
-            addView(heading)
-
-            val neighbor = when (transition) {
-                is WorkTransition.Prev -> transition.prevWork
-                is WorkTransition.Next -> transition.nextWork
-            }
-            val sub = TextView(context).apply {
-                setTextColor(Color.LTGRAY)
-                textSize = 15f
-                gravity = Gravity.CENTER
-                setPadding(0, 16, 0, 32)
-                text = neighbor?.title ?: "No more works in this series."
-            }
-            addView(sub)
-
-            if (neighbor != null) {
-                val btn = Button(context).apply {
-                    text = if (transition is WorkTransition.Prev) "Open previous" else "Open next"
-                    setOnClickListener { onOpenNeighborWork(neighbor.id) }
-                }
-                addView(btn)
-            }
-        }
     }
 }
 
@@ -395,6 +530,8 @@ private class PageSlotView(
         unbind()
         currentFilter = filter
         retryButton.setOnClickListener { onRetryPage(page.index) }
+        progressBar.visibility = VISIBLE
+        errorContainer.visibility = GONE
 
         job = scope.launch {
             page.state.collect { state ->
@@ -404,11 +541,7 @@ private class PageSlotView(
                         errorContainer.visibility = GONE
                     }
 
-                    is PageLoadState.Error -> {
-                        progressBar.visibility = GONE
-                        errorText.text = state.message
-                        errorContainer.visibility = VISIBLE
-                    }
+                    is PageLoadState.Error -> showDecodeError(state.message)
 
                     is PageLoadState.Ready -> {
                         progressBar.visibility = GONE
@@ -420,6 +553,12 @@ private class PageSlotView(
         }
     }
 
+    private fun showDecodeError(message: String) {
+        progressBar.visibility = GONE
+        errorText.text = message.ifBlank { DEFAULT_DECODE_ERROR }
+        errorContainer.visibility = VISIBLE
+    }
+
     private fun showImage(ready: PageLoadState.Ready, prefs: MangaReaderPrefs) {
         clearImageViews()
         if (ready.isAnimated) {
@@ -428,7 +567,15 @@ private class PageSlotView(
                 maximumScale = 5f
                 mediumScale = 2f
                 colorFilter = currentFilter
-                load(ready.file)
+                load(ready.file) {
+                    listener(
+                        object : ImageRequest.Listener {
+                            override fun onError(request: ImageRequest, result: ErrorResult) {
+                                showDecodeError(DEFAULT_DECODE_ERROR)
+                            }
+                        },
+                    )
+                }
             }
             photoView = pv
             addView(pv, 0)
@@ -445,12 +592,16 @@ private class PageSlotView(
                 setDoubleTapZoomStyle(SubsamplingScaleImageView.ZOOM_FOCUS_CENTER)
                 setPanLimit(SubsamplingScaleImageView.PAN_LIMIT_INSIDE)
                 setCropBorders(prefs.cropBorders)
+                // SSIV's native scale types compute the right minimum scale for each mode:
+                // FIT_WIDTH -> viewWidth/sWidth (horizontal fit, vertical pan),
+                // ORIGINAL -> 1:1 source pixels (no upscaling), FIT_HEIGHT -> viewHeight/sHeight,
+                // FIT_SCREEN -> center-inside, SMART_FIT -> aspect-aware fit.
                 setMinimumScaleType(
                     when (scaleType) {
                         MangaScaleType.FIT_SCREEN -> SubsamplingScaleImageView.SCALE_TYPE_CENTER_INSIDE
-                        MangaScaleType.FIT_WIDTH -> SubsamplingScaleImageView.SCALE_TYPE_CUSTOM
-                        MangaScaleType.FIT_HEIGHT -> SubsamplingScaleImageView.SCALE_TYPE_CENTER_CROP
-                        MangaScaleType.ORIGINAL -> SubsamplingScaleImageView.SCALE_TYPE_CUSTOM
+                        MangaScaleType.FIT_WIDTH -> SubsamplingScaleImageView.SCALE_TYPE_FIT_WIDTH
+                        MangaScaleType.FIT_HEIGHT -> SubsamplingScaleImageView.SCALE_TYPE_FIT_HEIGHT
+                        MangaScaleType.ORIGINAL -> SubsamplingScaleImageView.SCALE_TYPE_ORIGINAL_SIZE
                         MangaScaleType.SMART_FIT -> SubsamplingScaleImageView.SCALE_TYPE_SMART_FIT
                     },
                 )
@@ -462,9 +613,17 @@ private class PageSlotView(
                             ZoomStartPosition.LEFT -> 0f
                             ZoomStartPosition.RIGHT -> sWidth.toFloat()
                             ZoomStartPosition.CENTER -> sWidth / 2f
-                            ZoomStartPosition.AUTOMATIC -> if (isReversed) sWidth.toFloat() else 0f
+                            ZoomStartPosition.AUTOMATIC -> when {
+                                scaleType == MangaScaleType.FIT_WIDTH || scaleType == MangaScaleType.ORIGINAL -> sWidth / 2f
+                                isReversed -> sWidth.toFloat()
+                                else -> 0f
+                            }
                         }
                         setScaleAndCenter(minScale, PointF(anchorX, 0f))
+                    }
+
+                    override fun onImageLoadError(e: Exception) {
+                        showDecodeError(DEFAULT_DECODE_ERROR)
                     }
                 })
                 setImage(ImageSource.uri(context, android.net.Uri.fromFile(ready.file)))
@@ -476,6 +635,38 @@ private class PageSlotView(
     }
 
     private val layerPaint = Paint()
+
+    /**
+     * Returns true if the active page can still pan in [dirSign] (`-1` = toward start/top,
+     * `+1` = toward end/bottom). Room is computed from the actual viewport/source geometry rather
+     * than zoom alone, so a fit-width page taller than the screen can still pan vertically at
+     * minimum scale before an edge pull takes over (zoom-pan-aware edge pull for LTR/RTL/VERTICAL).
+     */
+    fun canPanInDirection(horizontal: Boolean, dirSign: Int): Boolean {
+        val img = ssiv
+        if (img != null && img.isReady) {
+            val center = img.center ?: return false
+            val halfVisible = if (horizontal) {
+                img.width / (2f * img.scale)
+            } else {
+                img.height / (2f * img.scale)
+            }
+            val sourceSize = if (horizontal) img.sWidth else img.sHeight
+            val centerAxis = if (horizontal) center.x else center.y
+            val hasRoom = if (dirSign < 0) {
+                centerAxis > halfVisible + 2f
+            } else {
+                centerAxis < sourceSize - halfVisible - 2f
+            }
+            if (hasRoom) return true
+        }
+        val pv = photoView
+        if (pv != null) {
+            if (pv.scale <= pv.minimumScale * 1.02f) return false
+            return if (horizontal) pv.canScrollHorizontally(dirSign) else pv.canScrollVertically(dirSign)
+        }
+        return false
+    }
 
     fun applyColorFilter(filter: ColorFilter?) {
         if (currentFilter == filter) return
@@ -512,5 +703,9 @@ private class PageSlotView(
         job?.cancel()
         job = null
         clearImageViews()
+    }
+
+    private companion object {
+        const val DEFAULT_DECODE_ERROR = "Couldn't decode this page. Tap Retry to download it again."
     }
 }

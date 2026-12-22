@@ -35,6 +35,7 @@ use super::middleware::{self, ClientIp};
 use super::services::Services;
 use super::{ApiError, AppState};
 use crate::crypto::SecretString;
+use crate::db::is_unique_violation;
 
 /// Always role `user`, active, empty prefs: no library grants are inserted.
 const INSERT_ACCOUNT: &str = "INSERT INTO accounts \
@@ -142,12 +143,4 @@ async fn register(
     let mut response = (StatusCode::CREATED, Json(body)).into_response();
     response.headers_mut().insert(header::SET_COOKIE, cookie);
     Ok(response)
-}
-
-/// SQLite reports the `accounts.username` `UNIQUE COLLATE NOCASE` violation as
-/// a database error; map it to the frozen `409 username_taken` contract.
-fn is_unique_violation(error: &sqlx::Error) -> bool {
-    error
-        .as_database_error()
-        .is_some_and(|database| database.message().contains("UNIQUE constraint failed"))
 }

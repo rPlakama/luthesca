@@ -23,23 +23,33 @@ use crate::types::{ProviderHealth, ProviderId};
 pub struct ProviderContext {
     pub client: Client,
     pub governor: Arc<RateGovernor>,
+    /// Honest `User-Agent` shared with pinned cover-image downloads.
+    pub user_agent: String,
 }
 
 impl ProviderContext {
     /// Builds a shared `reqwest::Client` with an honest `User-Agent` and timeout.
+    ///
+    /// Redirects are disabled (`Policy::none()`): every provider endpoint is a
+    /// fixed `https://` API URL, so following an unexpected redirect would let
+    /// a compromised upstream bounce requests to arbitrary internal hosts.
     pub fn new(contact: Option<&str>, governor: Arc<RateGovernor>) -> Result<Self> {
         let ua = build_user_agent(contact);
         let client = Client::builder()
-            .user_agent(ua)
+            .user_agent(ua.clone())
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(20))
-            .redirect(reqwest::redirect::Policy::limited(3))
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| MetadataError::Http {
                 provider: "client",
                 message: e.to_string(),
             })?;
-        Ok(Self { client, governor })
+        Ok(Self {
+            client,
+            governor,
+            user_agent: ua,
+        })
     }
 }
 

@@ -399,24 +399,16 @@ async fn login_me_logout_happy_path_rotates_sessions() {
     assert_eq!(profile.json()["csrf_token"], json!(csrf));
     assert!(profile.json()["libraries"].is_array());
 
-    // Logging in again rotates the session: the old token stops working.
+    // Logging in on another device keeps the earlier session valid (bounded
+    // multi-device sessions) and mints a distinct session row.
     let second = login(&app, ADMIN_USERNAME, ADMIN_PASSWORD).await;
     assert_eq!(second.status, StatusCode::OK);
     assert_ne!(first_cookie, second.cookie());
-    assert_eq!(
-        me(&app, &first_cookie).await.status,
-        StatusCode::UNAUTHORIZED
-    );
+    assert_eq!(me(&app, &first_cookie).await.status, StatusCode::OK);
     assert_eq!(me(&app, &second.cookie()).await.status, StatusCode::OK);
-    assert_eq!(
-        count_rows(
-            &app,
-            "SELECT COUNT(*) FROM sessions WHERE account_id = \
-             (SELECT id FROM accounts WHERE username = 'admin')"
-        )
-        .await,
-        1
-    );
+    let sessions = "SELECT COUNT(*) FROM sessions WHERE account_id = \
+                    (SELECT id FROM accounts WHERE username = 'admin')";
+    assert_eq!(count_rows(&app, sessions).await, 2);
 
     let logout = call(
         &app,
@@ -436,6 +428,7 @@ async fn login_me_logout_happy_path_rotates_sessions() {
         me(&app, &second.cookie()).await.status,
         StatusCode::UNAUTHORIZED
     );
+    assert_eq!(me(&app, &first_cookie).await.status, StatusCode::OK);
     // Logout without a session stays idempotent and still clears the cookie.
     let anonymous = call(
         &app,
@@ -573,9 +566,9 @@ async fn csrf_guard_rejects_missing_or_wrong_token() {
     assert_eq!(no_metadata_no_csrf.status, StatusCode::FORBIDDEN);
     assert_eq!(no_metadata_no_csrf.error_code(), "csrf_rejected");
 
-    // sendBeacon progress writes cannot set custom headers: the token may also
-    // travel as a query parameter (a token alone is useless without the cookie).
-    let beacon = call(
+    // The `?csrf_token=` query fallback is restricted to beacon/form progress
+    // endpoints: a non-progress mutation such as logout must reject it.
+    let query_logout = call(
         &app,
         Request::builder()
             .method(Method::POST)
@@ -585,10 +578,18 @@ async fn csrf_guard_rejects_missing_or_wrong_token() {
             .header("sec-fetch-site", "same-origin")
             .header(header::COOKIE, &cookie)
             .body(Body::empty())
-            .expect("beacon request"),
+            .expect("query-token request"),
     )
     .await;
-    assert_eq!(beacon.status, StatusCode::OK);
+    assert_eq!(query_logout.status, StatusCode::FORBIDDEN);
+    assert_eq!(query_logout.error_code(), "csrf_rejected");
+    assert_eq!(me(&app, &cookie).await.status, StatusCode::OK);
+    let logout = call(
+        &app,
+        post_session(&cookie, Some(&csrf), Some(ORIGIN), Some("same-origin")),
+    )
+    .await;
+    assert_eq!(logout.status, StatusCode::OK);
     assert_eq!(me(&app, &cookie).await.status, StatusCode::UNAUTHORIZED);
 
     // A non-browser client may omit fetch metadata when it sends the header.

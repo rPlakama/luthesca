@@ -6,6 +6,7 @@
 //! works through `readable_library_ids` so revoking a library grant
 //! immediately hides those titles from history (threat T5).
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::Router;
@@ -21,7 +22,7 @@ use crate::server::auth::Authenticated;
 use crate::server::catalog::keyset::SERIES_ORDER_KEY_SQL;
 use crate::server::catalog::{
     ProgressView, WorkSummary, build_summaries, cover_url, decode_progress, is_library_readable,
-    push_placeholders, readable_library_ids, series::next_unread_work_after,
+    list_select, push_library_acl, push_placeholders, readable_library_ids,
 };
 use crate::server::services::{Services, decode, decode_opt};
 use crate::server::{ApiError, AppState};
@@ -184,12 +185,11 @@ async fn list_history(
                         ) AS rn \
                  FROM read_history rh \
                  JOIN works w ON w.id = rh.work_id \
-                 WHERE rh.account_id = ? AND w.library_id IN (",
+                 WHERE rh.account_id = ? AND ",
         );
-        push_placeholders(&mut sql, allowed.len());
+        push_library_acl(&mut sql, &allowed);
         sql.push_str(
-            ") \
-             ) \
+            " ) \
              SELECT l.id, l.work_id, l.chapter_idx, l.opened_at, \
                     w.library_id, w.series_id, w.series_order, w.series_kind, \
                     w.series_volume, w.series_chapter, w.series_sub, w.series_order_source, \
@@ -349,12 +349,11 @@ async fn list_continue_reading(
                     ) AS rn \
              FROM read_history rh \
              JOIN works w ON w.id = rh.work_id \
-             WHERE rh.account_id = ? AND w.library_id IN (",
+             WHERE rh.account_id = ? AND ",
     );
-    push_placeholders(&mut sql, allowed.len());
+    push_library_acl(&mut sql, &allowed);
     sql.push_str(&format!(
-        ") \
-         ) \
+        " ) \
          SELECT w.id, w.library_id, w.series_id, w.series_order, w.series_kind, \
                 w.series_volume, w.series_chapter, w.series_sub, w.series_order_source, \
                 w.media_type, w.format, w.render_pipeline, w.title, w.sort_title, w.author, \
@@ -396,31 +395,125 @@ async fn list_continue_reading(
     }
     let summaries = build_summaries(&state, rows).await?;
 
+    // Resolve every completed work's next unread series entry in one batched
+    // query instead of one SQL round-trip per completed series.
+    let completed_requests: Vec<(usize, String, String, String)> = keys
+        .iter()
+        .enumerate()
+        .filter_map(|(index, (work_id, canonical_key, series_id, completed))| {
+            if !*completed {
+                return None;
+            }
+            series_id
+                .clone()
+                .map(|series_id| (index, series_id, canonical_key.clone(), work_id.clone()))
+        })
+        .collect();
+    let mut next_works =
+        next_unread_for_completed(&state, &session.account.id, &allowed, &completed_requests)
+            .await?;
+
     let cap = usize::try_from(limit).unwrap_or(12);
     let mut works = Vec::with_capacity(cap.min(summaries.len()));
-    for (summary, (work_id, canonical_key, series_id, completed)) in summaries.into_iter().zip(keys)
+    for (index, (summary, (_work_id, _canonical_key, _series_id, completed))) in
+        summaries.into_iter().zip(keys).enumerate()
     {
         if works.len() >= cap {
             break;
         }
         if !completed {
             works.push(summary);
-        } else if let Some(series_id) = series_id
-            && let Some(next_work) = next_unread_work_after(
-                &state,
-                &session.account.id,
-                &allowed,
-                &series_id,
-                &canonical_key,
-                &work_id,
-            )
-            .await?
-        {
+        } else if let Some(next_work) = next_works.remove(&index) {
             works.push(next_work);
         }
     }
 
     Ok(Json(ContinueReadingResponse { works }))
+}
+
+/// Batch form of [`next_unread_work_after`]: resolves the next unread visible
+/// work for each `(original_index, series_id, after_key, after_id)` request in
+/// bounded keyset chunks, returning summaries keyed by `original_index`.
+async fn next_unread_for_completed(
+    state: &AppState,
+    account_id: &str,
+    allowed: &[String],
+    requests: &[(usize, String, String, String)],
+) -> Result<HashMap<usize, WorkSummary>, ApiError> {
+    let mut out = HashMap::new();
+    if requests.is_empty() || allowed.is_empty() {
+        return Ok(out);
+    }
+    let mut lib_in = String::new();
+    push_placeholders(&mut lib_in, allowed.len());
+    // Four binds per wanted row (series_id, after_key, after_id, ord).
+    let chunk_size = (crate::db::IN_BATCH / 4).max(1);
+    for (chunk_index, chunk) in requests.chunks(chunk_size).enumerate() {
+        let mut values = String::new();
+        for offset in 0..chunk.len() {
+            if offset > 0 {
+                values.push(',');
+            }
+            values.push_str("(?,?,?,?)");
+        }
+        let sql = format!(
+            "WITH wanted(series_id, after_key, after_id, ord) AS (VALUES {values}) \
+             SELECT * FROM ( \
+               SELECT x.*, w2.ord AS want_ord, \
+                      ROW_NUMBER() OVER ( \
+                          PARTITION BY w2.ord \
+                          ORDER BY x.series_canonical_key ASC, x.id ASC \
+                      ) AS rn \
+               FROM ({select}) x \
+               JOIN wanted w2 ON w2.series_id = x.series_id \
+               WHERE x.library_id IN ({lib_in}) \
+                 AND (x.p_completed IS NULL OR x.p_completed = 0) \
+                 AND (x.series_canonical_key > w2.after_key \
+                      OR (x.series_canonical_key = w2.after_key AND x.id > w2.after_id)) \
+             ) WHERE rn = 1",
+            select = list_select(),
+        );
+        let mut query = sqlx::query(AssertSqlSafe(sql));
+        for (offset, (_, series_id, after_key, after_id)) in chunk.iter().enumerate() {
+            let ord = i64::try_from(chunk_index * chunk_size + offset).unwrap_or(i64::MAX);
+            query = query
+                .bind(series_id)
+                .bind(after_key)
+                .bind(after_id)
+                .bind(ord);
+        }
+        query = query.bind(account_id);
+        for library_id in allowed {
+            query = query.bind(library_id);
+        }
+        let rows = query
+            .fetch_all(&state.databases.library_read)
+            .await
+            .map_err(|error| ApiError::database("batch next unread series works", error))?;
+        let mut found: Vec<(usize, SqliteRow)> = Vec::with_capacity(rows.len());
+        for row in rows {
+            let ord: i64 = decode(&row, "want_ord")?;
+            let request_index = usize::try_from(ord).unwrap_or(usize::MAX);
+            found.push((request_index, row));
+        }
+        found.sort_by_key(|(request_index, _)| *request_index);
+        let original_indexes: Vec<usize> = found
+            .iter()
+            .map(|(request_index, _)| {
+                requests
+                    .get(*request_index)
+                    .map_or(usize::MAX, |(original, ..)| *original)
+            })
+            .collect();
+        let summary_rows: Vec<SqliteRow> = found.into_iter().map(|(_, row)| row).collect();
+        let summaries = build_summaries(state, summary_rows).await?;
+        for (original_index, summary) in original_indexes.into_iter().zip(summaries) {
+            if original_index != usize::MAX {
+                out.insert(original_index, summary);
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// `DELETE /api/v1/history`: clears all reading history for the calling account.

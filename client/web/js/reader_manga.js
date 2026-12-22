@@ -13,10 +13,6 @@
  * RTL/LTR + cover offset, 60/120fps pan/pinch-zoom (WASM `PageCamera`),
  * selectable PDF text overlay, mobile tap zones, auto-hiding HUD, desktop
  * keyboard and debounced progress PUT + pagehide sendBeacon.
- *
- * v1 subset note (R6): "Webtoon Vertical" currently renders the same
- * single-page fit as Single mode with vertical-scroll key steps; the
- * continuous long-strip compositor is deferred to a later task.
  */
 import { api } from "./api.js";
 import { WebtoonScroller } from "./reader_manga_webtoon.js";
@@ -162,7 +158,8 @@ export async function mountMangaReader(options = {}) {
     throw new TypeError("mountMangaReader: workId is required"); }
   const apiBase = String(options.apiBase ?? "/api/v1"); const work = options.work ?? (await api.works.get(workId, { signal: options.signal }));
   if (!work) throw new Error("mountMangaReader: work not found"); const pageCount = Math.max(1, Number(options.pageCount ?? work.pageCount) || 1);
-  const initial = clamp(Number(options.initialPage ?? work.progress?.pageIdx ?? 0) || 0, 0, pageCount - 1);
+  const rawInitial = options.initialPage === "last" ? pageCount - 1 : (options.initialPage ?? work.progress?.pageIdx ?? 0);
+  const initial = clamp(Number(rawInitial) || 0, 0, pageCount - 1);
   const template = document.createElement("template"); template.innerHTML = TEMPLATE.trim();
   const element = template.content.firstElementChild; if (!element) throw new Error("mountMangaReader: template failed");
   root.replaceChildren(element); const $ = (selector) => element.querySelector(selector);
@@ -412,6 +409,7 @@ export async function mountMangaReader(options = {}) {
   const previousPage = () => {
     const pages = view.spread.read?.length ? view.spread.read : [view.page];
     const minPage = Math.min(...pages);
+    if (minPage <= 0) return neighborNav?.hasPrev() ? neighborNav.navigate(-1, { fromEnd: true }) : goToPage(0);
     if (view.mode === 2 && webtoon && minPage > 0) { webtoon.scrollToPage(minPage - 1); return true; }
     return goToPage(Math.max(0, minPage - 1)); };
   let overlayRequest = 0; let overlayLoadedPage = -1;
@@ -505,8 +503,12 @@ export async function mountMangaReader(options = {}) {
     view.spread = normalizeSpread(spreadPair(view.page)); updateHud();
     send("render", { page: view.page }); };
   const updateNightEffect = () => {
-    layer.classList.toggle("manga-reader__layer--night", view.night);
-    canvas.classList.toggle("manga-reader__canvas--night", view.night);
+    // The worker grades pages with the WASM NightLut when it renders offscreen;
+    // the CSS filter is only the fallback approximation (main-thread canvas or
+    // a missing WASM engine), so night grading is never applied twice.
+    const cssFilter = view.night && (!view.worker.offscreen || !view.worker.wasm);
+    layer.classList.toggle("manga-reader__layer--night", cssFilter);
+    canvas.classList.toggle("manga-reader__canvas--night", cssFilter);
   };
   const setNightMode = (enabled) => {
     view.night = Boolean(enabled); send("set_night", { enabled: view.night, strength: 0.55, warmth: 0.6 });
@@ -602,11 +604,7 @@ export async function mountMangaReader(options = {}) {
       (target.closest(".manga-reader__tap-zone") ? { dataset: { tap: target.closest(".manga-reader__tap-zone").dataset.tap } } : null);
     if (tapZone && !target.closest(".manga-reader__hud")) {
       if (performance.now() < suppressTapClickUntil) return; event.preventDefault();
-      const zone = tapZone.dataset?.tap; if (zone === "center") {
-        toggleHud(); } else {
-        const forward = (zone === "right") !== isRtl(); if (forward) nextPage();
-        else previousPage(); }
-      armHudIdle(); return;
+      handleTapZone(tapZone.dataset?.tap); return;
     } const trigger = target.closest("[data-menu-trigger]");
     if (trigger) {
       event.preventDefault();
@@ -675,9 +673,9 @@ export async function mountMangaReader(options = {}) {
   const onPointerDown = (event) => {
     if (event.target instanceof Element && event.target.closest(".manga-reader__hud")) return;
     if (view.textOverlay && event.target instanceof Element && event.target.closest(".manga-reader__text-box")) return;
-    pointers.set(event.pointerId, { x: event.clientX, y: event.clientY }); 
-    if (pointers.size === 2) pinchStart = { distance: pointerDistance(), zoom: ensureCamera().zoom };
-    if (pointers.size === 1) panStart = { x: event.clientX, y: event.clientY, panX: view.panX, panY: view.panY, moved: false, tap: event.target instanceof Element ? (event.target.closest("[data-tap]")?.dataset?.tap ?? null) : null }; };
+    pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (pointers.size === 2) { neighborNav?.handlePointerCancel(); pinchStart = { distance: pointerDistance(), zoom: ensureCamera().zoom }; }
+    if (pointers.size === 1) { neighborNav?.handlePointerDown(event); panStart = { x: event.clientX, y: event.clientY, panX: view.panX, panY: view.panY, moved: false, tap: event.target instanceof Element ? (event.target.closest("[data-tap]")?.dataset?.tap ?? null) : null }; } };
   const onPointerMove = (event) => {
     if (!pointers.has(event.pointerId)) return; pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
     if (pointers.size >= 2 && pinchStart) {
@@ -686,17 +684,17 @@ export async function mountMangaReader(options = {}) {
         ensureCamera().zoom_at(factor, 0, 0); applyCameraTransform();
       } return;
     } if (!panStart) return;
+    if (neighborNav?.handlePointerMove(event, { isUnzoomed: ensureCamera().zoom <= 1.001 })) { panStart.moved = true; return; }
     const dx = event.clientX - panStart.x; const dy = event.clientY - panStart.y;
     if (Math.abs(dx) + Math.abs(dy) > 3) panStart.moved = true; ensureCamera().set_pan(panStart.panX + dx, panStart.panY + dy);
     applyCameraTransform(); };
   const onPointerUp = (event) => {
     const wasPan = panStart; pointers.delete(event.pointerId);
     if (pointers.size < 2) pinchStart = null; if (!wasPan) return;
-    panStart = null; const dx = event.clientX - wasPan.x;
-    const dy = event.clientY - wasPan.y;
-    if (view.mode === 2 && dy < -SWIPE_THRESHOLD_PX && Math.abs(dy) > Math.abs(dx) && view.page >= view.pageCount - 1 && neighborNav?.hasNext() && neighborNav.canAdvanceFromWebtoonBottom()) {
-      suppressTapClickUntil = performance.now() + 350; neighborNav.navigate(1); return;
-    }
+    panStart = null;
+    if (event.type === "pointercancel") { neighborNav?.handlePointerCancel(); return; }
+    if (neighborNav?.handlePointerUp(event)) { suppressTapClickUntil = performance.now() + 350; return; }
+    const dx = event.clientX - wasPan.x; const dy = event.clientY - wasPan.y;
     if (ensureCamera().zoom <= 1.001 && Math.abs(dx) > SWIPE_THRESHOLD_PX && Math.abs(dx) > Math.abs(dy)) {
       suppressTapClickUntil = performance.now() + 350; const forward = (dx < 0) !== isRtl();
       if (forward) nextPage(); else previousPage();
@@ -772,6 +770,7 @@ export async function mountMangaReader(options = {}) {
       page: view.page, pageCount: view.pageCount, mode: MODE_BY_VALUE.get(view.mode)?.id ?? "single", modeValue: view.mode,
       direction: view.direction === 1 ? "rtl" : "ltr", directionValue: view.direction, coverAlone: view.coverAlone, night: view.night,
       hudVisible: view.hudVisible, textOverlay: view.textOverlay,
+      neighbors: neighborNav?.neighbors ?? null,
       spread: { ...view.spread }, zoom: { scale: view.zoom, panX: view.panX, panY: view.panY, transform: layer.style.transform || "none" }, worker: {
         available: Boolean(worker), ready: view.worker.ready, offscreen: view.worker.offscreen, wasm: view.worker.wasm,
         error: view.worker.error, prefetchedPages: view.prefetchedPages.slice(), status: view.worker.status ? { ...view.worker.status } : null, },
@@ -781,7 +780,7 @@ export async function mountMangaReader(options = {}) {
     if (view.destroyed) return; view.destroyed = true;
     clearTimeout(view.progressTimer); clearTimeout(view.hudTimer); clearTimeout(view.progressRetryTimer);
     if (view.progressDirty) { view.progressTimer = 0; void flushProgress(true); }
-    webtoon?.destroy(); webtoon = null;
+    webtoon?.destroy(); webtoon = null; neighborNav?.destroy(); neighborNav = null;
     cancelAnimationFrame(animationFrame); window.removeEventListener("resize", onResize);
     stageObserver?.disconnect(); window.visualViewport?.removeEventListener("resize", onResize);
     document.documentElement.classList.remove("manga-reader-open");

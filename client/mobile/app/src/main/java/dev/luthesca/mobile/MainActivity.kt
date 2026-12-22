@@ -1,21 +1,19 @@
 package dev.luthesca.mobile
 
 import android.Manifest
-import android.content.pm.PackageManager
 import android.graphics.Color
-import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.content.ContextCompat
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -23,6 +21,7 @@ import dagger.hilt.android.AndroidEntryPoint
 import dev.luthesca.mobile.core.auth.AppUiPrefs
 import dev.luthesca.mobile.core.auth.ServerCredentialsStore
 import dev.luthesca.mobile.core.network.LuthescaApi
+import dev.luthesca.mobile.core.notifications.NotificationPermissionCoordinator
 import dev.luthesca.mobile.core.rust.RustBackend
 import dev.luthesca.mobile.ui.navigation.LuthescaAppShell
 import dev.luthesca.mobile.ui.theme.AppThemeMode
@@ -43,26 +42,27 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var api: LuthescaApi
 
+    @Inject
+    lateinit var notificationPermission: NotificationPermissionCoordinator
+
     private var primed by mutableStateOf(false)
 
     private val requestNotificationsLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
-    ) { /* optional notification permission */ }
+    ) { /* optional notification permission — notifications remain best-effort */ }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val splashScreen = installSplashScreen()
         splashScreen.setKeepOnScreenCondition { !primed }
         super.onCreate(savedInstanceState)
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
-            requestNotificationsLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-        }
-
+        // POST_NOTIFICATIONS is intentionally NOT requested here on cold start. The
+        // NotificationPermissionCoordinator asks lazily when the user starts their first
+        // download or translation (WorkDownloadManager / TranslationMonitor).
         setContent {
             val uiPrefs by credentialsStore.uiPrefsFlow.collectAsStateWithLifecycle(initialValue = AppUiPrefs())
             val creds by credentialsStore.credentialsFlow.collectAsStateWithLifecycle(initialValue = null)
+            var hadCredentials by remember { mutableStateOf(false) }
 
             val isDark = when (uiPrefs.themeMode) {
                 AppThemeMode.SYSTEM -> isSystemInDarkTheme()
@@ -79,6 +79,17 @@ class MainActivity : ComponentActivity() {
                 onDispose {}
             }
 
+            // Deferred POST_NOTIFICATIONS: launch the system dialog only when a download or
+            // translation actually starts (pending flag set by the coordinator).
+            LaunchedEffect(Unit) {
+                notificationPermission.pending.collect { pending ->
+                    if (pending) {
+                        notificationPermission.consume()
+                        requestNotificationsLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                }
+            }
+
             LaunchedEffect(Unit) {
                 withContext(Dispatchers.IO) {
                     credentialsStore.primeCache()
@@ -89,6 +100,7 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(creds?.serverUrl, creds?.apiKey) {
                 val c = creds
                 if (c != null) {
+                    hadCredentials = true
                     withContext(Dispatchers.IO) {
                         rustBackend.ensureInitialized()
                         rustBackend.syncAuth(c.serverUrl, c.apiKey)
@@ -96,6 +108,13 @@ class MainActivity : ComponentActivity() {
                         runCatching { api.clientMe() }.onSuccess { freshMe ->
                             credentialsStore.updateClientMe(freshMe)
                         }
+                    }
+                } else if (hadCredentials) {
+                    // Credentials were cleared (sign-out): clear caches scoped to the
+                    // previous account so nothing leaks to the next signed-in user.
+                    hadCredentials = false
+                    withContext(Dispatchers.IO) {
+                        rustBackend.syncAuth("", "")
                     }
                 }
             }

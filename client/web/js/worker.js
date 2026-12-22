@@ -13,6 +13,7 @@
  */
 
 import { DEFAULT_CEILING_BYTES, FallbackRing, snapEdge } from "./worker_ring.js";
+import { drawGraded } from "./worker_night.js";
 
 const MAX_PARALLEL_DECODES = 4;
 const MAX_FAILED_RETRY_MS = 5000;
@@ -31,6 +32,7 @@ const state = {
   dpr: 1,
   width: 0,
   height: 0,
+  ceilingBytes: DEFAULT_CEILING_BYTES,
   canvas: null,
   ctx: null,
   offscreen: false,
@@ -41,7 +43,7 @@ const state = {
   ring: null,
   bitmaps: new Map(), // page -> {bitmap, bytes, width, height, crop}
   hdBitmaps: new Map(), // page -> ImageBitmap (2-slot crisp zoom cache)
-  hdInFlight: new Set(),
+  hdInFlight: new Map(), // page -> fetch token (guards stale finally deletes)
   zoomHd: false,
   cropInsets: new Map(), // page -> [top,right,bottom,left]
   wideFlags: new Uint8Array(0),
@@ -58,6 +60,7 @@ const state = {
   lastStatus: null,
   scratch: null,
   probeCanvas: null,
+  gradeCanvas: null,
   lumaBuffer: null,
   stageColor: "#101014",
 };
@@ -159,6 +162,24 @@ function applyEvictions(pages) {
 }
 function trackEvicted(evicted) {
   if (evicted && evicted.length) applyEvictions([...evicted]);
+}
+function bitmapBytes(bitmap) {
+  return Math.max(0, (bitmap?.width ?? 0) * (bitmap?.height ?? 0) * 4);
+}
+/** Bytes held by the 2-slot crisp-zoom HD cache (accounted against the ceiling). */
+function hdBytesUsed() {
+  let total = 0;
+  for (const bitmap of state.hdBitmaps.values()) total += bitmapBytes(bitmap);
+  return total;
+}
+/**
+ * Shrinks the ring's decode ceiling so ring bitmaps + HD cache never exceed the
+ * total 150 MiB budget. Ring slots are evicted before any HD bitmap is stored.
+ */
+function applyRingCeiling(hdBudget) {
+  if (!state.ring) return;
+  state.ring.set_ceiling?.(Math.max(1, state.ceilingBytes - hdBudget));
+  trackEvicted(state.ring.evict?.() ?? []);
 }
 function setWide(page, bitmap) {
   const wide = bitmap.width > bitmap.height * 1.15 ? 1 : 0;
@@ -337,7 +358,7 @@ async function decodePage(page, epoch, edgeBucket) {
     state.failed.set(page, Date.now());
     post({ type: "error", message: String(error?.message ?? error), page });
   } finally {
-    state.inFlight.delete(page);
+    if (state.inFlight.get(page) === controller) state.inFlight.delete(page);
     startPrefetch();
   }
 }
@@ -349,17 +370,16 @@ function syncCanvasSize() {
   if (state.canvas.height !== height) state.canvas.height = height;
   state.ctx.setTransform(state.dpr, 0, 0, state.dpr, 0, 0);
 }
-function drawGraded(ctx, bitmap, source, dest, width, height) {
-  ctx.drawImage(bitmap, source.sx, source.sy, source.sw, source.sh, dest.x, dest.y, width, height);
-}
 function clearHdBitmaps() {
   for (const bmp of state.hdBitmaps.values()) closeRaw(bmp);
   state.hdBitmaps.clear();
   state.hdInFlight.clear();
+  applyRingCeiling(0);
 }
 async function fetchHdBitmap(page, epoch) {
   if (state.closed || !state.zoomHd || state.hdBitmaps.has(page) || state.hdInFlight.has(page)) return;
-  state.hdInFlight.add(page);
+  const token = {};
+  state.hdInFlight.set(page, token);
   try {
     const response = await fetch(pageUrl(page, "raw"), {
       credentials: "same-origin",
@@ -372,6 +392,10 @@ async function fetchHdBitmap(page, epoch) {
       closeRaw(bitmap);
       return;
     }
+    // HD art shares the 150 MiB ceiling with the ring: keep at most 2 slots,
+    // evict ring bitmaps first, and never store an HD bitmap that would push
+    // ring + HD past the total budget.
+    const bytes = bitmapBytes(bitmap);
     if (state.hdBitmaps.size >= 2) {
       const oldest = state.hdBitmaps.keys().next().value;
       if (oldest !== undefined) {
@@ -379,10 +403,31 @@ async function fetchHdBitmap(page, epoch) {
         state.hdBitmaps.delete(oldest);
       }
     }
+    let accepted = false;
+    while (hdBytesUsed() + bytes <= state.ceilingBytes) {
+      const budget = hdBytesUsed() + bytes;
+      applyRingCeiling(budget);
+      if ((state.ring?.bytes_used() ?? 0) + budget <= state.ceilingBytes) {
+        accepted = true;
+        break;
+      }
+      // The on-screen page is protected from ring eviction: free an older HD
+      // slot to make room, or give up on caching this HD bitmap.
+      const oldest = state.hdBitmaps.keys().next().value;
+      if (oldest === undefined) break;
+      closeRaw(state.hdBitmaps.get(oldest));
+      state.hdBitmaps.delete(oldest);
+    }
+    if (!accepted) {
+      applyRingCeiling(hdBytesUsed());
+      closeRaw(bitmap);
+      return;
+    }
     state.hdBitmaps.set(page, bitmap);
     void renderCurrent(false);
   } catch { /* ignore */ } finally {
-    state.hdInFlight.delete(page);
+    if (state.hdInFlight.get(page) === token) state.hdInFlight.delete(page);
+    postStatus();
   }
 }
 function drawPage(page, entry, generation, transient = false) {
@@ -399,7 +444,7 @@ function drawPage(page, entry, generation, transient = false) {
         sh: Math.max(1, Math.round((layout.source.sh / Math.max(1, entry.bitmap.height)) * hd.height)),
       }
     : layout.source;
-  drawGraded(ctx, bmp, src, layout.dest, layout.dest.width, layout.dest.height);
+  drawGraded(ctx, bmp, src, layout.dest, layout.dest.width, layout.dest.height, nightLut(), state.dpr, state);
   return { ...layout, transient, generation };
 }
 async function renderCurrent(force) {
@@ -476,8 +521,8 @@ function statusSnapshot() {
     priority: state.ring ? Array.from(state.ring.priority()) : [],
     spread: spreadPages(),
     resident: state.ring ? Array.from(state.ring.resident()) : [],
-    usedBytes: state.ring ? state.ring.bytes_used() : 0,
-    ceilingBytes: state.ring ? state.ring.bytes_ceiling() : DEFAULT_CEILING_BYTES,
+    usedBytes: (state.ring ? state.ring.bytes_used() : 0) + hdBytesUsed(), ceilingBytes: state.ceilingBytes,
+    hdBytes: hdBytesUsed(), zoomHd: state.zoomHd, hdInFlight: state.hdInFlight.size,
     evictions: state.evictions, closedBitmaps: state.closedBitmaps, decoded: state.decoded,
     fetched: state.fetched,
     inFlight: state.inFlight.size,
@@ -555,8 +600,25 @@ function layoutToState(message) {
   if (nextBucket !== state.activeEdgeBucket) {
     state.activeEdgeBucket = nextBucket;
     state.sessionEpoch += 1;
+    if (state.ring) refetchForBucket();
   }
   if (state.ctx) syncCanvasSize();
+}
+/**
+ * Edge-bucket resize: bitmaps decoded for the previous `max_edge` are stale
+ * (and may not match the new DPR), so drop them, restore the ring ceiling and
+ * re-fetch the current spread at the new resolution.
+ */
+function refetchForBucket() {
+  for (const page of [...state.inFlight.keys()]) cancelFlight(page);
+  for (const page of [...state.bitmaps.keys()]) {
+    closeBitmap(page);
+    state.ring?.remove?.(page);
+  }
+  state.cropInsets.clear();
+  clearHdBitmaps();
+  startPrefetch();
+  if (state.zoomHd) for (const page of spreadPages()) void fetchHdBitmap(page, state.sessionEpoch);
 }
 async function init(message) {
   const canvas = message.canvas ?? null;
@@ -579,8 +641,9 @@ async function init(message) {
     if (Number.isFinite(Number(message.night.warmth))) state.night.warmth = Number(message.night.warmth);
   }
   const ceiling = Number(message.ceilingBytes);
+  state.ceilingBytes = Number.isFinite(ceiling) && ceiling > 0 ? ceiling : DEFAULT_CEILING_BYTES;
   state.wasm = await loadWasm(message.wasmUrl);
-  state.ring = createRing(state.pageCount, Number.isFinite(ceiling) && ceiling > 0 ? ceiling : DEFAULT_CEILING_BYTES);
+  state.ring = createRing(state.pageCount, state.ceilingBytes);
   state.ring.set_mode?.(state.mode);
   state.ring.set_direction?.(state.direction);
   state.ring.set_cover_alone?.(state.coverAlone);
@@ -602,7 +665,7 @@ async function init(message) {
     wasm: Boolean(state.wasm),
     offscreen: state.offscreen,
     pageCount: state.pageCount,
-    ceilingBytes: state.ring.bytes_ceiling(),
+    ceilingBytes: state.ceilingBytes,
   });
   seek(state.page, state.generation);
 }
@@ -658,12 +721,10 @@ function handleMessage(event) {
       return;
     case "set_zoom_hd":
       state.zoomHd = Boolean(message.active);
-      if (!state.zoomHd) {
-        clearHdBitmaps();
-        void renderCurrent(true);
-      } else {
+      if (!state.zoomHd) { clearHdBitmaps(); void renderCurrent(true); } else {
         for (const p of spreadPages()) void fetchHdBitmap(p, state.sessionEpoch);
       }
+      postStatus();
       return;
     case "set_night":
       state.night.enabled = Boolean(message.enabled);
@@ -727,6 +788,7 @@ function shutdown() {
   for (const page of [...state.bitmaps.keys()]) closeBitmap(page);
   try { state.ring?.free?.(); } catch { /* ignore */ }
   try { state.night.lut?.free?.(); } catch { /* ignore */ }
+  state.gradeCanvas = null;
   try { state.wasm = null; } catch { /* ignore */ }
   post({ type: "closed" });
   try { self.close(); } catch { /* ignore */ }

@@ -1,19 +1,15 @@
 //! Persisted API policy, Bearer key authentication and rate limiting.
 
-use std::collections::{HashMap, VecDeque};
-use std::time::{Duration, Instant};
-
 use axum::http::{HeaderMap, Method, header};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
 use super::scopes::{self, Requirement};
 use crate::server::auth::{self, ApiKeyAuth, SessionContext};
+use crate::server::rate_limit::{RATE_WINDOW, SlidingWindowLimiter};
 use crate::server::services::{decode, now_ms};
 use crate::server::{ApiError, AppState};
 
-/// Rolling window for API request limits.
-const RATE_WINDOW: Duration = Duration::from_secs(60);
 /// Upper bound on distinct limiter buckets.
 const MAX_RATE_BUCKETS: usize = 20_000;
 /// `last_used_at` is refreshed at most this often to avoid a WAL write per read.
@@ -66,10 +62,24 @@ impl ApiPolicy {
 
 /// Loads the singleton policy row.
 ///
+/// The row is cached in memory on the shared [`ApiRateLimiter`] and
+/// invalidated by [`save_policy`] after every committed update, so the hot
+/// bearer/keys path does not hit SQLite on each request.
+///
 /// # Errors
 ///
 /// Returns `500` when the row cannot be read or decoded.
 pub async fn load_policy(state: &AppState) -> Result<ApiPolicy, ApiError> {
+    if let Some(cached) = state.api_rate_limiter.cached_policy() {
+        return Ok(cached);
+    }
+    let policy = load_policy_row(state).await?;
+    state.api_rate_limiter.store_policy(policy.clone());
+    Ok(policy)
+}
+
+/// Reads the singleton policy row from `library.db` (cache miss path).
+async fn load_policy_row(state: &AppState) -> Result<ApiPolicy, ApiError> {
     let row = sqlx::query(
         "SELECT enabled, user_keys_enabled, admin_keys_enabled, max_keys_per_account, \
          max_requests_per_minute, default_expiry_days, updated_at FROM api_settings WHERE id = 1",
@@ -169,6 +179,7 @@ pub async fn save_policy(state: &AppState, policy: &ApiPolicy) -> Result<ApiPoli
     .await
     .map_err(|error| ApiError::database("update api policy", error))?;
     state.databases.bump_write_epoch();
+    state.api_rate_limiter.invalidate_policy();
     let mut saved = policy.clone();
     saved.updated_at = updated_at;
     Ok(saved)
@@ -251,18 +262,6 @@ pub async fn authenticate_bearer(
     if !policy.enabled {
         return Err(ApiError::ApiDisabled);
     }
-    let ip_limit = u32::try_from(
-        policy
-            .max_requests_per_minute
-            .saturating_mul(4)
-            .clamp(300, 400_000),
-    )
-    .unwrap_or(u32::MAX);
-    state
-        .api_rate_limiter
-        .check_and_record(&[format!("ip:{client_ip}")], ip_limit)
-        .map_err(|retry_after_secs| ApiError::TooManyRequests { retry_after_secs })?;
-
     let token_hash = state
         .api_key_pepper
         .hash_token(raw_token)
@@ -286,6 +285,21 @@ pub async fn authenticate_bearer(
     if revoked_at.is_some() || expires_at.is_some_and(|expiry| expiry <= now) || !is_active {
         return Err(ApiError::Unauthorized);
     }
+
+    // Charge the shared per-IP flood bucket only after the bearer token hash
+    // resolved to a live key, so random/invalid tokens cannot exhaust an IP's
+    // bucket for legitimate clients behind the same address.
+    let ip_limit = u32::try_from(
+        policy
+            .max_requests_per_minute
+            .saturating_mul(4)
+            .clamp(300, 400_000),
+    )
+    .unwrap_or(u32::MAX);
+    state
+        .api_rate_limiter
+        .check_and_record(&[format!("ip:{client_ip}")], ip_limit)
+        .map_err(|retry_after_secs| ApiError::TooManyRequests { retry_after_secs })?;
 
     let account = auth::account_from_row(&row)?;
     let scopes_json: String = decode(&row, "scopes_json")?;
@@ -342,75 +356,46 @@ pub async fn authenticate_bearer(
 }
 
 /// Sliding-window limiter shared by API keys and the per-IP flood guard.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct ApiRateLimiter {
-    buckets: Mutex<HashMap<String, VecDeque<Instant>>>,
+    limiter: SlidingWindowLimiter,
+    /// Cached `api_settings` singleton; invalidated by [`save_policy`].
+    policy: Mutex<Option<ApiPolicy>>,
+}
+
+impl Default for ApiRateLimiter {
+    fn default() -> Self {
+        Self {
+            limiter: SlidingWindowLimiter::new(RATE_WINDOW, MAX_RATE_BUCKETS),
+            policy: Mutex::new(None),
+        }
+    }
 }
 
 impl ApiRateLimiter {
+    /// Returns the cached policy snapshot, if one was loaded since the last
+    /// invalidation.
+    fn cached_policy(&self) -> Option<ApiPolicy> {
+        self.policy.lock().clone()
+    }
+
+    /// Stores a freshly loaded policy snapshot.
+    fn store_policy(&self, policy: ApiPolicy) {
+        *self.policy.lock() = Some(policy);
+    }
+
+    /// Drops the cached `api_settings` snapshot after a policy update.
+    pub fn invalidate_policy(&self) {
+        *self.policy.lock() = None;
+    }
+
     /// Atomically checks every key and records one request when all admit it.
     ///
     /// Returns `Err(retry_after_secs)` when any key is at its limit; rejected
     /// requests are not recorded.
     pub fn check_and_record(&self, keys: &[String], per_minute: u32) -> Result<(), u64> {
-        let per_minute = per_minute.max(1) as usize;
-        let now = Instant::now();
-        let mut buckets = self.buckets.lock();
-        let mut retry_after_secs = 0_u64;
-
-        for key in keys {
-            let bucket = buckets.entry(key.clone()).or_default();
-            while bucket
-                .front()
-                .is_some_and(|attempt| now.duration_since(*attempt) >= RATE_WINDOW)
-            {
-                bucket.pop_front();
-            }
-            if bucket.len() >= per_minute
-                && let Some(blocking) = bucket.get(bucket.len() - per_minute)
-            {
-                retry_after_secs = retry_after_secs.max(retry_after(now.duration_since(*blocking)));
-            }
-        }
-
-        if retry_after_secs > 0 {
-            return Err(retry_after_secs);
-        }
-        for key in keys {
-            let bucket = buckets.entry(key.clone()).or_default();
-            while bucket
-                .front()
-                .is_some_and(|attempt| now.duration_since(*attempt) >= RATE_WINDOW)
-            {
-                bucket.pop_front();
-            }
-            if bucket.len() < per_minute {
-                bucket.push_back(now);
-            }
-        }
-
-        if buckets.len() > MAX_RATE_BUCKETS {
-            buckets.retain(|_, attempts| {
-                attempts
-                    .back()
-                    .is_some_and(|attempt| now.duration_since(*attempt) < RATE_WINDOW)
-            });
-            while buckets.len() > MAX_RATE_BUCKETS {
-                let Some(key) = buckets.keys().next().cloned() else {
-                    break;
-                };
-                buckets.remove(&key);
-            }
-        }
-        Ok(())
+        self.limiter.check_and_record(keys, per_minute)
     }
-}
-
-fn retry_after(age: Duration) -> u64 {
-    let remaining = RATE_WINDOW.saturating_sub(age);
-    let millis = remaining.as_millis();
-    let seconds = u64::try_from(millis.div_ceil(1000)).unwrap_or(u64::MAX);
-    seconds.max(1)
 }
 
 #[cfg(test)]

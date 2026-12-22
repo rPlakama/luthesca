@@ -101,7 +101,7 @@ async function signInAs(page, username, password) {
 
 /** Ensure the phase starts with an authenticated administrator session. */
 async function ensureAdmin(page, client, targetBase) {
-  await hardReload(page, client, targetBase, "/library");
+  await hardReload(page, client, targetBase, "/library?view=works");
   const session = await page.evaluate(`({
     login: Boolean(document.getElementById("login-username")),
     username: window.__luthesca.account?.username ?? null,
@@ -213,21 +213,28 @@ export async function runLibrarySeparationPhase({ page, client, check, fixture, 
 
   await page.setViewport(DESKTOP.width, DESKTOP.height, false);
   await ensureAdmin(page, client, targetBase);
-  await navigate(page, "/library");
+  // The per-library separation phase exercises the works catalog
+  // (`/library?view=works`); plain `/library` intentionally defaults to the
+  // Series browser and is covered by the library phase.
+  await navigate(page, "/library?view=works");
   await waitLibrary(page);
 
   /* ---- Drawer: Libraries group structure ------------------------------- */
   let drawer = await drawerSnapshot(page);
-  const expectedLinks = [{ id: "all", label: "All works", href: "/library" }, ...libraries.map((library) => ({
+  // Drawer library rows preserve an explicit works view (`?view=works`) so the
+  // drawer and the in-view selector chips agree on the catalog mode.
+  const expectedLinks = [{ id: "all", label: "All works", href: "/library?view=works" }, ...libraries.map((library) => ({
     id: library.id,
     label: library.name,
-    href: `/library?library=${encodeURIComponent(library.id)}`,
+    href: `/library?library=${encodeURIComponent(library.id)}&view=works`,
   }))];
   check(
     "drawer renders a labelled Libraries group between the primary destinations and Admin/Settings",
     drawer.group && drawer.heading === "Libraries" && drawer.role === "group" && drawer.labelledByResolves
       && drawer.primary >= 6
-      && drawer.order.join(",") === ["home", "library", "collections", "history", "libraries", "admin", "settings"].join(","),
+      // Current shell order: PRIMARY_DESTINATIONS, the Libraries group, then
+      // SECONDARY_DESTINATIONS (likes, translations, api-docs, admin, settings).
+      && drawer.order.join(",") === ["home", "library", "collections", "history", "libraries", "likes", "translations", "api-docs", "admin", "settings"].join(","),
     JSON.stringify({ order: drawer.order, heading: drawer.heading, role: drawer.role, labelledByResolves: drawer.labelledByResolves }),
   );
   check(
@@ -244,7 +251,7 @@ export async function runLibrarySeparationPhase({ page, client, check, fixture, 
     JSON.stringify(drawer.links.map((link) => link.height)),
   );
   check(
-    "All works is the current drawer row on plain /library; no library row is",
+    "All works is the current drawer row in the works catalog; no library row is",
     drawer.links[0]?.current === "page" && drawer.links.slice(1).every((link) => link.current === null),
     JSON.stringify(drawer.links.map((link) => link.current)),
   );
@@ -273,13 +280,15 @@ export async function runLibrarySeparationPhase({ page, client, check, fixture, 
   const selection = await page.evaluate(`({
     marker: window.__libsepMarker ?? null,
     libraryId: window.__luthesca.state.debug.library?.libraryId ?? null,
+    viewMode: window.__luthesca.state.debug.library?.viewMode ?? null,
     loaded: window.__luthesca.state.debug.library?.loaded ?? 0,
     requestId: window.__luthesca.state.debug.library?.libraryId ?? null,
   })`);
   check(
-    "clicking a drawer library link routes to /library?library=<id> without a full reload",
-    selection.marker === "kept" && beforeMarker === true,
-    JSON.stringify({ marker: selection.marker, route: await page.evaluate("location.pathname + location.search") }),
+    "clicking a drawer library link routes to /library?library=<id> (works view preserved) without a full reload",
+    selection.marker === "kept" && beforeMarker === true && selection.viewMode === "works"
+      && (await page.evaluate("new URLSearchParams(location.search).get('view')")) === "works",
+    JSON.stringify({ marker: selection.marker, viewMode: selection.viewMode, route: await page.evaluate("location.pathname + location.search") }),
   );
   check(
     "library selection sends library_id to GET /api/v1/works",
@@ -378,7 +387,7 @@ export async function runLibrarySeparationPhase({ page, client, check, fixture, 
       && (await page.evaluate("document.querySelector('.page-title')?.textContent?.trim()")) === novel.name,
     `${sortRequestCount} library+title-sort requests`,
   );
-  await navigate(page, "/library");
+  await navigate(page, "/library?view=works");
   await waitLibrarySelection(page, null);
 
   /* ---- Manga library: chips reflect its declared media type ------------ */
@@ -418,7 +427,7 @@ export async function runLibrarySeparationPhase({ page, client, check, fixture, 
 
   /* ---- Back to All libraries ------------------------------------------- */
   await page.click('[data-library-choice=""]');
-  await page.waitFor(`location.pathname === "/library" && location.search === ""`, 10000, "all-libraries route");
+  await page.waitFor(`location.pathname === "/library" && location.search === "?view=works"`, 10000, "all-libraries route");
   await waitLibrarySelection(page, null);
   view = await viewSnapshot(page);
   check(
@@ -441,7 +450,7 @@ export async function runLibrarySeparationPhase({ page, client, check, fixture, 
   await page.waitFor(`new URLSearchParams(location.search).get("library") === ${JSON.stringify(novel.id)}`, 10000, "library for history round-trip");
   await waitLibrary(page);
   await page.evaluate("history.back()");
-  await page.waitFor(`location.pathname === "/library" && location.search === ""`, 10000, "history back to all");
+  await page.waitFor(`location.pathname === "/library" && location.search === "?view=works"`, 10000, "history back to all");
   await waitLibrarySelection(page, null);
   const afterBack = await viewSnapshot(page);
   await page.evaluate("history.forward()");
@@ -456,7 +465,7 @@ export async function runLibrarySeparationPhase({ page, client, check, fixture, 
   );
 
   /* ---- Empty / loading / error states are library aware --------------- */
-  await navigate(page, `/library?library=${paused.id}`);
+  await navigate(page, `/library?view=works&library=${paused.id}`);
   await page.waitFor(
     `(() => { const debug = window.__luthesca.state.debug.library; return Boolean(debug) && debug.libraryId === ${JSON.stringify(paused.id)}; })()`,
     15000,
@@ -489,13 +498,13 @@ export async function runLibrarySeparationPhase({ page, client, check, fixture, 
     };
     return true;
   })()`);
-  await page.evaluate(`window.__luthesca.navigate(${JSON.stringify(`/library?library=${novel.id}`)}); true`);
+  await page.evaluate(`window.__luthesca.navigate(${JSON.stringify(`/library?view=works&library=${novel.id}`)}); true`);
   await page.waitFor(`Boolean(document.querySelector(".skeleton-grid[role='progressbar']"))`, 8000, "library loading skeleton");
   const loadingLabel = await page.evaluate(`document.querySelector(".skeleton-grid[role='progressbar']")?.getAttribute("aria-label") ?? ""`);
   await page.waitFor(`window.__luthesca.state.debug.library?.libraryId === ${JSON.stringify(novel.id)} && window.__luthesca.state.debug.library?.loaded > 0`, 20000, "library loaded after slow response");
   check(
     "the loading state announces the selected library",
-    loadingLabel === `Loading works in ${novel.name}`,
+    loadingLabel === `Loading ${novel.name}`,
     loadingLabel,
   );
   await page.evaluate(`(() => { if (window.__libsepFetch) { window.fetch = window.__libsepFetch; delete window.__libsepFetch; } return true; })()`);
@@ -510,7 +519,7 @@ export async function runLibrarySeparationPhase({ page, client, check, fixture, 
     };
     return true;
   })()`);
-  await page.evaluate(`window.__luthesca.navigate(${JSON.stringify(`/library?library=${novel.id}`)}); true`);
+  await page.evaluate(`window.__luthesca.navigate(${JSON.stringify(`/library?view=works&library=${novel.id}`)}); true`);
   await page.waitFor(`Boolean(document.querySelector(".error-state"))`, 15000, "library error state");
   const errorView = await page.evaluate(`({
     title: document.querySelector(".error-state__title")?.textContent?.trim() ?? "",
@@ -522,12 +531,12 @@ export async function runLibrarySeparationPhase({ page, client, check, fixture, 
     JSON.stringify(errorView),
   );
   await page.evaluate(`(() => { if (window.__libsepFetch) { window.fetch = window.__libsepFetch; delete window.__libsepFetch; } return true; })()`);
-  await navigate(page, "/library");
+  await navigate(page, "/library?view=works");
   await waitLibrarySelection(page, null);
 
   /* ---- Unknown ?library= degrades gracefully --------------------------- */
   const requestsBeforeUnknown = fixture.state.requests.length;
-  await navigate(page, "/library?library=nope");
+  await navigate(page, "/library?view=works&library=nope");
   await waitLibrarySelection(page, null);
   const unknown = await viewSnapshot(page);
   const badRequests = fixture.state.requests.slice(requestsBeforeUnknown)
@@ -553,7 +562,7 @@ export async function runLibrarySeparationPhase({ page, client, check, fixture, 
   );
   await capture(page, "library-unknown-desktop-dark");
   await checkOverflow(page, check, "/library?library=nope desktop 1440");
-  await navigate(page, `/library?library=${novel.id}`);
+  await navigate(page, `/library?view=works&library=${novel.id}`);
   await waitLibrary(page);
 
   /* ---- Keyboard focus ring + Enter activation on drawer rows ----------- */
@@ -582,7 +591,7 @@ export async function runLibrarySeparationPhase({ page, client, check, fixture, 
     JSON.stringify(focused),
   );
   const focusedLibrary = libraries.find((library) => library.id === focused?.linkId) ?? null;
-  const keyboardTarget = focused?.linkId === "all" ? "/library" : `/library?library=${focused?.linkId}`;
+  const keyboardTarget = focused?.linkId === "all" ? "/library?view=works" : `/library?library=${focused?.linkId}&view=works`;
   await page.pressKey("Enter");
   await page.waitFor(`location.pathname + location.search === ${JSON.stringify(keyboardTarget)}`, 10000, "Enter activation of drawer library row");
   await sleep(400);
@@ -600,7 +609,7 @@ export async function runLibrarySeparationPhase({ page, client, check, fixture, 
   );
 
   /* ---- Light/dark drawer + selector repaint ---------------------------- */
-  await navigate(page, `/library?library=${novel.id}`);
+  await navigate(page, `/library?view=works&library=${novel.id}`);
   await waitLibrary(page);
   await ensureTheme(page, "dark");
   const darkTheme = await drawerThemeMetrics(page);
@@ -705,7 +714,7 @@ export async function runLibrarySeparationPhase({ page, client, check, fixture, 
   /* ---- Hand the page back anonymous on /login -------------------------- */
   await page.setViewport(DESKTOP.width, DESKTOP.height, false);
   await page.evaluate("window.dispatchEvent(new Event('resize'))");
-  await navigate(page, "/library");
+  await navigate(page, "/library?view=works");
   await waitLibrarySelection(page, null);
   await clearSnackbars(page);
   await signOut(page);

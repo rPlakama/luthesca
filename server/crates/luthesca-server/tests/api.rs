@@ -496,7 +496,7 @@ async fn work_detail_returns_metadata_chapters_palette_and_progress() {
     assert_eq!(work["progress"]["pct"], json!(0.42));
     assert_eq!(
         work["cover_url"].as_str(),
-        Some("/api/v1/works/w-detail/cover?size=thumb")
+        Some("/api/v1/works/w-detail/cover?size=thumb&v=cover-1")
     );
 
     // Another account has no progress on this work.

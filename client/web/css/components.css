@@ -97,7 +97,12 @@
 .icon-button[aria-pressed="true"], .icon-button[aria-expanded="true"] {
   background: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container);
 }
-.icon-button[aria-disabled="true"] { opacity: var(--md-sys-state-disabled-content-opacity); pointer-events: none; }
+/* Disabled: content 38% of on-surface (M3-E07), matching `.button[disabled]`
+   — never a blanket element opacity on the container. */
+.icon-button[disabled], .icon-button[aria-disabled="true"] {
+  color: color-mix(in srgb, var(--md-sys-color-on-surface) var(--md-sys-state-disabled-content-opacity), transparent);
+  pointer-events: none;
+}
 
 /* Toolbars — docked 64px + floating pill, standard & vibrant -------------- */
 .toolbar { display: flex; align-items: center; gap: 4px; min-inline-size: 0; color: var(--md-sys-color-on-surface); }
@@ -249,9 +254,22 @@
 .split-button--outlined .split-button__trigger:active {
   background: color-mix(in srgb, currentColor var(--md-sys-state-pressed-opacity), transparent);
 }
+/* Disabled: label/icon 38% of on-surface, filled/tonal container 12% and
+   outlined border 12% (M3-E07) — same recipe as `.button[disabled]`. */
 .split-button__main[disabled], .split-button__trigger[disabled],
 .split-button__main[aria-disabled="true"], .split-button__trigger[aria-disabled="true"] {
-  opacity: var(--md-sys-state-disabled-content-opacity); pointer-events: none;
+  color: color-mix(in srgb, var(--md-sys-color-on-surface) var(--md-sys-state-disabled-content-opacity), transparent);
+  pointer-events: none;
+}
+.split-button--filled .split-button__main[disabled], .split-button--filled .split-button__trigger[disabled],
+.split-button--filled .split-button__main[aria-disabled="true"], .split-button--filled .split-button__trigger[aria-disabled="true"],
+.split-button--tonal .split-button__main[disabled], .split-button--tonal .split-button__trigger[disabled],
+.split-button--tonal .split-button__main[aria-disabled="true"], .split-button--tonal .split-button__trigger[aria-disabled="true"] {
+  background: color-mix(in srgb, var(--md-sys-color-on-surface) var(--md-sys-state-disabled-container-opacity), transparent);
+}
+.split-button--outlined .split-button__main[disabled], .split-button--outlined .split-button__trigger[disabled],
+.split-button--outlined .split-button__main[aria-disabled="true"], .split-button--outlined .split-button__trigger[aria-disabled="true"] {
+  border-color: color-mix(in srgb, var(--md-sys-color-on-surface) var(--md-sys-state-disabled-container-opacity), transparent);
 }
 
 /* Rounded vertical menus — Popover API + CSS Anchor Positioning ----------- */

@@ -8,19 +8,24 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::extract::{Extension, Json};
+use axum::http::{HeaderName, header};
+use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use luthesca_ao3::{Ao3Error, parse_handoff_payload};
 use serde_json::{Value, json};
 
 use super::map_ao3_error;
 use crate::server::auth::Authenticated;
+use crate::server::reader_extra::set_header;
 use crate::server::services::Services;
 use crate::server::{ApiError, AppState};
 
 pub(super) fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/ao3/session/handoff", post(handoff_session))
-        .route("/api/ao3/session/handoff", post(handoff_session))
+        // Deprecated pre-versioning alias kept for existing userscripts; the
+        // canonical route above is what the web client and auth helper use.
+        .route("/api/ao3/session/handoff", post(handoff_session_deprecated))
 }
 
 /// Maps handoff validation failures to fixed, redaction-safe messages.
@@ -65,6 +70,37 @@ async fn handoff_session(
     Authenticated(session): Authenticated,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, ApiError> {
+    handle_handoff(services, Authenticated(session), body).await
+}
+
+/// Deprecated alias: same behavior as [`handoff_session`], annotated with
+/// `Deprecation`/`Link` headers pointing at the `/api/v1` route.
+async fn handoff_session_deprecated(
+    Extension(services): Extension<Arc<Services>>,
+    Authenticated(session): Authenticated,
+    Json(body): Json<Value>,
+) -> Result<Response, ApiError> {
+    let Json(value) = handle_handoff(services, Authenticated(session), body).await?;
+    let mut response = Json(value).into_response();
+    set_header(
+        response.headers_mut(),
+        HeaderName::from_static("deprecation"),
+        "true",
+    );
+    set_header(
+        response.headers_mut(),
+        header::LINK,
+        "</api/v1/ao3/session/handoff>; rel=\"successor-version\"",
+    );
+    Ok(response)
+}
+
+async fn handle_handoff(
+    services: Arc<Services>,
+    session: Authenticated,
+    body: Value,
+) -> Result<Json<Value>, ApiError> {
+    let Authenticated(session) = session;
     let request = parse_handoff_payload(&body).map_err(map_handoff_error)?;
     let source = request.source.as_str();
     let svc = services.ao3.service().await?;

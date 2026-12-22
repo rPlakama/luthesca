@@ -37,6 +37,7 @@ import {
   FIXTURE_PASSWORD_MIN_CHARS,
 } from "./e2e-fixture-support.mjs";
 import { handleSeriesRoutes } from "./e2e-fixture-series.mjs";
+import { handleWorkStateRoutes } from "./e2e-fixture_handlers.mjs";
 import { handleHistoryContinueRoute } from "./e2e-fixture-history.mjs";
 import { handleAdminLibrariesRoutes, seedAdminLibraries } from "./e2e-fixture-admin-libraries.mjs";
 
@@ -444,6 +445,7 @@ async function handleApi({ request, response, pathname, requestUrl, state, finis
     finish(200);
     return true;
   }
+  if (await handleWorkStateRoutes({ request, response, pathOnly, method, account, state, finish })) return true;
 
   const coverMatch = pathOnly.match(/^\/api\/v1\/works\/([^/]+)\/cover$/);
   if (coverMatch && method === "GET") {

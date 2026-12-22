@@ -1,5 +1,6 @@
 package dev.luthesca.mobile.feature.reader.novel.layout
 
+import androidx.compose.runtime.Immutable
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
@@ -9,6 +10,7 @@ import dev.luthesca.mobile.feature.reader.novel.parser.NovelBlock
 /**
  * One rendered slice of a [NovelBlock] on a paginated [NovelPage].
  */
+@Immutable
 data class NovelPageItem(
     val block: NovelBlock,
     val textSlice: AnnotatedString? = null,
@@ -20,6 +22,7 @@ data class NovelPageItem(
  * `(startBlockIdx, startCharOffset)` anchor so toggling Scroll ↔ Paginated or resizing fonts
  * always lands on the exact same sentence.
  */
+@Immutable
 data class NovelPage(
     val pageIndex: Int,
     val items: List<NovelPageItem>,

@@ -114,7 +114,7 @@ export function makeWorks() {
         : null,
     });
   }
-  // F2 corpus: a chapter body containing literal "/pages/" and "/cover" tokens.
+  // F2 corpus: literal "/pages/" + "/cover" prose (safe under the narrowed URL-path policy).
   works[4].chapters[0].f2_policy_trap = true;
   // W2 chapter-count semantics: w0100 keeps 4 materialized chapter rows but a
   // raw source spine count of 7 (image-only front/back matter), so the work
@@ -182,7 +182,7 @@ export function buildPalette(seedIndex) {
 
 export function chapterHtml(work, chapterIndex, chapter) {
   if (chapter?.f2_policy_trap) {
-    return `<h2>${escapeHtml(chapter.title)}</h2><p>This paragraph deliberately mentions /pages/17 and /cover art so the strict text cache policy rejects persistence and the reader falls back to an uncached network body.</p><p>${escapeHtml(work.title)}</p>`;
+    return `<h2>${escapeHtml(chapter.title)}</h2><p>This paragraph deliberately mentions /pages/17 and /cover art as prose so the narrowed URL-path cache policy keeps safe text while URL attributes are never persisted.</p><p>${escapeHtml(work.title)}</p>`;
   }
   const paragraphs = Array.from({ length: 9 }, (_, index) =>
     `<p>Paragraph ${index + 1} of ${escapeHtml(work.title)}. The lantern light pooled across the page while the harbor hummed below. ` +

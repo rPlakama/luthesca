@@ -23,13 +23,19 @@
  */
 
 import { attachTooltip, hideTooltip, initTooltips } from "./tooltip.js";
+import {
+  initReadingPresets,
+  initThemeToggles,
+  setReadingPreset,
+  setTheme,
+} from "./views/theme.js";
+export { initReadingPresets, initThemeToggles, setReadingPreset, setTheme };
 
 export { attachTooltip, hideTooltip, initTooltips };
 
 const MENU_TRIGGER_SELECTOR = "[data-menu-trigger]";
 const MENU_SELECTOR = ".rounded-menu";
 const ENABLED_ITEM_SELECTOR = '[role="menuitem"]:not([aria-disabled="true"])';
-const THEME_STORAGE_KEY = "luthesca.theme";
 
 const SUPPORTS_ANCHOR_POSITIONING =
   typeof CSS !== "undefined" &&
@@ -655,95 +661,6 @@ export function setProgressIndeterminate(element, indeterminate = true) {
 export function getProgress(element) {
   if (!element) return null;
   return clampProgress(element.style.getPropertyValue("--progress"));
-}
-
-/* Theme & reading presets                                              */
-function currentTheme() {
-  const root = document.documentElement;
-  if (root.dataset.theme === "light" || root.dataset.theme === "dark") {
-    return root.dataset.theme;
-  }
-  if (
-    typeof matchMedia === "function" &&
-    matchMedia("(prefers-color-scheme: light)").matches
-  ) {
-    return "light";
-  }
-  return "dark";
-}
-
-function syncThemeToggles() {
-  const theme = currentTheme();
-  for (const toggle of qsa("[data-theme-toggle]")) {
-    const value = toggle.getAttribute("data-theme-toggle");
-    toggle.setAttribute("aria-pressed", String(value === theme));
-  }
-}
-
-function persistTheme(value) {
-  try {
-    if (value === "auto") localStorage.removeItem(THEME_STORAGE_KEY);
-    else localStorage.setItem(THEME_STORAGE_KEY, value);
-  } catch {
-    /* Storage can be unavailable in private mode — theming still works. */
-  }
-}
-
-export function setTheme(value) {
-  const root = document.documentElement;
-  if (value === "light" || value === "dark") {
-    root.dataset.theme = value;
-  } else {
-    delete root.dataset.theme;
-  }
-  persistTheme(value);
-  syncThemeToggles();
-  return currentTheme();
-}
-
-export function initThemeToggles() {
-  try {
-    const stored = localStorage.getItem(THEME_STORAGE_KEY);
-    if (stored === "light" || stored === "dark") {
-      document.documentElement.dataset.theme = stored;
-    }
-  } catch {
-    /* Ignore unavailable storage. */
-  }
-  for (const toggle of qsa("[data-theme-toggle]")) {
-    toggle.addEventListener("click", () => {
-      setTheme(toggle.getAttribute("data-theme-toggle"));
-    });
-  }
-  syncThemeToggles();
-}
-
-export function setReadingPreset(element, preset) {
-  if (!element) return;
-  element.setAttribute("data-reading-preset", String(preset));
-}
-
-export function initReadingPresets(root = document) {
-  for (const button of qsa("[data-preset]", root)) {
-    button.addEventListener("click", () => {
-      const preset = button.getAttribute("data-preset");
-      const targetSelector = button.getAttribute("data-preset-target");
-      const target = targetSelector
-        ? document.querySelector(targetSelector)
-        : root.querySelector(".reader-prose");
-      if (!target) return;
-      setReadingPreset(target, preset);
-      const group = button.closest("[data-preset-group]");
-      if (group) {
-        for (const sibling of qsa("[data-preset]", group)) {
-          sibling.setAttribute(
-            "aria-pressed",
-            String(sibling === button)
-          );
-        }
-      }
-    });
-  }
 }
 
 /* Filter chips                                                         */

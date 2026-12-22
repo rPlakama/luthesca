@@ -32,7 +32,7 @@ fn range_parsing_supports_the_reader_cases() {
     );
     assert_eq!(
         range_from_headers(&headers_with(header::RANGE, "bytes=0-1,5-6"), len),
-        RangeResult::Full
+        RangeResult::Unsatisfiable
     );
     assert_eq!(
         range_from_headers(&headers_with(header::RANGE, "items=0-1"), len),
@@ -40,7 +40,7 @@ fn range_parsing_supports_the_reader_cases() {
     );
     assert_eq!(
         range_from_headers(&headers_with(header::RANGE, "bytes=7"), len),
-        RangeResult::Full
+        RangeResult::Unsatisfiable
     );
     assert_eq!(
         range_from_headers(&HeaderMap::new(), len),

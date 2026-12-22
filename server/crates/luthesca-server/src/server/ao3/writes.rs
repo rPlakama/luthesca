@@ -188,26 +188,33 @@ async fn unsubscribe(
         .bind(&work_or_sub_id)
         .fetch_optional(svc.db().pool())
         .await
-        .ok()
-        .flatten();
+        .map_err(|e| ApiError::database("load ao3 subscription id", e))?;
         match lookup {
             Some(id) => id,
             None => {
                 // If subscribed outside Luthesca, resolve the live subscription_id from AO3.
-                let mut resolved: Option<i64> = None;
-                if let Ok(LiveListPayload::Subscriptions(page)) = svc
+                let resolved: Option<i64> = match svc
                     .live_list(aid, LiveListKind::Subscriptions, 1, true)
                     .await
                 {
-                    for item in page.items {
-                        if item.target_id.trim() == work_or_sub_id.trim()
-                            && let Some(sub_id) = item.subscription_id
-                        {
-                            resolved = Some(sub_id);
-                            break;
+                    Ok(LiveListPayload::Subscriptions(page)) => page
+                        .items
+                        .into_iter()
+                        .find(|item| item.target_id.trim() == work_or_sub_id.trim())
+                        .and_then(|item| item.subscription_id),
+                    Ok(_) => None,
+                    Err(error) => {
+                        // A numeric path segment may already be the subscription id;
+                        // otherwise surface the upstream failure instead of a
+                        // misleading "invalid subscription_id" error.
+                        if let Ok(id) = work_or_sub_id.trim().parse::<i64>() {
+                            Some(id)
+                        } else {
+                            tracing::warn!(%error, work_id = %work_or_sub_id, "ao3 live subscription lookup failed");
+                            return Err(map_ao3_error("ao3 live subscriptions", error));
                         }
                     }
-                }
+                };
                 match resolved {
                     Some(id) => id,
                     None => work_or_sub_id

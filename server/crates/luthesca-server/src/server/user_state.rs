@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::auth::Authenticated;
-use super::catalog::{ensure_works_readable, push_placeholders, readable_library_ids};
+use super::catalog::{ensure_works_readable, push_library_acl, readable_library_ids};
 use super::services::{decode, now_ms};
 use super::{ApiError, AppState};
 
@@ -104,10 +104,18 @@ async fn update_prefs(
     if encoded.len() > MAX_PREFS_BYTES {
         return Err(ApiError::BadRequest("prefs patch is too large"));
     }
+    // Read-merge-write inside one write transaction so concurrent PATCHes
+    // cannot lose each other's keys.
+    let mut transaction = state
+        .databases
+        .library_write
+        .begin()
+        .await
+        .map_err(|error| ApiError::database("begin prefs update", error))?;
     let stored: Option<String> =
         sqlx::query_scalar("SELECT prefs_json FROM accounts WHERE id = ?1")
             .bind(&account.id)
-            .fetch_optional(&state.databases.library_read)
+            .fetch_optional(&mut *transaction)
             .await
             .map_err(|error| ApiError::database("load account prefs", error))?;
     let stored = stored.ok_or(ApiError::Unauthorized)?;
@@ -125,9 +133,13 @@ async fn update_prefs(
         .bind(&serialized)
         .bind(now_ms())
         .bind(&account.id)
-        .execute(&state.databases.library_write)
+        .execute(&mut *transaction)
         .await
         .map_err(|error| ApiError::database("update account prefs", error))?;
+    transaction
+        .commit()
+        .await
+        .map_err(|error| ApiError::database("commit prefs update", error))?;
     state.databases.bump_write_epoch();
     Ok(Json(PrefsResponse { prefs: merged }))
 }
@@ -217,10 +229,10 @@ async fn list_bookmarks(
         "SELECT b.id, b.work_id, b.chapter_idx, b.page_idx, b.block_idx, b.char_offset, \
          b.label, b.created_at, w.title AS work_title \
          FROM bookmarks b JOIN works w ON w.id = b.work_id \
-         WHERE b.account_id = ? AND w.library_id IN (",
+         WHERE b.account_id = ? AND ",
     );
-    push_placeholders(&mut sql, allowed.len());
-    sql.push_str(") ORDER BY b.created_at DESC, b.id DESC LIMIT ?");
+    push_library_acl(&mut sql, &allowed);
+    sql.push_str(" ORDER BY b.created_at DESC, b.id DESC LIMIT ?");
     let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(&session.account.id);
     for library_id in &allowed {
         query = query.bind(library_id);

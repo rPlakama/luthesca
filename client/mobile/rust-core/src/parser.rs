@@ -114,7 +114,13 @@ struct InlineStyle {
 
 impl InlineStyle {
     fn is_styled(self) -> bool {
-        self.bold || self.italic || self.underline || self.strike || self.mono || self.sup || self.sub
+        self.bold
+            || self.italic
+            || self.underline
+            || self.strike
+            || self.mono
+            || self.sup
+            || self.sub
     }
 }
 
@@ -272,7 +278,12 @@ fn collect_descendant_images(el: ElementRef<'_>, base_url: &str, out: &mut Vec<(
         if let Some(child_ref) = ElementRef::wrap(child) {
             let tag = child_ref.value().name().to_ascii_lowercase();
             if tag == "img" {
-                if let Some(src) = child_ref.value().attr("src").map(str::trim).filter(|s| !s.is_empty()) {
+                if let Some(src) = child_ref
+                    .value()
+                    .attr("src")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
                     let alt = child_ref.value().attr("alt").unwrap_or("").to_string();
                     out.push((resolve_url(src, base_url), alt));
                 }
@@ -457,7 +468,12 @@ impl<'a> ParserState<'a> {
                 });
             }
             "img" => {
-                if let Some(src) = el.value().attr("src").map(str::trim).filter(|s| !s.is_empty()) {
+                if let Some(src) = el
+                    .value()
+                    .attr("src")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
                     let block_idx = self.claim_block_idx();
                     self.out.push(ParsedBlock {
                         kind: "image".to_string(),
@@ -490,9 +506,9 @@ impl<'a> ParserState<'a> {
             }
             "html" | "body" | "div" | "section" | "article" | "main" | "header" | "footer"
             | "figure" | "table" | "tbody" | "thead" | "tr" | "td" => {
-                let has_block_children = el.children().any(|c| {
-                    ElementRef::wrap(c).is_some_and(|r| is_block_tag(r.value().name()))
-                });
+                let has_block_children = el
+                    .children()
+                    .any(|c| ElementRef::wrap(c).is_some_and(|r| is_block_tag(r.value().name())));
                 if has_block_children || tag == "html" || tag == "body" {
                     for child in el.children() {
                         match child.value() {

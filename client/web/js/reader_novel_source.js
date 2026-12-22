@@ -174,17 +174,45 @@ export async function loadReaderChapter(reader, chapterIdx, { restore = false } 
   warmAdjacentChapters(reader, reader.chapterIdx);
 }
 
-function renderReaderProse(reader) {
-  const node = reader.prose;
+/**
+ * Applies the chapter's sanitized CSS without an inline `<style>` element: the
+ * shell CSP is `style-src 'self'`, which logs an inline-style violation for
+ * `<style>.textContent`. Constructable stylesheets are CSSOM and CSP-safe; the
+ * `<style>` tag remains only as a fallback for engines without them.
+ */
+export function applyChapterCss(reader) {
+  const css = reader.chapterCss || "";
+  if (typeof CSSStyleSheet === "function" && typeof document !== "undefined" && document.adoptedStyleSheets) {
+    try {
+      if (!reader.chapterSheet) reader.chapterSheet = new CSSStyleSheet();
+      reader.chapterSheet.replaceSync(css);
+      if (!document.adoptedStyleSheets.includes(reader.chapterSheet)) {
+        document.adoptedStyleSheets = [...document.adoptedStyleSheets, reader.chapterSheet];
+      }
+      return;
+    } catch { /* fall back to a <style> tag */ }
+  }
   let styleTag = reader.shell?.querySelector("#novel-chapter-style");
   if (!styleTag && reader.shell) {
     styleTag = document.createElement("style");
     styleTag.id = "novel-chapter-style";
     reader.shell.prepend(styleTag);
   }
-  if (styleTag) {
-    styleTag.textContent = reader.chapterCss || "";
+  if (styleTag) styleTag.textContent = css;
+}
+
+/** Removes any chapter stylesheet/tag owned by this reader instance. */
+export function detachChapterCss(reader) {
+  if (reader.chapterSheet && typeof document !== "undefined") {
+    try { document.adoptedStyleSheets = document.adoptedStyleSheets.filter((sheet) => sheet !== reader.chapterSheet); } catch { /* already gone */ }
   }
+  reader.chapterSheet = null;
+  try { reader.shell?.querySelector("#novel-chapter-style")?.remove(); } catch { /* already gone */ }
+}
+
+function renderReaderProse(reader) {
+  const node = reader.prose;
+  applyChapterCss(reader);
   clearNode(node);
   reader.wrappers = [];
   reader.blockNodes = [];

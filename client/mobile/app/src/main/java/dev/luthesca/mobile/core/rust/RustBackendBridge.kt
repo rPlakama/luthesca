@@ -50,13 +50,6 @@ object RustBackendBridge {
     ): String
 
     @JvmStatic
-    external fun nativeGetCachedChapter(
-        source: String,
-        workId: String,
-        chapterIdx: Int,
-    ): String?
-
-    @JvmStatic
     external fun nativeInvalidatePrefix(prefix: String): Long
 
     @JvmStatic

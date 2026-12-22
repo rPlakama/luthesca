@@ -20,10 +20,17 @@ const OWNED_SOURCE = [
   "client/web/css/views.css",
   "client/web/css/surfaces.css",
   "client/web/js/api.js",
+  "client/web/js/api_catalog.js",
+  "client/web/js/api_ao3.js",
+  "client/web/js/api_admin.js",
   "client/web/js/router.js",
   "client/web/js/shell.js",
   "client/web/js/app.js",
+  "client/web/js/components.js",
   "client/web/js/views/ui.js",
+  "client/web/js/views/theme.js",
+  "client/web/js/views/css_tokens.js",
+  "client/web/js/views/version.js",
   "client/web/js/views/wasm-client.js",
   "client/web/js/views/virtual-grid.js",
   "client/web/js/views/normalize.js",
@@ -32,7 +39,13 @@ const OWNED_SOURCE = [
   "client/web/js/views/shelf.js",
   "client/web/js/views/library.js",
   "client/web/js/views/series.js",
+  "client/web/js/views/work_detail_hero.js",
+  "client/web/js/views/series_detail.js",
+  "client/web/js/views/likes.js",
+  "client/web/js/views/translations.js",
   "client/web/js/views/reader.js",
+  "client/web/js/reader_edge_pull.js",
+  "client/web/js/worker_night.js",
   "client/web/js/views/search.js",
   "client/web/js/views/admin.js",
   "client/web/js/views/settings.js",
@@ -40,6 +53,15 @@ const OWNED_SOURCE = [
   "client/web/js/views/history.js",
   "client/web/js/views/notfound.js",
   "client/web/js/routes/index.js",
+  "client/web/css/ao3.css",
+  "client/web/css/ao3_hub.css",
+  "client/web/css/reader_edge_pull.css",
+  "client/web/tests/e2e-library-phase.mjs",
+  "client/web/tests/e2e-series-phase.mjs",
+  "client/web/tests/e2e-library-separation.mjs",
+  "client/web/tests/e2e-admin-libraries.mjs",
+  "client/web/tests/e2e-fixture_handlers.mjs",
+  "client/web/tests/reader_novel_shell_phase.mjs",
   "client/web/tests/shell-e2e.mjs",
   "client/web/tests/e2e-phases.mjs",
   "client/web/tests/e2e-fixture.mjs",
@@ -74,10 +96,12 @@ export async function checkSourceHygiene(check) {
     /<html[^>]*data-theme="(dark|light)"/.test(indexHtml) && /<script type="module" src="\/js\/app\.js">/.test(indexHtml),
   );
 
-  // Admin console client was split into api_admin.js for the LOC ceiling; the
-  // endpoint coverage audit must read both modules as one API layer.
-  const apiSource = `${await readFile(path.join(repoRoot, "client/web/js/api.js"), "utf8")}\n`
-    + `${await readFile(path.join(repoRoot, "client/web/js/api_admin.js"), "utf8")}`;
+  // The API layer was split into core/catalog/AO3/admin modules for the LOC
+  // ceiling; the endpoint coverage audit must read all of them as one layer.
+  const apiModules = ["api.js", "api_catalog.js", "api_ao3.js", "api_admin.js"];
+  const apiSource = (await Promise.all(
+    apiModules.map((name) => readFile(path.join(repoRoot, "client/web/js", name), "utf8")),
+  )).join("\n");
   const endpoints = [
     "/setup", "/auth/login", "/auth/logout", "/auth/me", "/libraries", "/works",
     "/progress/", "/bookmarks", "/collections", "/prefs", "/search",

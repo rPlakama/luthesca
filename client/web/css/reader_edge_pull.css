@@ -1,0 +1,145 @@
+/* ==========================================================================
+   Luthesca — Shared Material You 3 Expressive Stretchy Chapter Edge Pull
+   --------------------------------------------------------------------------
+   Reused across Local Novel, AO3, Manga (Single/Double/Webtoon), and PDF
+   fallback readers. Token-only M3 color roles (solid tonal hierarchy, zero
+   blur/glassmorphism, zero arbitrary hex) with full reduced-motion support.
+   ========================================================================== */
+
+.reader-edge-pull {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 60;
+  overflow: hidden;
+  contain: layout style;
+}
+
+.reader-edge-pull__live {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.reader-edge-pull__pill {
+  position: absolute;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0;
+  min-width: 48px;
+  min-height: 48px;
+  padding: 12px;
+  background-color: var(--md-sys-color-surface-container-high);
+  color: var(--md-sys-color-on-surface);
+  box-shadow: var(--md-sys-elevation-2);
+  border-radius: var(--md-sys-shape-full);
+  opacity: 0;
+  will-change: transform, opacity;
+  transition:
+    background-color var(--md-sys-motion-quick) var(--md-sys-motion-easing-emphasized),
+    color var(--md-sys-motion-quick) var(--md-sys-motion-easing-emphasized),
+    box-shadow var(--md-sys-motion-quick) var(--md-sys-motion-easing-emphasized),
+    border-radius var(--md-sys-motion-quick) var(--md-sys-motion-easing-emphasized),
+    padding var(--md-sys-motion-quick) var(--md-sys-motion-easing-emphasized),
+    gap var(--md-sys-motion-quick) var(--md-sys-motion-easing-emphasized);
+}
+
+.reader-edge-pull__pill[data-armed="true"] {
+  background-color: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+  box-shadow: var(--md-sys-elevation-3);
+  border-radius: var(--md-sys-shape-full);
+}
+
+.reader-edge-pull__pill[data-muted="true"] {
+  background-color: var(--md-sys-color-surface-container);
+  color: var(--md-sys-color-on-surface-variant);
+  box-shadow: var(--md-sys-elevation-1);
+}
+
+.reader-edge-pull__pill[data-has-label="true"] {
+  gap: 6px;
+  padding: 12px 16px;
+}
+
+/* Edge anchoring & asymmetric predictive-back teardrop silhouette */
+.reader-edge-pull__pill[data-edge="start"] {
+  top: 50%;
+  left: 8px;
+  transform-origin: 0% 50%;
+  border-top-left-radius: 16px;
+  border-bottom-left-radius: 16px;
+}
+
+.reader-edge-pull__pill[data-edge="end"] {
+  top: 50%;
+  right: 8px;
+  flex-direction: row-reverse;
+  transform-origin: 100% 50%;
+  border-top-right-radius: 16px;
+  border-bottom-right-radius: 16px;
+}
+
+.reader-edge-pull__pill[data-edge="top"] {
+  top: calc(env(safe-area-inset-top, 0px) + 16px);
+  left: 50%;
+  transform-origin: 50% 0%;
+  border-top-left-radius: 16px;
+  border-top-right-radius: 16px;
+}
+
+.reader-edge-pull__pill[data-edge="bottom"] {
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 20px);
+  left: 50%;
+  transform-origin: 50% 100%;
+  border-bottom-left-radius: 16px;
+  border-bottom-right-radius: 16px;
+}
+
+.reader-edge-pull__pill[data-armed="true"][data-edge] {
+  border-radius: var(--md-sys-shape-full);
+}
+
+.reader-edge-pull__icon {
+  width: 22px;
+  height: 22px;
+  flex: 0 0 auto;
+  display: block;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.1;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  will-change: transform;
+}
+
+.reader-edge-pull__label {
+  font: var(--md-sys-typescale-label-large);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 0;
+  opacity: 0;
+  transition:
+    max-width var(--md-sys-motion-standard) var(--md-sys-motion-easing-emphasized),
+    opacity var(--md-sys-motion-quick) var(--md-sys-motion-easing-standard);
+}
+
+.reader-edge-pull__pill[data-has-label="true"] .reader-edge-pull__label {
+  max-width: 180px;
+}
+
+.reader-edge-pull__pill[data-armed="true"] .reader-edge-pull__label {
+  font-weight: 600;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reader-edge-pull__pill,
+  .reader-edge-pull__label {
+    transition: opacity var(--md-sys-motion-duration-short2) linear;
+  }
+}

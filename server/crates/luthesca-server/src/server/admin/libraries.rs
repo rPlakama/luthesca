@@ -43,7 +43,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
 
-use super::is_unique_violation;
+use crate::db::is_unique_violation;
 use crate::server::auth::Admin;
 use crate::server::catalog::push_placeholders;
 use crate::server::services::Services;
@@ -204,7 +204,7 @@ async fn create_library(
     {
         return Err(ApiError::LibraryExists);
     }
-    let paths = canonicalize_paths(&state, &entries)?;
+    let paths = canonicalize_paths(&state, &entries).await?;
     let id = match requested_id {
         Some(id) => id,
         None => derive_unique_id(&state, &name).await?,
@@ -265,7 +265,7 @@ async fn update_library(
     let paths = match request.paths.as_deref() {
         Some(raw_paths) => {
             let entries = validate_path_entries(raw_paths)?;
-            Some(canonicalize_paths(&state, &entries)?)
+            Some(canonicalize_paths(&state, &entries).await?)
         }
         None => None,
     };
@@ -381,6 +381,11 @@ async fn delete_library(
         .execute(&mut *transaction)
         .await
         .map_err(|error| ApiError::database("clear library search rows", error))?;
+    sqlx::query("DELETE FROM series_search WHERE library_id = ?1")
+        .bind(&library_id)
+        .execute(&mut *transaction)
+        .await
+        .map_err(|error| ApiError::database("clear library series search rows", error))?;
     let deleted = sqlx::query("DELETE FROM library_roots WHERE id = ?1")
         .bind(&library_id)
         .execute(&mut *transaction)
@@ -630,8 +635,32 @@ fn validate_path_entries(raw_paths: &[String]) -> Result<Vec<String>, ApiError> 
 /// Filesystem validation for the (already shape-checked) path entries:
 /// existence, directory type, readability, canonical form, uniqueness after
 /// resolution and the server-state directory denylist.
-fn canonicalize_paths(state: &AppState, entries: &[String]) -> Result<Vec<String>, ApiError> {
-    let forbidden = forbidden_roots(state);
+///
+/// All synchronous filesystem work (`canonicalize`, `is_dir`, `read_dir`) runs
+/// on the blocking pool so a slow/hung mount never stalls a Tokio worker.
+async fn canonicalize_paths(state: &AppState, entries: &[String]) -> Result<Vec<String>, ApiError> {
+    let configured = vec![
+        state.config.storage.data_dir.clone(),
+        state.config.storage.cache_dir.clone(),
+        state.config.storage.covers_dir.clone(),
+    ];
+    let entries = entries.to_vec();
+    tokio::task::spawn_blocking(move || {
+        let forbidden = forbidden_roots(&configured);
+        canonicalize_paths_blocking(&forbidden, &entries)
+    })
+    .await
+    .map_err(|error| {
+        tracing::error!(%error, "library path validation task failed");
+        ApiError::Internal
+    })?
+}
+
+/// Blocking half of [`canonicalize_paths`]; runs on the blocking pool.
+fn canonicalize_paths_blocking(
+    forbidden: &[PathBuf],
+    entries: &[String],
+) -> Result<Vec<String>, ApiError> {
     let filesystem_root = Path::new("/");
     let mut seen = HashSet::with_capacity(entries.len());
     let mut canonical_paths = Vec::with_capacity(entries.len());
@@ -682,13 +711,9 @@ fn canonicalize_paths(state: &AppState, entries: &[String]) -> Result<Vec<String
 /// configured spelling (covers a directory that does not exist yet) are
 /// collected; [`Path::starts_with`] is component-wise, so
 /// `/var/lib/luthesca2` is not mistaken for `/var/lib/luthesca`.
-fn forbidden_roots(state: &AppState) -> Vec<PathBuf> {
+fn forbidden_roots(configured: &[PathBuf]) -> Vec<PathBuf> {
     let mut roots = Vec::with_capacity(6);
-    for configured in [
-        &state.config.storage.data_dir,
-        &state.config.storage.cache_dir,
-        &state.config.storage.covers_dir,
-    ] {
+    for configured in configured {
         if let Ok(canonical) = std::fs::canonicalize(configured) {
             roots.push(canonical);
         }

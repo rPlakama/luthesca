@@ -11,10 +11,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ColorFilter
 import dev.luthesca.mobile.core.auth.MangaReaderPrefs
 import dev.luthesca.mobile.feature.reader.manga.model.ViewerItem
+import dev.luthesca.mobile.feature.reader.shared.ChapterEdgePullState
+import dev.luthesca.mobile.feature.reader.shared.ChapterPullDirection
+import dev.luthesca.mobile.feature.reader.shared.ChapterPullTarget
 
 /**
  * Applied strictly to page images (grayscale / invert), never to HUD, loading indicators,
- * or chapter transition cards — matching Mihon's `LocalPageColorFilter`.
+ * or chapter transition overlays — matching Mihon's `LocalPageColorFilter`.
  */
 val LocalPageColorFilter = compositionLocalOf<ColorFilter?> { null }
 
@@ -30,10 +33,13 @@ interface MangaViewer {
         items: List<ViewerItem>,
         initialPageIndex: Int,
         prefs: MangaReaderPrefs,
+        pullState: ChapterEdgePullState,
+        prevTarget: ChapterPullTarget,
+        nextTarget: ChapterPullTarget,
         onPageChanged: (Int) -> Unit,
         onTapNormalized: (Float, Float) -> Unit,
         onRetryPage: (Int) -> Unit,
-        onOpenNeighborWork: (String) -> Unit,
+        onCommitChapterPull: (ChapterPullDirection) -> Unit,
         modifier: Modifier,
     )
 

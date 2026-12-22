@@ -307,6 +307,12 @@ html.manga-reader-open body {
   color: var(--_on-surface-variant);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+  /* U6-02: the jump-to-page counter is a button and keeps the 48 px target. */
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 48px;
+  min-block-size: 48px;
 }
 
 .manga-reader__mode {

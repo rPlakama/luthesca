@@ -38,7 +38,7 @@ use std::sync::Arc;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Extension, Path as AxumPath, Query, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::get;
 use serde::Deserialize;
@@ -46,6 +46,7 @@ use serde::Deserialize;
 use super::ApiError;
 use super::AppState;
 use super::auth::Authenticated;
+use super::byte_range::{ByteRangeRequest, parse_byte_range};
 use super::catalog::{WorkAccess, load_work};
 use super::chapter_cache;
 use super::services::{Services, decode, decode_opt, if_none_match_matches, is_safe_cache_file};
@@ -268,7 +269,7 @@ struct PageQuery {
     /// Requested long-edge pixel target for PDF/XPS/… rendering (`u32` or `"raw"`).
     max_edge: Option<String>,
     /// Optional work version (`fs_mtime_ns`) for cache-busting.
-    #[allow(
+    #[expect(
         dead_code,
         reason = "query param consumed by HTTP caches for URL uniqueness"
     )]
@@ -566,7 +567,7 @@ async fn work_chapter(
         })?;
     let record = work_record(&work);
     let cached = chapter_cache::load_or_read(
-        &state.databases.media,
+        &state.databases,
         &adapter,
         &record,
         chapter_idx,
@@ -685,14 +686,9 @@ fn accept_header(headers: &HeaderMap) -> Option<&str> {
         .and_then(|value| value.to_str().ok())
 }
 
-/// Inserts one response header, logging but never failing on invalid values.
+/// Thin adapter over the shared [`super::reader_extra::set_header`] helper.
 fn insert_header(response: &mut Response, name: header::HeaderName, value: &str) {
-    match HeaderValue::from_str(value) {
-        Ok(value) => {
-            response.headers_mut().insert(name, value);
-        }
-        Err(error) => tracing::error!(%error, header = ?name, "invalid response header value"),
-    }
+    super::reader_extra::set_header(response.headers_mut(), name, value);
 }
 
 /// Inserts a batch of response headers.
@@ -720,56 +716,25 @@ enum RangeResult {
     Unsatisfiable,
 }
 
-/// Parses the request `Range` header for a representation of `len` bytes.
+/// Adapts the shared [`parse_byte_range`] parser to in-memory `usize` lengths.
 ///
 /// Only a single `bytes=` range is honoured (that is all the readers request);
-/// malformed or multi-range requests fall back to the full representation.
+/// malformed, multi-range and out-of-bounds requests answer `416`, exactly like
+/// the streamed raw-file handler.
 fn range_from_headers(headers: &HeaderMap, len: usize) -> RangeResult {
-    let Some(raw) = headers
+    let raw = headers
         .get(header::RANGE)
-        .and_then(|value| value.to_str().ok())
-    else {
-        return RangeResult::Full;
-    };
-    let Some(spec) = raw.trim().strip_prefix("bytes=") else {
-        return RangeResult::Full;
-    };
-    let spec = spec.trim();
-    if spec.contains(',') || len == 0 {
-        return RangeResult::Full;
-    }
-    let Some((start, end)) = spec.split_once('-') else {
-        return RangeResult::Full;
-    };
-    let (start, end) = (start.trim(), end.trim());
-    if start.is_empty() {
-        // Suffix range: the last `end` bytes.
-        let Ok(suffix) = end.parse::<usize>() else {
-            return RangeResult::Full;
-        };
-        if suffix == 0 {
-            return RangeResult::Unsatisfiable;
+        .and_then(|value| value.to_str().ok());
+    match parse_byte_range(raw, u64::try_from(len).unwrap_or(u64::MAX)) {
+        ByteRangeRequest::Full => RangeResult::Full,
+        ByteRangeRequest::Partial { start, end } => {
+            let (Ok(start), Ok(end)) = (usize::try_from(start), usize::try_from(end)) else {
+                return RangeResult::Unsatisfiable;
+            };
+            RangeResult::Partial(ByteRange { start, end })
         }
-        let start = len.saturating_sub(suffix);
-        return RangeResult::Partial(ByteRange {
-            start,
-            end: len - 1,
-        });
+        ByteRangeRequest::Unsatisfiable => RangeResult::Unsatisfiable,
     }
-    let Ok(start) = start.parse::<usize>() else {
-        return RangeResult::Full;
-    };
-    if start >= len {
-        return RangeResult::Unsatisfiable;
-    }
-    let end = match end.parse::<usize>() {
-        Ok(end) => end.min(len - 1),
-        Err(_) => len - 1,
-    };
-    if end < start {
-        return RangeResult::Unsatisfiable;
-    }
-    RangeResult::Partial(ByteRange { start, end })
 }
 
 /// Reads one cache file through a canonicalized, traversal-checked path.

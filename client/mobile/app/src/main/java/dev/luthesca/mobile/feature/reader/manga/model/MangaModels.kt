@@ -1,6 +1,7 @@
 package dev.luthesca.mobile.feature.reader.manga.model
 
-import dev.luthesca.mobile.core.network.dto.NeighborWorkDto
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.Stable
 import dev.luthesca.mobile.core.network.dto.PageDimDto
 import dev.luthesca.mobile.core.network.dto.PageManifestDto
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -46,6 +47,7 @@ enum class ZoomStartPosition(val label: String) {
     CENTER("Center"),
 }
 
+@Immutable
 sealed interface PageLoadState {
     data object Queue : PageLoadState
     data class Loading(val progress: Float = 0f) : PageLoadState
@@ -53,6 +55,12 @@ sealed interface PageLoadState {
     data class Error(val message: String) : PageLoadState
 }
 
+/**
+ * Stable handle for one page of a work. Its public fields never change after load; the only
+ * mutable piece is [state], an identity-stable [MutableStateFlow] observed by the page slot views
+ * (so Compose can treat page lists as stable without observing the flow in composition).
+ */
+@Stable
 class MangaPage(
     val index: Int,
     val width: Int,
@@ -74,44 +82,51 @@ class MangaPage(
     }
 }
 
-sealed interface WorkTransition {
-    val currentTitle: String
-
-    data class Prev(
-        override val currentTitle: String,
-        val prevWork: NeighborWorkDto?,
-    ) : WorkTransition
-
-    data class Next(
-        override val currentTitle: String,
-        val nextWork: NeighborWorkDto?,
-    ) : WorkTransition
-}
-
+@Immutable
 sealed interface ViewerItem {
     data class SinglePage(val page: MangaPage) : ViewerItem
     data class SpreadPage(val first: MangaPage, val second: MangaPage) : ViewerItem
-    data class Transition(val transition: WorkTransition) : ViewerItem
+}
+
+/**
+ * Structural content comparison for viewer item lists, independent of list identity.
+ *
+ * [SinglePage]/[SpreadPage] are data classes and [MangaPage] equality is identity, so this compares
+ * the page grouping/order (spreads, RTL reversal, page replacement) without allocating a second
+ * list; used by both viewers instead of an identity-only `!==` check (which missed same-size dataset
+ * updates) or a naive size-only check (which missed reorder/spread changes).
+ */
+fun viewerItemsSameContent(previous: List<ViewerItem>, next: List<ViewerItem>): Boolean {
+    if (previous === next) return true
+    if (previous.size != next.size) return false
+    for (i in previous.indices) {
+        val a = previous[i]
+        val b = next[i]
+        if (a === b) continue
+        when {
+            a is ViewerItem.SinglePage && b is ViewerItem.SinglePage -> if (a.page !== b.page) return false
+            a is ViewerItem.SpreadPage && b is ViewerItem.SpreadPage -> {
+                if (a.first !== b.first || a.second !== b.second) return false
+            }
+            else -> return false
+        }
+    }
+    return true
 }
 
 /**
  * Builds the ordered list of [ViewerItem]s, honoring double-page pairings from Luthesca's
- * `/page-manifest` on wide screens and appending prev/next [WorkTransition] cards from `/neighbors`.
+ * `/page-manifest` on wide screens. Neighbor volume/chapter transitions are driven directly
+ * from the first and last pages by the shared M3 stretchy edge-pull overlay.
  */
 fun buildViewerItems(
     pages: List<MangaPage>,
     manifest: PageManifestDto,
-    workTitle: String,
-    prevWork: NeighborWorkDto?,
-    nextWork: NeighborWorkDto?,
     useSpreads: Boolean,
     coverAlone: Boolean,
     isRtl: Boolean,
 ): List<ViewerItem> {
     val items = mutableListOf<ViewerItem>()
-    if (prevWork != null) {
-        items += ViewerItem.Transition(WorkTransition.Prev(workTitle, prevWork))
-    }
 
     if (useSpreads) {
         val pairs = if (coverAlone) manifest.doublePairsCoverAlone else manifest.doublePairsNoCover
@@ -139,6 +154,5 @@ fun buildViewerItems(
         pages.forEach { items += ViewerItem.SinglePage(it) }
     }
 
-    items += ViewerItem.Transition(WorkTransition.Next(workTitle, nextWork))
     return items
 }

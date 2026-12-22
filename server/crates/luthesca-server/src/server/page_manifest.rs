@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::{Arc, LazyLock};
 
 use axum::extract::{Extension, Path as AxumPath, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Json, Response};
 use flate2::read::DeflateDecoder;
 use serde::Serialize;
@@ -21,10 +21,11 @@ use super::ApiError;
 use super::AppState;
 use super::auth::Authenticated;
 use super::catalog::load_work;
+use super::reader_extra::set_header;
 use super::services::{Services, if_none_match_matches};
+use crate::formats::RenderPipeline;
 use crate::formats::archives::{ArchiveKind, EntryCompression, probe as probe_archive};
 use crate::formats::images::{ImageDirAdapter, probe_dimensions, sniff_image_mime};
-use crate::formats::{AcceptCaps, RenderPipeline};
 use crate::util::Singleflight;
 
 /// Maximum header bytes read per page when probing dimensions.
@@ -111,12 +112,13 @@ pub(crate) async fn work_page_manifest(
     let cache_control = "private, max-age=86400";
     if if_none_match_matches(&headers, &etag) {
         let mut resp = StatusCode::NOT_MODIFIED.into_response();
-        apply_cache_headers(&mut resp, &etag, cache_control);
+        set_header(resp.headers_mut(), header::ETAG, &etag);
+        set_header(resp.headers_mut(), header::CACHE_CONTROL, cache_control);
         return Ok(resp);
     }
 
     let cached = load_or_probe_manifest(
-        &state.databases.media,
+        &state.databases,
         &services,
         &work_id,
         &work.format,
@@ -140,24 +142,22 @@ pub(crate) async fn work_page_manifest(
         double_pairs_no_cover,
     })
     .into_response();
-    apply_cache_headers(&mut resp, &etag, cache_control);
-    if let Ok(v) = HeaderValue::from_str(&format!(
-        "total;dur={:.2}",
-        started.elapsed().as_secs_f64() * 1000.0
-    )) {
-        let _ = resp
-            .headers_mut()
-            .insert(header::HeaderName::from_static("server-timing"), v);
-    }
+    set_header(resp.headers_mut(), header::ETAG, &etag);
+    set_header(resp.headers_mut(), header::CACHE_CONTROL, cache_control);
+    set_header(
+        resp.headers_mut(),
+        header::HeaderName::from_static("server-timing"),
+        &format!("total;dur={:.2}", started.elapsed().as_secs_f64() * 1000.0),
+    );
     Ok(resp)
 }
 
-#[allow(
+#[expect(
     clippy::too_many_arguments,
     reason = "manifest loader needs pool, services, work metadata and version"
 )]
 async fn load_or_probe_manifest(
-    media_pool: &sqlx::sqlite::SqlitePool,
+    databases: &crate::db::Databases,
     services: &Arc<Services>,
     work_id: &str,
     format: &str,
@@ -166,14 +166,20 @@ async fn load_or_probe_manifest(
     fs_size: i64,
     expected_pages: u32,
 ) -> Result<ManifestCached, ApiError> {
-    if let Ok(Some(hit)) =
-        load_from_db(media_pool, work_id, fs_mtime_ns, fs_size, expected_pages).await
+    if let Ok(Some(hit)) = load_from_db(
+        &databases.media,
+        work_id,
+        fs_mtime_ns,
+        fs_size,
+        expected_pages,
+    )
+    .await
     {
         return Ok(hit);
     }
 
     let key = (work_id.to_owned(), fs_mtime_ns, fs_size);
-    let pool = media_pool.clone();
+    let databases = databases.clone();
     let services = Arc::clone(services);
     let work_id_owned = work_id.to_owned();
     let format_owned = format.to_owned();
@@ -181,26 +187,50 @@ async fn load_or_probe_manifest(
 
     MANIFEST_FLIGHT
         .do_work(key, move || async move {
-            if let Ok(Some(hit)) =
-                load_from_db(&pool, &work_id_owned, fs_mtime_ns, fs_size, expected_pages).await
+            if let Ok(Some(hit)) = load_from_db(
+                &databases.media,
+                &work_id_owned,
+                fs_mtime_ns,
+                fs_size,
+                expected_pages,
+            )
+            .await
             {
                 return Ok::<_, String>(hit);
             }
-            let path_for_probe = path_owned.clone();
-            let fmt_for_probe = format_owned.clone();
-            let probed = tokio::task::spawn_blocking(move || {
-                probe_manifest_blocking(&path_for_probe, &fmt_for_probe, expected_pages)
-            })
-            .await
-            .map_err(|e| e.to_string())?;
-            let manifest = match probed {
-                Ok(m) => m,
-                Err(_) if format_owned == "pdf" || format_owned == "xps" => {
-                    probe_mupdf_fallback(&services, &path_owned, expected_pages).await
-                }
-                Err(err) => return Err(err),
+            let manifest = if matches!(format_owned.as_str(), "pdf" | "xps" | "oxps") {
+                probe_mupdf_manifest(&services, &path_owned, expected_pages).await
+            } else {
+                let path_for_probe = path_owned.clone();
+                let fmt_for_probe = format_owned.clone();
+                tokio::task::spawn_blocking(move || {
+                    probe_manifest_blocking(&path_for_probe, &fmt_for_probe, expected_pages)
+                })
+                .await
+                .map_err(|e| e.to_string())??
             };
-            let _ = save_to_db(&pool, &work_id_owned, fs_mtime_ns, fs_size, &manifest).await;
+            match save_to_db(
+                &databases.media,
+                &work_id_owned,
+                fs_mtime_ns,
+                fs_size,
+                &manifest,
+            )
+            .await
+            {
+                Ok(()) => {
+                    // The manifest cache is a committed media.db write; advance
+                    // the write epoch so the batched fsync checkpointer covers it.
+                    databases.bump_write_epoch();
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        %error,
+                        work_id = %work_id_owned,
+                        "failed to persist page manifest cache"
+                    );
+                }
+            }
             Ok(manifest)
         })
         .await
@@ -210,30 +240,57 @@ async fn load_or_probe_manifest(
         })
 }
 
-async fn probe_mupdf_fallback(
+/// Builds page entries from MuPDF media-box dimensions.
+///
+/// Pages beyond the probed list (or with a missing media box) fall back to
+/// zero-sized placeholders so the manifest still matches `work.page_count`.
+fn pages_from_dimensions(dims: &[(u32, u32)], expected_pages: u32) -> Vec<PageDim> {
+    let total = if expected_pages > 0 {
+        expected_pages
+    } else {
+        u32::try_from(dims.len()).unwrap_or(u32::MAX)
+    };
+    (0..total)
+        .map(|idx| {
+            let (width, height) = dims.get(idx as usize).copied().unwrap_or((0, 0));
+            PageDim {
+                idx,
+                width,
+                height,
+                is_wide: is_wide_page(width, height),
+                mime: if width > 0 && height > 0 {
+                    "image/webp".to_owned()
+                } else {
+                    String::new()
+                },
+            }
+        })
+        .collect()
+}
+
+/// Probes PDF/XPS page boxes through the MuPDF worker without rasterizing.
+///
+/// Falls back to placeholder entries when MuPDF is unavailable or the document
+/// cannot be opened, preserving the old "manifest still answers" behavior for
+/// malformed files.
+async fn probe_mupdf_manifest(
     services: &Arc<Services>,
     path: &Path,
     expected_pages: u32,
 ) -> ManifestCached {
-    let mut pages = Vec::with_capacity(expected_pages as usize);
+    let mut dims = Vec::new();
     if let Some(mupdf) = services.mupdf.as_ref() {
-        for idx in 0..expected_pages {
-            if let Ok(payload) = mupdf
-                .render_page_at(path, idx, 256, &AcceptCaps::browser())
-                .await
-            {
-                pages.push(PageDim {
-                    idx,
-                    width: payload.width,
-                    height: payload.height,
-                    is_wide: is_wide_page(payload.width, payload.height),
-                    mime: payload.mime,
-                });
-            }
+        match mupdf.page_dimensions(path, expected_pages).await {
+            Ok(probed) => dims = probed,
+            Err(error) => tracing::warn!(
+                %error,
+                path = %path.display(),
+                "mupdf page box probe failed; using placeholder manifest dimensions"
+            ),
         }
     }
     ManifestCached {
-        pages,
+        pages: pages_from_dimensions(&dims, expected_pages),
         reading_direction: "ltr".to_owned(),
     }
 }
@@ -246,21 +303,10 @@ fn probe_manifest_blocking(
     match format {
         "cbz" | "cbt" | "cbr" | "cb7" => probe_archive_dimensions(path),
         "img_dir" => probe_img_dir_dimensions(path),
-        _ => {
-            let pages = (0..expected_pages)
-                .map(|idx| PageDim {
-                    idx,
-                    width: 0,
-                    height: 0,
-                    is_wide: false,
-                    mime: String::new(),
-                })
-                .collect();
-            Ok(ManifestCached {
-                pages,
-                reading_direction: "ltr".to_owned(),
-            })
-        }
+        _ => Ok(ManifestCached {
+            pages: pages_from_dimensions(&[], expected_pages),
+            reading_direction: "ltr".to_owned(),
+        }),
     }
 }
 
@@ -458,22 +504,25 @@ async fn save_to_db(
     manifest: &ManifestCached,
 ) -> anyhow::Result<()> {
     let mut tx = pool.begin().await?;
-    for page in &manifest.pages {
-        sqlx::query(
-            "INSERT OR REPLACE INTO archive_entries \
-             (work_id, page_idx, chapter_idx, entry_name, width, height, byte_size, fs_mtime_ns, fs_size, mime, is_wide) \
-             VALUES (?1, ?2, 1, '', ?3, ?4, 0, ?5, ?6, ?7, ?8)",
-        )
-        .bind(work_id)
-        .bind(i64::from(page.idx))
-        .bind(i64::from(page.width))
-        .bind(i64::from(page.height))
-        .bind(fs_mtime_ns)
-        .bind(fs_size)
-        .bind(&page.mime)
-        .bind(i64::from(u8::from(page.is_wide)))
-        .execute(&mut *tx)
-        .await?;
+    const INSERT: &str = "INSERT OR REPLACE INTO archive_entries \
+         (work_id, page_idx, chapter_idx, entry_name, width, height, byte_size, fs_mtime_ns, fs_size, mime, is_wide) ";
+    for chunk in manifest.pages.chunks(crate::db::INSERT_BATCH) {
+        let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(INSERT);
+        query.push_values(chunk, |mut values, page| {
+            values
+                .push_bind(work_id)
+                .push_bind(i64::from(page.idx))
+                .push_bind(1_i64)
+                .push_bind("")
+                .push_bind(i64::from(page.width))
+                .push_bind(i64::from(page.height))
+                .push_bind(0_i64)
+                .push_bind(fs_mtime_ns)
+                .push_bind(fs_size)
+                .push_bind(&page.mime)
+                .push_bind(i64::from(u8::from(page.is_wide)));
+        });
+        query.build().execute(&mut *tx).await?;
     }
     let meta_key = format!("dir:{work_id}:{fs_mtime_ns}:{fs_size}");
     sqlx::query("INSERT OR REPLACE INTO media_meta (key, value) VALUES (?1, ?2)")
@@ -483,15 +532,6 @@ async fn save_to_db(
         .await?;
     tx.commit().await?;
     Ok(())
-}
-
-fn apply_cache_headers(response: &mut Response, etag: &str, cache_control: &str) {
-    if let Ok(v) = HeaderValue::from_str(etag) {
-        let _ = response.headers_mut().insert(header::ETAG, v);
-    }
-    if let Ok(v) = HeaderValue::from_str(cache_control) {
-        let _ = response.headers_mut().insert(header::CACHE_CONTROL, v);
-    }
 }
 
 #[cfg(test)]
@@ -506,6 +546,30 @@ mod tests {
             is_wide: is_wide_page(w, h),
             mime: "image/jpeg".to_owned(),
         }
+    }
+
+    #[test]
+    fn pages_from_dimensions_preserves_spreads_and_pads_to_expected_count() {
+        let pages = pages_from_dimensions(&[(612, 792), (2000, 1000)], 3);
+        assert_eq!(pages.len(), 3);
+        assert_eq!((pages[0].width, pages[0].height), (612, 792));
+        assert!(!pages[0].is_wide);
+        assert_eq!(pages[0].mime, "image/webp");
+        assert!(pages[1].is_wide, "wide media box is detected");
+        assert_eq!(pages[2].idx, 2);
+        assert_eq!((pages[2].width, pages[2].height), (0, 0));
+        assert!(pages[2].mime.is_empty());
+
+        // A zero expected count uses the probed length; an empty probe pads.
+        assert_eq!(pages_from_dimensions(&[(100, 200)], 0).len(), 1);
+        let padded = pages_from_dimensions(&[], 4);
+        assert_eq!(padded.len(), 4);
+        assert!(
+            padded
+                .iter()
+                .all(|page| page.width == 0 && page.height == 0)
+        );
+        assert!(padded.iter().all(|page| !page.is_wide));
     }
 
     #[test]
@@ -533,5 +597,75 @@ mod tests {
             vec![vec![0]]
         );
         assert!(compute_double_pairs(&[], true).is_empty());
+    }
+
+    async fn manifest_test_pool() -> sqlx::SqlitePool {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("in-memory media db");
+        sqlx::query(
+            "CREATE TABLE archive_entries (work_id TEXT NOT NULL, page_idx INTEGER NOT NULL, \
+             chapter_idx INTEGER NOT NULL DEFAULT 1, entry_name TEXT NOT NULL, width INTEGER, \
+             height INTEGER, byte_size INTEGER, fs_mtime_ns INTEGER NOT NULL DEFAULT 0, \
+             fs_size INTEGER NOT NULL DEFAULT 0, mime TEXT NOT NULL DEFAULT '', \
+             is_wide INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (work_id, page_idx))",
+        )
+        .execute(&pool)
+        .await
+        .expect("archive_entries schema");
+        sqlx::query("CREATE TABLE media_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            .execute(&pool)
+            .await
+            .expect("media_meta schema");
+        pool
+    }
+
+    #[tokio::test]
+    async fn save_and_load_manifest_batches_pages_beyond_one_insert_chunk() {
+        let pool = manifest_test_pool().await;
+        let dims: Vec<(u32, u32)> = (0..70)
+            .map(|idx| {
+                if idx % 10 == 3 {
+                    (2000, 1000)
+                } else {
+                    (1000, 1500)
+                }
+            })
+            .collect();
+        let manifest = ManifestCached {
+            pages: pages_from_dimensions(&dims, 70),
+            reading_direction: "rtl".to_owned(),
+        };
+        save_to_db(&pool, "work-batch", 111, 222, &manifest)
+            .await
+            .expect("save manifest");
+        let loaded = load_from_db(&pool, "work-batch", 111, 222, 70)
+            .await
+            .expect("load manifest")
+            .expect("cached manifest");
+        assert_eq!(loaded.pages.len(), 70);
+        assert_eq!(loaded.reading_direction, "rtl");
+        assert_eq!(
+            (loaded.pages[3].width, loaded.pages[3].height),
+            (2000, 1000)
+        );
+        assert!(loaded.pages[3].is_wide);
+        assert_eq!(loaded.pages[3].mime, "image/webp");
+        assert_eq!(loaded.pages[69].idx, 69);
+        // Version and page-count mismatches must be treated as cache misses.
+        assert!(
+            load_from_db(&pool, "work-batch", 999, 222, 70)
+                .await
+                .expect("version miss")
+                .is_none()
+        );
+        assert!(
+            load_from_db(&pool, "work-batch", 111, 222, 71)
+                .await
+                .expect("count miss")
+                .is_none()
+        );
     }
 }

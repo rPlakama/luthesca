@@ -55,17 +55,22 @@ pub(super) async fn finish_epub_reparse(
     media: &SqlitePool,
     full_scan: bool,
 ) {
-    let _ = sqlx::query("DELETE FROM chapter_cache")
+    if let Err(error) = sqlx::query("DELETE FROM chapter_cache")
         .execute(media)
-        .await;
-    if full_scan {
-        let _ = sqlx::query(
+        .await
+    {
+        tracing::warn!(%error, "failed to clear chapter_cache during EPUB reparse");
+    }
+    if full_scan
+        && let Err(error) = sqlx::query(
             "INSERT INTO meta (key, value) VALUES ('epub_toc_schema_rev', ?1) \
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         )
         .bind(EPUB_TOC_SCHEMA_REV)
         .execute(scan_write)
-        .await;
+        .await
+    {
+        tracing::warn!(%error, "failed to record the EPUB TOC schema revision");
     }
 }
 
@@ -142,6 +147,31 @@ pub(super) async fn backfill_series_orders(pool: &SqlitePool) -> Result<(), sqlx
     Ok(())
 }
 
+/// Canonicalizes configured root paths on the blocking pool (filesystem
+/// metadata must never stall the async runtime). Missing/unreadable roots are
+/// logged and skipped.
+pub(super) async fn canonicalize_roots(paths: &[PathBuf]) -> Vec<PathBuf> {
+    let owned = paths.to_vec();
+    tokio::task::spawn_blocking(move || {
+        owned
+            .into_iter()
+            .filter_map(|path| match std::fs::canonicalize(&path) {
+                Ok(canonical) => Some(canonical),
+                Err(error) => {
+                    tracing::warn!(
+                        %error,
+                        root = %path.display(),
+                        "library root cannot be canonicalized; it will be skipped"
+                    );
+                    None
+                }
+            })
+            .collect()
+    })
+    .await
+    .unwrap_or_default()
+}
+
 /// Canonicalizes every configured path across **all** enabled libraries so
 /// single-library scans still recognize nested child libraries (`B3`).
 ///
@@ -149,7 +179,7 @@ pub(super) async fn backfill_series_orders(pool: &SqlitePool) -> Result<(), sqlx
 /// inserted first so an explicit single-library re-home wins an exact-path tie,
 /// while strictly deeper nested child roots still keep ownership of their
 /// subtrees.
-pub(super) fn build_all_owners(
+pub(super) async fn build_all_owners(
     all_libraries: &[LibraryRow],
     target_library_id: Option<&str>,
 ) -> HashMap<PathBuf, RootOwner> {
@@ -163,10 +193,7 @@ pub(super) fn build_all_owners(
                 .filter(|lib| !target_library_id.is_some_and(|id| lib.id == id)),
         );
     for library in ordered {
-        for path in &library.paths {
-            let Ok(canonical) = std::fs::canonicalize(path) else {
-                continue;
-            };
+        for canonical in canonicalize_roots(&library.paths).await {
             owners
                 .entry(canonical)
                 .or_insert_with(|| (library.id.clone(), library.media_type.clone()));

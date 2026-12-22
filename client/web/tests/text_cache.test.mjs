@@ -591,7 +591,8 @@ const SCENARIOS = [
       const repeat = await cache.prefetch({ accountId, workId, chapterIdx: 0, count: 2 });
       eq(calls.length, callCount, 'cached prefetch performs no extra network calls');
       eq(repeat.results.filter((result) => result.source === 'cache').length, 2, 'cached prefetch reports cache hits');
-      const bounded = await cache.prefetch({ accountId, workId, chapterIdx: 3, count: 2, chapterCount: 5 });
+      // 1-based chapter contract (as used by the reader): chapters 1..chapterCount.
+      const bounded = await cache.prefetch({ accountId, workId, chapterIdx: 3, count: 2, chapterCount: 4 });
       eq(JSON.stringify(bounded.requested), '[4]', 'prefetch respects chapterCount bound (stops at last chapter)');
       const pagesResult = await cache.prefetch({
         accountId, workId, chapterIdx: 0, count: 2, renderPipeline: 'pages',

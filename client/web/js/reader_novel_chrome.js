@@ -283,11 +283,17 @@ export function syncHud(refs, { mode, pageIdx, pageCount, pct, hasPrevChapter = 
   refs.modeButton.setAttribute("aria-pressed", String(paginated));
   refs.modeButton.setAttribute("aria-label", paginated
     ? "Switch to continuous scroll mode" : "Switch to column paginated mode");
-  for (const node of [refs.prevPageButton, refs.nextPageButton, refs.pageLabel]) node.hidden = !paginated;
+  refs.pageLabel.hidden = !paginated;
   refs.percentLabel.hidden = paginated;
+  refs.prevPageButton.hidden = false;
+  refs.nextPageButton.hidden = false;
+  refs.prevPageButton.setAttribute("aria-label", paginated ? "Previous page" : "Previous chapter");
+  refs.prevPageButton.setAttribute("data-tooltip", paginated ? "Previous page" : "Previous chapter");
+  refs.nextPageButton.setAttribute("aria-label", paginated ? "Next page" : "Next chapter");
+  refs.nextPageButton.setAttribute("data-tooltip", paginated ? "Next page" : "Next chapter");
   refs.pageLabel.textContent = `${pageIdx + 1} / ${pageCount}`;
-  refs.prevPageButton.disabled = pageIdx <= 0 && !hasPrevChapter;
-  refs.nextPageButton.disabled = pageIdx >= pageCount - 1 && !hasNextChapter;
+  refs.prevPageButton.disabled = paginated ? (pageIdx <= 0 && !hasPrevChapter) : !hasPrevChapter;
+  refs.nextPageButton.disabled = paginated ? (pageIdx >= pageCount - 1 && !hasNextChapter) : !hasNextChapter;
   const percent = Math.round(clampPercent(pct) * 100);
   refs.percentLabel.textContent = `${percent}%`;
   refs.percentLabel.setAttribute("aria-valuenow", String(percent));
@@ -307,8 +313,8 @@ export function syncHeader(refs, { title, chapterIdx, chapterCount, chapterTitle
   // readable target exists in that direction (`null` from chapterNavigation).
   const hasPrevious = previousChapterIdx === undefined ? chapterIdx > 1 : previousChapterIdx !== null;
   const hasNext = nextChapterIdx === undefined ? chapterIdx < chapterCount : nextChapterIdx !== null;
-  refs.prevChapterButton.disabled = !hasPrevious;
-  refs.nextChapterButton.disabled = !hasNext;
+  if (refs.prevChapterButton) refs.prevChapterButton.disabled = !hasPrevious;
+  if (refs.nextChapterButton) refs.nextChapterButton.disabled = !hasNext;
 }
 
 /**
@@ -372,12 +378,14 @@ export function createReaderHandle(reader) {
           anchor: reader.currentAnchor(), preset: reader.typography.preset,
           typography: { ...reader.typography }, source: reader.source, offline: reader.offline,
           searching: reader.search.open, matchCount: reader.search.hits.length, matchIndex: reader.search.index,
-          workTitle: reader.work?.title ?? null,
+          workTitle: reader.work?.title ?? null, neighbors: reader.neighbors ?? null,
         };
       },
       setMode: (mode) => reader.setMode(mode),
       getMode: () => reader.mode,
       setChapter: (index) => reader.setChapter(index),
+      stepAdjacent: (delta, options) => reader.stepAdjacent(delta, options),
+      hasAdjacent: (delta) => reader.hasAdjacent(delta),
       goToPage: (page) => reader.goToPage(page),
       nextPage: () => reader.goToPage(reader.pageIdx + 1),
       previousPage: () => reader.goToPage(reader.pageIdx - 1),

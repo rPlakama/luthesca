@@ -12,24 +12,29 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Article
 import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CollectionsBookmark
 import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -46,6 +51,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -55,6 +61,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -66,16 +73,26 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dev.luthesca.mobile.core.auth.AppUiPrefs
 import dev.luthesca.mobile.core.auth.ServerCredentialsStore
 import dev.luthesca.mobile.core.network.LuthescaRepository
-import dev.luthesca.mobile.core.translation.TranslationMonitor
 import dev.luthesca.mobile.core.network.dto.CollectionDto
 import dev.luthesca.mobile.core.network.dto.CreateBookmarkRequest
-import dev.luthesca.mobile.core.network.dto.ProgressUpdateRequest
+import dev.luthesca.mobile.core.network.dto.PdfViewSupport
 import dev.luthesca.mobile.core.network.dto.WorkSummaryDto
+import dev.luthesca.mobile.core.network.dto.isChapterRead
+import dev.luthesca.mobile.core.network.dto.isWorkRead
+import dev.luthesca.mobile.core.translation.TranslationMonitor
 import dev.luthesca.mobile.ui.components.ErrorRetryState
 import dev.luthesca.mobile.ui.components.ExpandableDescription
 import dev.luthesca.mobile.ui.components.ExpressiveLoadingState
+import dev.luthesca.mobile.ui.components.ReadableWidthBox
 import dev.luthesca.mobile.ui.components.TagChipRow
-import dev.luthesca.mobile.ui.theme.LuthescaTheme
+import dev.luthesca.mobile.ui.components.TranslatedReadSplitButton
+import dev.luthesca.mobile.ui.components.runTranslationTrigger
+import dev.luthesca.mobile.ui.theme.CoverThemedContent
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -84,12 +101,13 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
+@Immutable
 data class WorkDetailUiState(
     val isLoading: Boolean = true,
     val error: String? = null,
     val work: WorkSummaryDto? = null,
     val liked: Boolean = false,
-    val collections: List<CollectionDto> = emptyList(),
+    val collections: ImmutableList<CollectionDto> = persistentListOf(),
     val message: String? = null,
 )
 
@@ -105,6 +123,13 @@ class WorkDetailViewModel @Inject constructor(
     val uiPrefsFlow = store.uiPrefsFlow
     val baseUrl: String get() = store.cachedUrl.orEmpty()
 
+    private var loadJob: Job? = null
+    private var progressJob: Job? = null
+    private var translationJob: Job? = null
+    private var likeJob: Job? = null
+    private var bookmarkJob: Job? = null
+    private var collectionJob: Job? = null
+
     init {
         viewModelScope.launch {
             translationMonitor.completedWorkIds.collect { finishedId ->
@@ -117,9 +142,10 @@ class WorkDetailViewModel @Inject constructor(
     }
 
     fun load(workId: String, forceRefresh: Boolean = true) {
-        viewModelScope.launch {
+        loadJob?.cancel()
+        loadJob = viewModelScope.launch {
             _state.update { it.copy(isLoading = it.work == null, error = null) }
-            runCatching {
+            try {
                 val workDef = async { repository.workDetail(workId, forceRefresh = forceRefresh) }
                 val likeDef = async { runCatching { repository.likeStatus(workId) }.getOrDefault(false) }
                 val colsDef = async { runCatching { repository.collections() }.getOrDefault(emptyList()) }
@@ -128,10 +154,12 @@ class WorkDetailViewModel @Inject constructor(
                         isLoading = false,
                         work = workDef.await(),
                         liked = likeDef.await(),
-                        collections = colsDef.await(),
+                        collections = colsDef.await().toImmutableList(),
                     )
                 }
-            }.onFailure { err ->
+            } catch (c: CancellationException) {
+                throw c
+            } catch (err: Exception) {
                 _state.update { it.copy(isLoading = false, error = repository.formatError(err)) }
             }
         }
@@ -140,18 +168,25 @@ class WorkDetailViewModel @Inject constructor(
     fun toggleLike() {
         val work = _state.value.work ?: return
         val next = !_state.value.liked
-        viewModelScope.launch {
-            runCatching { repository.setLiked(work.id, next) }
-                .onSuccess { res -> _state.update { it.copy(liked = res) } }
-                .onFailure { err -> _state.update { it.copy(message = repository.formatError(err)) } }
+        likeJob?.cancel()
+        likeJob = viewModelScope.launch {
+            try {
+                val res = repository.setLiked(work.id, next)
+                _state.update { it.copy(liked = res) }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (err: Exception) {
+                _state.update { it.copy(message = repository.formatError(err)) }
+            }
         }
     }
 
     fun addBookmark() {
         val work = _state.value.work ?: return
         val prog = work.progress
-        viewModelScope.launch {
-            runCatching {
+        bookmarkJob?.cancel()
+        bookmarkJob = viewModelScope.launch {
+            try {
                 repository.createBookmark(
                     CreateBookmarkRequest(
                         workId = work.id,
@@ -162,9 +197,10 @@ class WorkDetailViewModel @Inject constructor(
                         label = work.title.take(120),
                     ),
                 )
-            }.onSuccess {
                 _state.update { it.copy(message = "Bookmark saved") }
-            }.onFailure { err ->
+            } catch (c: CancellationException) {
+                throw c
+            } catch (err: Exception) {
                 _state.update { it.copy(message = repository.formatError(err)) }
             }
         }
@@ -172,21 +208,21 @@ class WorkDetailViewModel @Inject constructor(
 
     fun addToCollection(collectionId: String) {
         val work = _state.value.work ?: return
-        viewModelScope.launch {
-            runCatching {
+        collectionJob?.cancel()
+        collectionJob = viewModelScope.launch {
+            try {
                 val detail = repository.collectionDetail(collectionId)
                 val existingKeys = detail.items.map { it.collectionItemKey }
                 if (work.id in existingKeys) {
-                    return@runCatching false
+                    _state.update { it.copy(message = "Already in collection") }
+                } else {
+                    val updatedIds = (existingKeys + work.id).distinct()
+                    repository.updateCollection(collectionId, items = updatedIds)
+                    _state.update { it.copy(message = "Added to collection") }
                 }
-                val updatedIds = (existingKeys + work.id).distinct()
-                repository.updateCollection(collectionId, items = updatedIds)
-                true
-            }.onSuccess { added ->
-                _state.update {
-                    it.copy(message = if (added) "Added to collection" else "Already in collection")
-                }
-            }.onFailure { err ->
+            } catch (c: CancellationException) {
+                throw c
+            } catch (err: Exception) {
                 _state.update { it.copy(message = repository.formatError(err)) }
             }
         }
@@ -194,50 +230,57 @@ class WorkDetailViewModel @Inject constructor(
 
     fun markCompleted() {
         val work = _state.value.work ?: return
-        viewModelScope.launch {
-            runCatching {
-                repository.upsertProgress(
-                    work.id,
-                    ProgressUpdateRequest(
-                        chapterIdx = work.chapterCount.coerceAtLeast(1),
-                        pageIdx = (work.pageCount - 1).coerceAtLeast(0),
-                        pct = 1.0,
-                        completed = true,
-                        updatedAt = System.currentTimeMillis(),
-                    ),
-                )
-            }.onSuccess {
-                load(work.id)
-                _state.update { it.copy(message = "Marked completed") }
-            }.onFailure { err ->
-                _state.update { it.copy(message = repository.formatError(err)) }
-            }
+        runProgressWrite("Marked completed") { repository.markWorkRead(work) }
+    }
+
+    /**
+     * Bulk "mark read up to chapter": delegates to the shared repository boundary helper, which
+     * marks every chapter up to and including [chapterIdx] read and completes the work only when
+     * the boundary is the final chapter (matching Web's `setChapterReadBoundary`).
+     */
+    fun markReadUpTo(chapterIdx: Int) {
+        val work = _state.value.work ?: return
+        runProgressWrite("Marked read up to chapter ${chapterIdx.coerceAtLeast(1)}") {
+            repository.setChapterReadBoundary(
+                work = work,
+                chapters = work.chapters,
+                targetIdx = chapterIdx.coerceAtLeast(1),
+                markRead = true,
+            )
         }
     }
 
     fun clearProgress() {
         val work = _state.value.work ?: return
-        viewModelScope.launch {
-            runCatching { repository.clearProgress(work.id) }
-                .onSuccess {
-                    load(work.id)
-                    _state.update { it.copy(message = "Progress cleared") }
-                }
-                .onFailure { err ->
-                    _state.update { it.copy(message = repository.formatError(err)) }
-                }
+        runProgressWrite("Progress cleared") { repository.markWorkUnread(work.id) }
+    }
+
+    private fun runProgressWrite(successMessage: String, action: suspend () -> Unit) {
+        val work = _state.value.work ?: return
+        progressJob?.cancel()
+        progressJob = viewModelScope.launch {
+            try {
+                action()
+                load(work.id)
+                _state.update { it.copy(message = successMessage) }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (err: Exception) {
+                _state.update { it.copy(message = repository.formatError(err)) }
+            }
         }
     }
 
     fun startTranslation() {
         val work = _state.value.work ?: return
-        viewModelScope.launch {
-            runCatching { repository.translateLocalWork(work.id) }
-                .onSuccess {
-                    translationMonitor.trackStarted(work.title)
-                    _state.update { it.copy(message = "Translation started") }
-                }
-                .onFailure { err -> _state.update { it.copy(message = repository.formatError(err)) } }
+        translationJob?.cancel()
+        translationJob = viewModelScope.launch {
+            val msg = runTranslationTrigger(
+                repository = repository,
+                translationMonitor = translationMonitor,
+                title = work.title,
+            ) { repository.translateLocalWork(work.id) }
+            _state.update { it.copy(message = msg) }
         }
     }
 
@@ -271,13 +314,9 @@ fun WorkDetailScreen(
         viewModel.consumeMessage()
     }
 
-    val coverSeed = uiPrefs.effectiveSeedColor(state.work?.seedColor())
-
-    LuthescaTheme(
-        themeMode = uiPrefs.themeMode,
-        amoledDark = uiPrefs.amoledDark,
-        dynamicColor = uiPrefs.dynamicColor,
-        seedColor = coverSeed,
+    CoverThemedContent(
+        uiPrefs = uiPrefs,
+        coverSeed = state.work?.seedColor(),
     ) {
         Scaffold(
             snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -308,210 +347,329 @@ fun WorkDetailScreen(
 
                 state.work != null -> {
                     val work = state.work!!
-                    LazyColumn(
-                        contentPadding = PaddingValues(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                    val progress = work.progress
+                    val completed = isWorkRead(work)
+                    val currentChapter = progress?.chapterIdx ?: 0
+                    // PDF works support both fixed pages and reflowable text (synthetic 15-page
+                    // `Pages X–Y` chapters); the read actions below offer an explicit choice.
+                    val isPdf = PdfViewSupport.isPdf(work)
+
+                    ReadableWidthBox(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(innerPadding),
-                    ) {
-                        item(key = "hero", contentType = "hero") {
-                            Surface(
-                                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                shape = MaterialTheme.shapes.large,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                                    modifier = Modifier.padding(12.dp),
+                    ) { contentModifier ->
+                        LazyColumn(
+                            contentPadding = PaddingValues(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(16.dp),
+                            modifier = contentModifier,
+                        ) {
+                            item(key = "hero", contentType = "hero") {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    shape = MaterialTheme.shapes.large,
+                                    modifier = Modifier.fillMaxWidth(),
                                 ) {
-                                    AsyncImage(
-                                        model = work.resolveCoverUrl(viewModel.baseUrl, full = true),
-                                        contentDescription = work.title,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier
-                                            .width(124.dp)
-                                            .aspectRatio(2f / 3f)
-                                            .clip(MaterialTheme.shapes.medium),
-                                    )
-                                    Column(
-                                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                                        modifier = Modifier.weight(1f),
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                                        modifier = Modifier.padding(12.dp),
                                     ) {
-                                        val tr = work.translation
-                                        val displayTitle = tr?.title?.takeIf { it.isNotBlank() } ?: work.title
-                                        Text(displayTitle, style = MaterialTheme.typography.headlineSmall)
-                                        if (tr?.title != null && tr.title != work.title) {
-                                            Text(
-                                                text = work.title,
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                        }
-                                        if (tr?.hasTranslation == true) {
-                                            Text(
-                                                text = "Translated (${tr.targetLang.uppercase()}) • ${tr.translatedChapters.size} ch.",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.tertiary,
-                                            )
-                                        }
-                                        if (!work.author.isNullOrBlank()) {
-                                            Text(
-                                                text = work.author,
-                                                style = MaterialTheme.typography.titleSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                        }
-                                        if (!work.seriesId.isNullOrBlank() && !work.seriesTitle.isNullOrBlank()) {
-                                            TextButton(
-                                                onClick = { onOpenSeries(work.seriesId) },
-                                                contentPadding = PaddingValues(0.dp),
-                                            ) {
-                                                Text("Series: ${work.seriesTitle}")
-                                            }
-                                        }
-                                        Text(
-                                            text = buildString {
-                                                append(work.mediaType.uppercase())
-                                                if (work.format.isNotBlank()) append(" • ${work.format.uppercase()}")
-                                                if (work.pageCount > 0) append(" • ${work.pageCount} pages")
-                                                if (work.chapterCount > 0) append(" • ${work.chapterCount} ch.")
-                                            },
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.primary,
+                                        AsyncImage(
+                                            model = work.resolveCoverUrl(viewModel.baseUrl, full = true),
+                                            contentDescription = null,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .width(124.dp)
+                                                .aspectRatio(2f / 3f)
+                                                .clip(MaterialTheme.shapes.medium),
                                         )
-                                        work.progress?.let { prog ->
-                                            Spacer(Modifier.height(4.dp))
-                                            LinearProgressIndicator(
-                                                progress = { prog.displayFraction },
-                                                modifier = Modifier.fillMaxWidth(),
-                                            )
+                                        Column(
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier.weight(1f),
+                                        ) {
+                                            val tr = work.translation
+                                            val displayTitle = tr?.title?.takeIf { it.isNotBlank() } ?: work.title
+                                            Text(displayTitle, style = MaterialTheme.typography.headlineSmall)
+                                            if (tr?.title != null && tr.title != work.title) {
+                                                Text(
+                                                    text = work.title,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                            if (tr?.hasTranslation == true) {
+                                                Text(
+                                                    text = "Translated (${tr.targetLang.uppercase()}) • ${tr.translatedChapters.size} ch.",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.tertiary,
+                                                )
+                                            }
+                                            if (!work.author.isNullOrBlank()) {
+                                                Text(
+                                                    text = work.author,
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                            if (!work.seriesId.isNullOrBlank() && !work.seriesTitle.isNullOrBlank()) {
+                                                TextButton(
+                                                    onClick = { onOpenSeries(work.seriesId) },
+                                                    contentPadding = PaddingValues(0.dp),
+                                                ) {
+                                                    Text("Series: ${work.seriesTitle}")
+                                                }
+                                            }
                                             Text(
-                                                text = if (prog.completed) "Completed" else "${(prog.displayFraction * 100).toInt()}% read",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                text = buildString {
+                                                    append(work.mediaType.uppercase())
+                                                    if (work.format.isNotBlank()) append(" • ${work.format.uppercase()}")
+                                                    if (work.pageCount > 0) append(" • ${work.pageCount} pages")
+                                                    if (work.chapterCount > 0) append(" • ${work.chapterCount} ch.")
+                                                },
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.primary,
                                             )
+                                            progress?.let { prog ->
+                                                Spacer(Modifier.height(4.dp))
+                                                LinearProgressIndicator(
+                                                    progress = { prog.displayFraction },
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                )
+                                                Text(
+                                                    text = if (prog.completed) {
+                                                        "Completed"
+                                                    } else {
+                                                        "${(prog.displayFraction * 100).toInt()}% read"
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
                                         }
                                     }
                                 }
                             }
-                        }
 
-                        item {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                val tr = work.translation
-                                val isTranslated = !work.isFixedPage && tr?.hasTranslation == true
-                                dev.luthesca.mobile.ui.components.TranslatedReadSplitButton(
-                                    label = if (work.progress != null) "Continue" else "Start reading",
-                                    isTranslated = isTranslated,
-                                    targetLang = tr?.targetLang,
-                                    onReadPrimary = {
-                                        if (work.isFixedPage) {
-                                            onOpenMangaReader(work.id, work.progress?.pageIdx ?: 0)
+                            item(key = "primary-actions", contentType = "actions") {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        if (isPdf) {
+                                            // PDF read actions: fixed pages is the primary action (keeps
+                                            // the current mobile default); resuming maps text-view
+                                            // progress onto its `Pages X–Y` group via PdfViewSupport.
+                                            Button(
+                                                onClick = {
+                                                    onOpenMangaReader(work.id, PdfViewSupport.initialPageFor(work))
+                                                },
+                                                modifier = Modifier.weight(1f),
+                                            ) {
+                                                Icon(Icons.Rounded.PictureAsPdf, contentDescription = null)
+                                                Spacer(Modifier.width(8.dp))
+                                                Text("Read pages")
+                                            }
                                         } else {
-                                            onOpenNovelReader(work.id, work.progress?.chapterIdx ?: 1, false)
+                                            val tr = work.translation
+                                            val isTranslated = !work.isFixedPage && tr?.hasTranslation == true
+                                            TranslatedReadSplitButton(
+                                                label = if (work.progress != null) "Continue" else "Start reading",
+                                                isTranslated = isTranslated,
+                                                targetLang = tr?.targetLang,
+                                                onReadPrimary = {
+                                                    if (work.isFixedPage) {
+                                                        onOpenMangaReader(work.id, work.progress?.pageIdx ?: 0)
+                                                    } else {
+                                                        onOpenNovelReader(work.id, work.progress?.chapterIdx ?: 1, false)
+                                                    }
+                                                },
+                                                onReadOriginal = {
+                                                    onOpenNovelReader(work.id, work.progress?.chapterIdx ?: 1, true)
+                                                },
+                                                modifier = Modifier.weight(1f),
+                                            )
                                         }
-                                    },
-                                    onReadOriginal = {
-                                        onOpenNovelReader(work.id, work.progress?.chapterIdx ?: 1, true)
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                )
-                                FilledTonalIconButton(onClick = viewModel::toggleLike) {
-                                    Icon(
-                                        imageVector = if (state.liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                                        contentDescription = "Like",
-                                    )
-                                }
-                                FilledTonalIconButton(onClick = viewModel::addBookmark) {
-                                    Icon(Icons.Rounded.BookmarkAdd, contentDescription = "Bookmark")
-                                }
-                                FilledTonalIconButton(onClick = { showCollectionSheet = true }) {
-                                    Icon(Icons.Rounded.CollectionsBookmark, contentDescription = "Add to collection")
-                                }
-                            }
-                        }
-
-                        item(key = "read-actions", contentType = "actions") {
-                            val isCompleted = work.progress?.completed == true
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                if (work.isTranslatable) {
-                                    AssistChip(
-                                        onClick = viewModel::startTranslation,
-                                        leadingIcon = { Icon(Icons.Rounded.Translate, contentDescription = null) },
-                                        label = { Text("Translate") },
-                                    )
-                                }
-                                if (!isCompleted) {
-                                    AssistChip(
-                                        onClick = viewModel::markCompleted,
-                                        leadingIcon = { Icon(Icons.Rounded.DoneAll, contentDescription = null) },
-                                        label = { Text("Mark read") },
-                                    )
-                                }
-                                if (work.progress != null) {
-                                    AssistChip(
-                                        onClick = viewModel::clearProgress,
-                                        leadingIcon = { Icon(Icons.Rounded.RestartAlt, contentDescription = null) },
-                                        label = { Text(if (isCompleted) "Mark unread" else "Clear progress") },
-                                    )
-                                }
-                            }
-                        }
-
-                        val displaySummary = work.translation?.plainSummary ?: work.summary
-                        if (!displaySummary.isNullOrBlank()) {
-                            item(key = "summary", contentType = "summary") {
-                                ExpandableDescription(text = displaySummary)
-                            }
-                        }
-
-                        if (work.tags.isNotEmpty()) {
-                            item(key = "tags", contentType = "tags") {
-                                TagChipRow(
-                                    tags = work.tags,
-                                    onTagClick = { tag ->
-                                        val query = if (' ' in tag) "@\"$tag\"" else "@$tag"
-                                        onSearchTag(query)
-                                    },
-                                )
-                            }
-                        }
-
-                        if (work.chapters.isNotEmpty()) {
-                            item {
-                                Text(
-                                    text = "Chapters (${work.chapters.size})",
-                                    style = MaterialTheme.typography.titleLarge,
-                                )
-                            }
-                            items(work.chapters, key = { it.idx }) { chapter ->
-                                ListItem(
-                                    headlineContent = { Text(chapter.displayTitle) },
-                                    supportingContent = {
-                                        val meta = when {
-                                            chapter.wordCount > 0 -> "${chapter.wordCount} words"
-                                            chapter.pageCount > 0 -> "${chapter.pageCount} pages"
-                                            else -> "Chapter ${chapter.idx}"
+                                        FilledTonalIconButton(onClick = viewModel::toggleLike) {
+                                            Icon(
+                                                imageVector = if (state.liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                                contentDescription = if (state.liked) "Unlike" else "Like",
+                                            )
                                         }
-                                        Text(meta)
-                                    },
-                                    modifier = Modifier.clickable {
-                                        if (work.isFixedPage) {
-                                            onOpenMangaReader(work.id, 0)
-                                        } else {
-                                            onOpenNovelReader(work.id, chapter.idx, false)
+                                        FilledTonalIconButton(onClick = viewModel::addBookmark) {
+                                            Icon(Icons.Rounded.BookmarkAdd, contentDescription = "Bookmark")
                                         }
-                                    },
-                                )
-                                HorizontalDivider()
+                                        FilledTonalIconButton(onClick = { showCollectionSheet = true }) {
+                                            Icon(Icons.Rounded.CollectionsBookmark, contentDescription = "Add to collection")
+                                        }
+                                    }
+                                    if (isPdf) {
+                                        // Secondary tonal action: read the PDF as reflowed text
+                                        // (translated when a local translation exists; the Novel
+                                        // settings sheet can switch between Translated/Original).
+                                        FilledTonalButton(
+                                            onClick = {
+                                                onOpenNovelReader(
+                                                    work.id,
+                                                    PdfViewSupport.initialChapterFor(work),
+                                                    false,
+                                                )
+                                            },
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Icon(Icons.AutoMirrored.Rounded.Article, contentDescription = null)
+                                            Spacer(Modifier.width(8.dp))
+                                            Text("Read as text")
+                                        }
+                                    }
+                                }
+                            }
+
+                            item(key = "read-actions", contentType = "actions") {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    if (work.isTranslatable) {
+                                        AssistChip(
+                                            onClick = viewModel::startTranslation,
+                                            leadingIcon = { Icon(Icons.Rounded.Translate, contentDescription = null) },
+                                            label = { Text("Translate") },
+                                        )
+                                    }
+                                    if (!completed) {
+                                        AssistChip(
+                                            onClick = viewModel::markCompleted,
+                                            leadingIcon = { Icon(Icons.Rounded.DoneAll, contentDescription = null) },
+                                            label = { Text("Mark all read") },
+                                        )
+                                    }
+                                    if (progress != null) {
+                                        AssistChip(
+                                            onClick = viewModel::clearProgress,
+                                            leadingIcon = { Icon(Icons.Rounded.RestartAlt, contentDescription = null) },
+                                            label = { Text(if (completed) "Mark unread" else "Clear progress") },
+                                        )
+                                    }
+                                }
+                            }
+
+                            val displaySummary = work.translation?.plainSummary ?: work.summary
+                            if (!displaySummary.isNullOrBlank()) {
+                                item(key = "summary", contentType = "summary") {
+                                    ExpandableDescription(text = displaySummary)
+                                }
+                            }
+
+                            if (work.tags.isNotEmpty()) {
+                                item(key = "tags", contentType = "tags") {
+                                    TagChipRow(
+                                        tags = work.tags,
+                                        onTagClick = { tag ->
+                                            val query = if (' ' in tag) "@\"$tag\"" else "@$tag"
+                                            onSearchTag(query)
+                                        },
+                                    )
+                                }
+                            }
+
+                            if (work.chapters.isNotEmpty()) {
+                                item(key = "chapters-header", contentType = "header") {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text(
+                                            text = "Chapters (${work.chapters.size})",
+                                            style = MaterialTheme.typography.titleLarge,
+                                        )
+                                        Text(
+                                            text = "Tap ✓ to mark up to a chapter",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                                items(
+                                    items = work.chapters,
+                                    key = { it.idx },
+                                    contentType = { "chapter-row" },
+                                ) { chapter ->
+                                    val isRead = isChapterRead(progress, chapter)
+                                    val isCurrent = !isRead && progress != null && chapter.idx == currentChapter
+                                    val meta = when {
+                                        chapter.wordCount > 0 -> "${chapter.wordCount} words"
+                                        chapter.pageCount > 0 -> "${chapter.pageCount} pages"
+                                        else -> "Chapter ${chapter.idx}"
+                                    }
+                                    ListItem(
+                                        headlineContent = { Text(chapter.displayTitle) },
+                                        supportingContent = {
+                                            Text(
+                                                when {
+                                                    isRead -> "$meta • Read"
+                                                    isCurrent -> "$meta • In progress"
+                                                    else -> meta
+                                                },
+                                            )
+                                        },
+                                        leadingContent = when {
+                                            isRead -> {
+                                                {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.CheckCircle,
+                                                        contentDescription = "Read",
+                                                        tint = MaterialTheme.colorScheme.primary,
+                                                    )
+                                                }
+                                            }
+
+                                            isCurrent -> {
+                                                {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.PlayArrow,
+                                                        contentDescription = "In progress",
+                                                        tint = MaterialTheme.colorScheme.tertiary,
+                                                    )
+                                                }
+                                            }
+
+                                            else -> null
+                                        },
+                                        trailingContent = {
+                                            IconButton(
+                                                enabled = !isRead,
+                                                onClick = { viewModel.markReadUpTo(chapter.idx) },
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.DoneAll,
+                                                    contentDescription = "Mark read up to chapter ${chapter.idx}",
+                                                    tint = if (isRead) {
+                                                        MaterialTheme.colorScheme.outlineVariant
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                                    },
+                                                )
+                                            }
+                                        },
+                                        modifier = Modifier.clickable(role = Role.Button) {
+                                            if (isPdf) {
+                                                // PDF chapters (when present) are reflowable text chapters.
+                                                onOpenNovelReader(work.id, chapter.idx, false)
+                                            } else if (work.isFixedPage) {
+                                                onOpenMangaReader(work.id, 0)
+                                            } else {
+                                                onOpenNovelReader(work.id, chapter.idx, false)
+                                            }
+                                        },
+                                    )
+                                    HorizontalDivider()
+                                }
                             }
                         }
                     }
@@ -524,6 +682,8 @@ fun WorkDetailScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .verticalScroll(rememberScrollState())
                         .padding(horizontal = 20.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -541,7 +701,7 @@ fun WorkDetailScreen(
                             ListItem(
                                 headlineContent = { Text(col.name) },
                                 supportingContent = { Text("${col.itemCount} items") },
-                                modifier = Modifier.clickable {
+                                modifier = Modifier.clickable(role = Role.Button) {
                                     viewModel.addToCollection(col.id)
                                     showCollectionSheet = false
                                 },

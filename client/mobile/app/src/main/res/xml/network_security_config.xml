@@ -1,9 +1,55 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  Luthesca Mobile network security policy (W3-X1).
+
+  Self-hosted HTTP is a first-class deployment:
+    * the Luthesca server ships HTTP-only (TLS is terminated by an optional
+      operator-managed reverse proxy), and
+    * the server origin is entered by the user at runtime, typically a private
+      LAN address such as http://192.168.1.10:8088 or an mDNS host name.
+
+  Android's Network Security Config is static per APK and matches only exact
+  host names / DNS suffixes: it has no CIDR, private-range or runtime
+  allow-list support. A strict base-config (cleartextTrafficPermitted="false")
+  would therefore block the canonical LAN-IP flow, so cleartext stays
+  permitted at the base level for the user-configured self-hosted origin.
+  Compensating controls:
+    * trust anchors are pinned to the system CA store (user-installed CAs are
+      not trusted, so they cannot MITM HTTPS traffic);
+    * release builds are never weakened by debug-overrides;
+    * known public hosts are denied cleartext in the domain-config below;
+    * the app pins Bearer/session credentials to the configured server origin
+      (BearerAuthInterceptor) and warns before connecting over http://.
+
+  Operators who front Luthesca with TLS get HTTPS-only traffic for the server;
+  the cleartext allowance only applies to destinations the user explicitly
+  configured. See docs/release-hardening.md for the full rationale and the
+  follow-up path to an HTTPS-only profile.
+-->
 <network-security-config>
-    <!-- Self-hosted Luthesca instances are frequently accessed over LAN HTTP -->
+    <!-- Self-hosted Luthesca instances are frequently accessed over LAN HTTP.
+         See the header for why this cannot be narrowed to private ranges. -->
     <base-config cleartextTrafficPermitted="true">
         <trust-anchors>
+            <!-- System CAs only; user-installed CAs are deliberately excluded. -->
             <certificates src="system" />
         </trust-anchors>
     </base-config>
+
+    <!-- Public services the app must only ever reach over HTTPS. AO3 is
+         fetched through the Luthesca server, but chapter HTML can reference
+         public AO3 image/asset URLs directly; deny cleartext to those hosts
+         even though the base config permits it for self-hosted origins. -->
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">archiveofourown.org</domain>
+    </domain-config>
+
+    <!-- Debug builds additionally trust user-installed CAs so a local
+         self-signed HTTPS test server works; release builds never trust them. -->
+    <debug-overrides>
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="user" />
+        </trust-anchors>
+    </debug-overrides>
 </network-security-config>

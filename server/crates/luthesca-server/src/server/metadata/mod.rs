@@ -8,7 +8,9 @@ mod review;
 pub mod runtime;
 pub mod worker;
 
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use axum::Router;
 use axum::body::Body;
@@ -17,8 +19,8 @@ use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{get, patch, post};
 use luthesca_metadata::{
-    MatchPolicy, MatchQuery, MediaKind, MetadataCandidate, MetadataError, ProviderHealth,
-    ProviderId, TargetKind, fetch_cover_image, parse_magic_input, score_candidate,
+    MatchPolicy, MatchQuery, MediaKind, MetadataCandidate, MetadataError, MetadataProvider,
+    ProviderHealth, ProviderId, TargetKind, fetch_cover_image, parse_magic_input, score_candidate,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -31,6 +33,7 @@ pub use worker::MetadataMatchNotice;
 
 use crate::search;
 use crate::server::auth::Admin;
+use crate::server::reader_extra::set_header;
 use crate::server::services::{Services, now_ms};
 use crate::server::{ApiError, AppState};
 
@@ -146,24 +149,35 @@ async fn patch_library_metadata(
     if exists.is_none() {
         return Err(ApiError::NotFound);
     }
+    let mut changed = false;
     if let Some(auto_match) = body.auto_match {
-        sqlx::query("UPDATE library_roots SET auto_match = ?1 WHERE id = ?2")
+        let result = sqlx::query("UPDATE library_roots SET auto_match = ?1 WHERE id = ?2")
             .bind(i64::from(auto_match))
             .bind(&library_id)
             .execute(&state.databases.library_write)
             .await
             .map_err(|e| ApiError::database("update library auto_match", e))?;
+        if result.rows_affected() == 0 {
+            return Err(ApiError::NotFound);
+        }
+        changed = true;
     }
     if let Some(policy) = &body.match_policy {
         let json_str = serde_json::to_string(policy).map_err(|_| ApiError::Internal)?;
-        sqlx::query("UPDATE library_roots SET match_policy_json = ?1 WHERE id = ?2")
+        let result = sqlx::query("UPDATE library_roots SET match_policy_json = ?1 WHERE id = ?2")
             .bind(&json_str)
             .bind(&library_id)
             .execute(&state.databases.library_write)
             .await
             .map_err(|e| ApiError::database("update library match_policy", e))?;
+        if result.rows_affected() == 0 {
+            return Err(ApiError::NotFound);
+        }
+        changed = true;
     }
-    state.databases.bump_write_epoch();
+    if changed {
+        state.databases.bump_write_epoch();
+    }
     let _ = services;
     Ok(Json(json!({ "ok": true, "library_id": library_id })))
 }
@@ -275,16 +289,33 @@ async fn live_search(
     if let Some(magic) = parse_magic_input(raw_query) {
         let mut results = Vec::new();
         if magic.provider == "isbn" {
-            for pid in ProviderId::ALL {
-                if !cfg.enabled_providers.contains(pid) {
+            let mut tasks = tokio::task::JoinSet::new();
+            for pid in ProviderId::ALL.iter().copied() {
+                if !cfg.enabled_providers.contains(&pid) {
                     continue;
                 }
-                if let Some(prov) = map.get(pid)
-                    && prov.capabilities().supports_isbn
-                    && let Ok(Some(mut cand)) = prov.get_by_isbn(&magic.external_id).await
-                {
-                    cand.confidence = 1.0;
-                    results.push(cand);
+                let Some(prov) = map.get(&pid).cloned() else {
+                    continue;
+                };
+                if !prov.capabilities().supports_isbn {
+                    continue;
+                }
+                let isbn = magic.external_id.clone();
+                tasks.spawn(async move { (pid, prov.get_by_isbn(&isbn).await) });
+            }
+            while let Some(joined) = tasks.join_next().await {
+                match joined {
+                    Ok((_, Ok(Some(mut cand)))) => {
+                        cand.confidence = 1.0;
+                        results.push(cand);
+                    }
+                    Ok((pid, Err(err))) => {
+                        tracing::debug!(provider = pid.as_str(), %err, "metadata ISBN lookup failed");
+                    }
+                    Ok((_, Ok(None))) => {}
+                    Err(error) => {
+                        tracing::warn!(%error, "metadata ISBN lookup task failed");
+                    }
                 }
             }
         } else if let Some(pid) = ProviderId::parse(&magic.provider)
@@ -319,11 +350,8 @@ async fn live_search(
 
     let mut candidates: Vec<MetadataCandidate> = Vec::new();
     let mut errors: Vec<Value> = Vec::new();
-    for pid in wanted_providers {
-        let Some(prov) = map.get(&pid) else {
-            continue;
-        };
-        match prov.search(&mq).await {
+    for (pid, outcome) in search_providers_concurrently(&map, &wanted_providers, &mq).await {
+        match outcome {
             Ok(mut list) => {
                 for c in &mut list {
                     c.confidence = score_candidate(&mq, c);
@@ -343,6 +371,97 @@ async fn live_search(
     });
     candidates.truncate(24);
     Ok(Json(json!({ "candidates": candidates, "errors": errors })))
+}
+
+/// One provider's search outcome: `(provider, search result)`.
+type ProviderSearchOutcome = (ProviderId, Result<Vec<MetadataCandidate>, MetadataError>);
+
+/// Runs each provider's search concurrently and returns outcomes in the
+/// requested provider order so candidate/error ordering stays deterministic.
+async fn search_providers_concurrently(
+    map: &HashMap<ProviderId, Arc<dyn MetadataProvider>>,
+    providers: &[ProviderId],
+    query: &MatchQuery,
+) -> Vec<ProviderSearchOutcome> {
+    let mut tasks = tokio::task::JoinSet::new();
+    for (index, pid) in providers.iter().copied().enumerate() {
+        let Some(provider) = map.get(&pid).cloned() else {
+            continue;
+        };
+        let query = query.clone();
+        tasks.spawn(async move { (index, pid, provider.search(&query).await) });
+    }
+    let mut outcomes: Vec<Option<ProviderSearchOutcome>> =
+        (0..providers.len()).map(|_| None).collect();
+    while let Some(joined) = tasks.join_next().await {
+        match joined {
+            Ok((index, pid, outcome)) => {
+                if let Some(slot) = outcomes.get_mut(index) {
+                    *slot = Some((pid, outcome));
+                }
+            }
+            Err(error) => tracing::warn!(%error, "metadata provider search task failed"),
+        }
+    }
+    outcomes.into_iter().flatten().collect()
+}
+
+/// Coalescing state for the background FTS rebuild: idle → running → queued.
+const SEARCH_REBUILD_IDLE: u8 = 0;
+const SEARCH_REBUILD_RUNNING: u8 = 1;
+const SEARCH_REBUILD_QUEUED: u8 = 2;
+static SEARCH_REBUILD_STATE: AtomicU8 = AtomicU8::new(SEARCH_REBUILD_IDLE);
+
+/// Schedules a coalesced background FTS5 rebuild off the request hot path.
+///
+/// At most one rebuild runs at a time; an apply arriving while one is in flight
+/// marks it for a follow-up pass so the index still converges to the latest
+/// `works` rows without delaying the HTTP response.
+fn schedule_search_rebuild(pool: sqlx::SqlitePool) {
+    match SEARCH_REBUILD_STATE.compare_exchange(
+        SEARCH_REBUILD_IDLE,
+        SEARCH_REBUILD_RUNNING,
+        Ordering::AcqRel,
+        Ordering::Acquire,
+    ) {
+        Ok(_) => {
+            let Ok(handle) = tokio::runtime::Handle::try_current() else {
+                SEARCH_REBUILD_STATE.store(SEARCH_REBUILD_IDLE, Ordering::Release);
+                tracing::warn!(
+                    "no Tokio runtime available; skipping background FTS search rebuild"
+                );
+                return;
+            };
+            handle.spawn(run_search_rebuild(pool));
+        }
+        Err(_) => {
+            SEARCH_REBUILD_STATE.store(SEARCH_REBUILD_QUEUED, Ordering::Release);
+        }
+    }
+}
+
+async fn run_search_rebuild(pool: sqlx::SqlitePool) {
+    loop {
+        match search::rebuild_from_library(&pool).await {
+            Ok(true) => tracing::info!("background FTS5 search rebuild completed"),
+            Ok(false) => {
+                tracing::debug!("background FTS5 search rebuild skipped; index is current");
+            }
+            Err(error) => tracing::warn!(%error, "background FTS5 search rebuild failed"),
+        }
+        match SEARCH_REBUILD_STATE.compare_exchange(
+            SEARCH_REBUILD_RUNNING,
+            SEARCH_REBUILD_IDLE,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => break,
+            Err(_) => {
+                // A request queued another pass while this one ran.
+                SEARCH_REBUILD_STATE.store(SEARCH_REBUILD_RUNNING, Ordering::Release);
+            }
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -379,8 +498,9 @@ async fn apply_manual_match(
         ApiError::BadGateway("failed to apply metadata candidate")
     })?;
 
-    // Refresh FTS5 + in-memory search catalog immediately for interactive matches.
-    let _ = search::rebuild_from_library(&state.databases.library_write).await;
+    // Refresh the FTS5 index off the request hot path (coalesced background
+    // job) and swap the in-memory catalog for interactive matches.
+    schedule_search_rebuild(state.databases.library_write.clone());
     services
         .refresh_catalog(
             &state.databases,
@@ -412,6 +532,7 @@ async fn update_locks(
         TargetKind::Series => "series",
         TargetKind::Work => "works",
     };
+    let mut changed = false;
     if let Some(locked) = body.metadata_locked {
         let sql = format!(
             "UPDATE {table} SET metadata_locked = ?1, \
@@ -419,13 +540,17 @@ async fn update_locks(
              WHEN match_status = 'locked' THEN 'unmatched' ELSE match_status END, \
              updated_at = ?2 WHERE id = ?3"
         );
-        sqlx::query(sqlx::AssertSqlSafe(sql))
+        let result = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(i64::from(locked))
             .bind(now_ms())
             .bind(&body.target_id)
             .execute(&state.databases.library_write)
             .await
             .map_err(|e| ApiError::database("update metadata_locked", e))?;
+        if result.rows_affected() == 0 {
+            return Err(ApiError::NotFound);
+        }
+        changed = true;
     }
     if let Some(fields) = body.locked_fields {
         let clean: Vec<String> = fields
@@ -440,15 +565,21 @@ async fn update_locks(
         let json_str = serde_json::to_string(&clean).map_err(|_| ApiError::Internal)?;
         let sql =
             format!("UPDATE {table} SET locked_fields_json = ?1, updated_at = ?2 WHERE id = ?3");
-        sqlx::query(sqlx::AssertSqlSafe(sql))
+        let result = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(&json_str)
             .bind(now_ms())
             .bind(&body.target_id)
             .execute(&state.databases.library_write)
             .await
             .map_err(|e| ApiError::database("update locked_fields", e))?;
+        if result.rows_affected() == 0 {
+            return Err(ApiError::NotFound);
+        }
+        changed = true;
     }
-    state.databases.bump_write_epoch();
+    if changed {
+        state.databases.bump_write_epoch();
+    }
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -467,7 +598,7 @@ async fn preview_image(
     let provider = ProviderId::parse(&query.provider)
         .ok_or(ApiError::BadRequest("unknown metadata provider"))?;
     let (ctx, _) = services.metadata.provider_bundle()?;
-    let fetched = fetch_cover_image(&ctx.client, &query.url, Some(provider))
+    let fetched = fetch_cover_image(&ctx.user_agent, &query.url, Some(provider))
         .await
         .map_err(|err| match err {
             MetadataError::SsrfBlocked(_) => {
@@ -477,12 +608,16 @@ async fn preview_image(
             _ => ApiError::BadGateway("failed to fetch preview image"),
         })?;
     let mut resp = (StatusCode::OK, Body::from(fetched.bytes)).into_response();
-    if let Ok(val) = header::HeaderValue::from_str(&fetched.mime) {
-        resp.headers_mut().insert(header::CONTENT_TYPE, val);
-    }
-    resp.headers_mut().insert(
+    set_header(resp.headers_mut(), header::CONTENT_TYPE, &fetched.mime);
+    set_header(
+        resp.headers_mut(),
         header::CACHE_CONTROL,
-        header::HeaderValue::from_static("private, max-age=3600"),
+        "private, max-age=3600",
+    );
+    set_header(
+        resp.headers_mut(),
+        header::X_CONTENT_TYPE_OPTIONS,
+        "nosniff",
     );
     Ok(resp)
 }

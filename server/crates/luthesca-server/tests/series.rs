@@ -241,7 +241,10 @@ async fn series_list_projects_visible_counts_covers_formats_and_pages_by_keyset(
         alpha["cover_work_id"], "w-a2",
         "lowest series_order work with a cover wins"
     );
-    assert_eq!(alpha["cover_url"], "/api/v1/works/w-a2/cover?size=thumb");
+    assert_eq!(
+        alpha["cover_url"],
+        "/api/v1/works/w-a2/cover?size=thumb&v=cover-a2"
+    );
     assert_eq!(
         alpha["media_types"],
         serde_json::json!(["book", "manga", "novel"])
@@ -413,7 +416,10 @@ async fn series_detail_orders_works_nulls_last_and_hides_invisible_series() {
     assert_eq!(series["summary"], "Summary of The Hero Cycle.");
     assert_eq!(series["work_count"], 4);
     assert_eq!(series["cover_work_id"], "w-beta", "order 1.2 cover wins");
-    assert_eq!(series["cover_url"], "/api/v1/works/w-beta/cover?size=thumb");
+    assert_eq!(
+        series["cover_url"],
+        "/api/v1/works/w-beta/cover?size=thumb&v=cover-beta"
+    );
     assert_eq!(series["media_types"], serde_json::json!(["manga", "novel"]));
     assert_eq!(series["formats"], serde_json::json!(["cbr", "cbz", "epub"]));
     assert!(body["next_cursor"].is_null());

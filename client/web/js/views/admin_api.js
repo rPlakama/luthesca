@@ -43,7 +43,7 @@ function errorText(error) {
   return error.message || "Unexpected response from the server.";
 }
 
-export async function renderAdminApi({ panel, ctx }) {
+export async function renderAdminApi({ panel, ctx, addDisposer } = {}) {
   clear(panel);
   panel.append(h("p", { class: "muted", text: "Loading API policy…" }));
   let settings;
@@ -61,7 +61,7 @@ export async function renderAdminApi({ panel, ctx }) {
     panel.append(errorState({
       title: "Could not load API administration",
       text: errorText(error),
-      onRetry: () => { void renderAdminApi({ panel, ctx }); },
+      onRetry: () => { void renderAdminApi({ panel, ctx, addDisposer }); },
     }));
     return;
   }
@@ -127,7 +127,7 @@ export async function renderAdminApi({ panel, ctx }) {
   policyError.hidden = true;
   const saveButton = button("Save policy", { variant: "filled", type: "submit" });
   form.append(policyError, h("div", { class: "page-actions" }, saveButton));
-  form.addEventListener("submit", async (event) => {
+  const onSubmit = async (event) => {
     event.preventDefault();
     const patch = {};
     for (const [key] of SWITCH_FIELDS) patch[key] = Boolean(switchInputs[key].checked);
@@ -145,13 +145,17 @@ export async function renderAdminApi({ panel, ctx }) {
     try {
       await adminApi.patchSettings(patch);
       ctx.shell.notify("API policy updated");
-      await renderAdminApi({ panel, ctx });
+      await renderAdminApi({ panel, ctx, addDisposer });
     } catch (error) {
       policyError.textContent = errorText(error);
       policyError.hidden = false;
       saveButton.disabled = false;
     }
-  });
+  };
+  form.addEventListener("submit", onSubmit);
+  // W1-W2: tab switches clear the panel; detach the listener so a stale
+  // handler/closure never survives the rebuilt API tab.
+  addDisposer?.(() => form.removeEventListener("submit", onSubmit));
   policyCard.append(form);
   panel.append(policyCard);
 
@@ -190,7 +194,7 @@ export async function renderAdminApi({ panel, ctx }) {
             try {
               await adminApi.revokeKey(key.id);
               ctx.shell.notify(`Key “${key.name}” revoked`);
-              await renderAdminApi({ panel, ctx });
+              await renderAdminApi({ panel, ctx, addDisposer });
             } catch (error) {
               ctx.shell.reportError(error, "Could not revoke the key");
             }

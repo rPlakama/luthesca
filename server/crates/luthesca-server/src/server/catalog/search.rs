@@ -336,6 +336,26 @@ fn kind_rank(kind: &str) -> u8 {
     }
 }
 
+/// One scored series candidate before metadata/cover resolution.
+struct ScoredSeries {
+    score: u32,
+    lower_title: String,
+    id: String,
+    library_id: String,
+    title: String,
+    author: Option<String>,
+}
+
+/// Series metadata resolved in batches for the final hit list.
+#[derive(Default)]
+struct SeriesHitMeta {
+    cover_id: Option<String>,
+    media_type: String,
+    work_count: i64,
+    cover_work_id: Option<String>,
+    cover_work_cover_id: Option<String>,
+}
+
 async fn search_series(
     state: &AppState,
     allowed_ids: &[String],
@@ -343,65 +363,58 @@ async fn search_series(
     tag_filter: Option<&TagFilter>,
     limit: i64,
 ) -> Result<Vec<SearchHitView>, ApiError> {
-    let mut in_list = String::new();
-    push_placeholders(&mut in_list, allowed_ids.len());
-    let sql = format!(
-        "SELECT s.id, s.library_id, s.title, s.author, s.cover_id, lr.media_type \
-         FROM series s \
-         JOIN library_roots lr ON lr.id = s.library_id \
-         WHERE s.library_id IN ({in_list})"
-    );
-    let mut q = sqlx::query(AssertSqlSafe(sql));
-    for lib_id in allowed_ids {
-        q = q.bind(lib_id);
-    }
-    let rows = q
-        .fetch_all(&state.databases.library_read)
-        .await
-        .map_err(|error| ApiError::database("search series", error))?;
-
-    struct ScoredSeries {
-        score: u32,
-        lower_title: String,
-        id: String,
-        library_id: String,
-        media_type: String,
-        title: String,
-        author: Option<String>,
-        cover_id: Option<String>,
-    }
-
-    let mut matched = Vec::new();
-    for row in rows {
-        let id: String = decode(&row, "id")?;
-        if tag_filter.is_some_and(|f| !f.matches_series(&id)) {
-            continue;
+    let cap = usize::try_from(limit).unwrap_or(20);
+    let mut matched = match prepared {
+        // Text queries hit the `series_search` FTS5 index instead of scanning
+        // every visible series row; the ACL restriction is pushed into SQL.
+        Some(prepared) => {
+            let candidates = crate::search::series_fts_search(
+                &state.databases.search,
+                &prepared.cleaned,
+                allowed_ids,
+                crate::search::MAX_SEARCH_LIMIT,
+            )
+            .await
+            .map_err(|error| {
+                tracing::error!(%error, "series search failed");
+                ApiError::Internal
+            })?;
+            let mut matched = Vec::with_capacity(candidates.len());
+            for row in candidates {
+                if tag_filter.is_some_and(|filter| !filter.matches_series(&row.series_id)) {
+                    continue;
+                }
+                let score = crate::search::score_text_fields(
+                    prepared,
+                    &[
+                        (row.title.as_str(), 100),
+                        (row.author.as_deref().unwrap_or(""), 80),
+                    ],
+                )
+                .unwrap_or(1);
+                matched.push(ScoredSeries {
+                    score,
+                    lower_title: row.title.to_lowercase(),
+                    id: row.series_id,
+                    library_id: row.library_id,
+                    title: row.title,
+                    author: row.author,
+                });
+            }
+            // A fixture or upgraded database whose `series_search` projection
+            // has never been rebuilt yet still needs series text search to work
+            // before its first scan; only an entirely unbuilt index falls back
+            // to the visible-series scan.
+            if matched.is_empty() && series_index_unbuilt(state).await? {
+                scan_series_candidates(state, allowed_ids, Some(prepared), tag_filter).await?
+            } else {
+                matched
+            }
         }
-        let title: String = decode(&row, "title")?;
-        let author: Option<String> = decode_opt(&row, "author")?;
-        let score = if let Some(prepared) = prepared {
-            let Some(score) = crate::search::score_text_fields(
-                prepared,
-                &[(title.as_str(), 100), (author.as_deref().unwrap_or(""), 80)],
-            ) else {
-                continue;
-            };
-            score
-        } else {
-            100
-        };
-        let lower_title = title.to_lowercase();
-        matched.push(ScoredSeries {
-            score,
-            lower_title,
-            id,
-            library_id: decode(&row, "library_id")?,
-            media_type: decode(&row, "media_type")?,
-            title,
-            author,
-            cover_id: decode_opt(&row, "cover_id")?,
-        });
-    }
+        // Tag-only searches have no text to index; resolve matching series by
+        // tag set (and fall back to the visible-series scan for pure `!@tag`).
+        None => scan_series_candidates(state, allowed_ids, None, tag_filter).await?,
+    };
 
     matched.sort_by(|a, b| {
         b.score
@@ -409,7 +422,6 @@ async fn search_series(
             .then_with(|| a.lower_title.cmp(&b.lower_title))
             .then_with(|| a.id.cmp(&b.id))
     });
-    let cap = usize::try_from(limit).unwrap_or(20);
     matched.truncate(cap);
     if matched.is_empty() {
         return Ok(Vec::new());
@@ -420,23 +432,34 @@ async fn search_series(
 
     let mut out = Vec::with_capacity(matched.len());
     for item in matched {
-        let (work_count, cover_work_id) = meta.get(&item.id).cloned().unwrap_or((0, None));
-        let series_cover_url = super::series::resolved_series_cover_url(
+        let (work_count, cover_work_id, cover_work_cover_id, cover_id, media_type) =
+            match meta.get(&item.id) {
+                Some(entry) => (
+                    entry.work_count,
+                    entry.cover_work_id.clone(),
+                    entry.cover_work_cover_id.clone(),
+                    entry.cover_id.clone(),
+                    entry.media_type.clone(),
+                ),
+                None => (0, None, None, None, String::new()),
+            };
+        let series_cover_url = super::series::resolved_series_cover_url_versioned(
             &item.id,
-            item.cover_id.as_deref(),
+            cover_id.as_deref(),
             cover_work_id.as_deref(),
+            cover_work_cover_id.as_deref(),
         );
         out.push(SearchHitView {
             kind: "series",
             work_id: item.id.clone(),
             library_id: item.library_id,
-            media_type: item.media_type,
+            media_type,
             title: item.title,
             author: item.author,
             series_title: None,
             tags_text: None,
             score: item.score,
-            cover_id: item.cover_id,
+            cover_id,
             cover_url: series_cover_url,
             series_id: Some(item.id),
             work_count: Some(work_count),
@@ -449,25 +472,120 @@ async fn search_series(
     Ok(out)
 }
 
-/// Batch-loads `(work_count, first_cover_work_id)` for matched series hits.
+/// Whether `series_search` has never been populated while visible series rows
+/// exist (pre-scan / fixture database), so the scan fallback is needed once.
+async fn series_index_unbuilt(state: &AppState) -> Result<bool, ApiError> {
+    let indexed: Option<i64> = sqlx::query_scalar("SELECT 1 FROM series_search LIMIT 1")
+        .fetch_optional(&state.databases.library_read)
+        .await
+        .map_err(|error| ApiError::database("check series search index", error))?;
+    if indexed.is_some() {
+        return Ok(false);
+    }
+    let any_series: Option<i64> = sqlx::query_scalar("SELECT 1 FROM series LIMIT 1")
+        .fetch_optional(&state.databases.library_read)
+        .await
+        .map_err(|error| ApiError::database("check series rows", error))?;
+    Ok(any_series.is_some())
+}
+
+/// Visible-series scan used for tag-only queries and the unbuilt-index
+/// fallback; text queries still score with the shared fuzzy helper.
+async fn scan_series_candidates(
+    state: &AppState,
+    allowed_ids: &[String],
+    prepared: Option<&crate::search::PreparedQuery>,
+    tag_filter: Option<&TagFilter>,
+) -> Result<Vec<ScoredSeries>, ApiError> {
+    let mut in_list = String::new();
+    push_placeholders(&mut in_list, allowed_ids.len());
+    let sql = format!(
+        "SELECT s.id, s.library_id, s.title, s.author \
+         FROM series s \
+         WHERE s.library_id IN ({in_list})"
+    );
+    let mut q = sqlx::query(AssertSqlSafe(sql));
+    for lib_id in allowed_ids {
+        q = q.bind(lib_id);
+    }
+    let rows = q
+        .fetch_all(&state.databases.library_read)
+        .await
+        .map_err(|error| ApiError::database("search series", error))?;
+    let mut matched = Vec::new();
+    for row in rows {
+        let id: String = decode(&row, "id")?;
+        if tag_filter.is_some_and(|filter| !filter.matches_series(&id)) {
+            continue;
+        }
+        let title: String = decode(&row, "title")?;
+        let author: Option<String> = decode_opt(&row, "author")?;
+        let score = match prepared {
+            Some(prepared) => {
+                let Some(score) = crate::search::score_text_fields(
+                    prepared,
+                    &[(title.as_str(), 100), (author.as_deref().unwrap_or(""), 80)],
+                ) else {
+                    continue;
+                };
+                score
+            }
+            None => 100,
+        };
+        matched.push(ScoredSeries {
+            score,
+            lower_title: title.to_lowercase(),
+            id,
+            library_id: decode(&row, "library_id")?,
+            title,
+            author,
+        });
+    }
+    Ok(matched)
+}
+
+/// Batch-loads series metadata, visible work count and the first visible
+/// cover work (with its cover id for cache-busting) for matched series hits.
 async fn load_series_hit_meta(
     state: &AppState,
     allowed_ids: &[String],
     series_ids: &[String],
-) -> Result<HashMap<String, (i64, Option<String>)>, ApiError> {
-    let mut meta: HashMap<String, (i64, Option<String>)> = HashMap::new();
+) -> Result<HashMap<String, SeriesHitMeta>, ApiError> {
+    let mut meta: HashMap<String, SeriesHitMeta> = HashMap::with_capacity(series_ids.len());
     let mut lib_in = String::new();
     push_placeholders(&mut lib_in, allowed_ids.len());
     for chunk in series_ids.chunks(IN_BATCH) {
         let mut ser_in = String::new();
         push_placeholders(&mut ser_in, chunk.len());
-        let sql = format!(
+        let series_sql = format!(
+            "SELECT s.id, s.cover_id, lr.media_type FROM series s \
+             JOIN library_roots lr ON lr.id = s.library_id WHERE s.id IN ({ser_in})"
+        );
+        let mut sq = sqlx::query(AssertSqlSafe(series_sql));
+        for sid in chunk {
+            sq = sq.bind(sid);
+        }
+        for row in sq
+            .fetch_all(&state.databases.library_read)
+            .await
+            .map_err(|error| ApiError::database("load series search metadata", error))?
+        {
+            meta.insert(
+                decode(&row, "id")?,
+                SeriesHitMeta {
+                    cover_id: decode_opt(&row, "cover_id")?,
+                    media_type: decode(&row, "media_type")?,
+                    ..SeriesHitMeta::default()
+                },
+            );
+        }
+        let works_sql = format!(
             "SELECT w.series_id, w.id, w.cover_id \
              FROM works w \
              WHERE w.series_id IN ({ser_in}) AND w.library_id IN ({lib_in}) \
              ORDER BY w.series_id ASC, {SERIES_ORDER_KEY_SQL} ASC, w.id ASC"
         );
-        let mut q = sqlx::query(AssertSqlSafe(sql));
+        let mut q = sqlx::query(AssertSqlSafe(works_sql));
         for sid in chunk {
             q = q.bind(sid);
         }
@@ -482,10 +600,11 @@ async fn load_series_hit_meta(
             let sid: String = decode(&row, "series_id")?;
             let wid: String = decode(&row, "id")?;
             let cover_id: Option<String> = decode_opt(&row, "cover_id")?;
-            let entry = meta.entry(sid).or_insert((0, None));
-            entry.0 += 1;
-            if entry.1.is_none() && cover_id.is_some() {
-                entry.1 = Some(wid);
+            let entry = meta.entry(sid).or_default();
+            entry.work_count += 1;
+            if entry.cover_work_id.is_none() && cover_id.is_some() {
+                entry.cover_work_id = Some(wid);
+                entry.cover_work_cover_id = cover_id;
             }
         }
     }

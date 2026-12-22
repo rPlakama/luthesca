@@ -121,9 +121,11 @@ async function mountPagesReader(ctx, view, work) {
     ? pendingPagesHandoff
     : null;
   pendingPagesHandoff = null;
-  const requestedPage = ctx.query.page !== undefined && ctx.query.page !== ""
-    ? Math.max(0, Number(ctx.query.page) || 0)
-    : (work.progress?.pageIdx ?? 0);
+  const requestedPage = handoff?.initialPage === "last" || ctx.query.page === "last"
+    ? "last"
+    : (ctx.query.page !== undefined && ctx.query.page !== ""
+      ? Math.max(0, Number(ctx.query.page) || 0)
+      : (work.progress?.pageIdx ?? 0));
   const mountFn = work.format === "pdf"
     ? (await import("../reader_pdf.js")).mountPdfReader
     : mountMangaReader;
@@ -140,14 +142,16 @@ async function mountPagesReader(ctx, view, work) {
     signal: ctx.signal,
     onNavigateWork: (targetWorkId, state = {}) => {
       if (!targetWorkId) return;
+      const targetPage = state.fromEnd ? "last" : 0;
       pendingPagesHandoff = {
         workId: String(targetWorkId),
         mode: state.mode,
         direction: state.direction,
         coverAlone: state.coverAlone,
         night: state.night,
+        initialPage: targetPage,
       };
-      ctx.navigate(`/reader/${encodeURIComponent(String(targetWorkId))}?page=0`);
+      ctx.navigate(`/reader/${encodeURIComponent(String(targetWorkId))}?page=${targetPage}`);
     },
   });
   const dispose = idempotentDispose(handle);
@@ -158,11 +162,18 @@ async function mountPagesReader(ctx, view, work) {
 /** T5.3 reflowable engine mount with optional non-LLM translation overlay. */
 async function mountTextReader(ctx, view, work) {
   const { mountNovelReader } = await import("../reader_novel.js");
-  let currentChapter = Math.max(1, Number(ctx.query.chapter ?? work.progress?.chapterIdx ?? 1) || 1);
+  const initialPosition = String(ctx.query?.pos ?? "").toLowerCase() === "end" ? "end" : "start";
+  let currentChapter = ctx.query.chapter === "last"
+    ? Math.max(1, Number(work.chapterCount ?? work.chapters?.length ?? 1) || 1)
+    : Math.max(1, Number(ctx.query.chapter ?? work.progress?.chapterIdx ?? 1) || 1);
   const initialAnchor = parseAnchorParam(ctx.query.anchor);
   const preferOriginal = String(ctx.query?.lang ?? "").toLowerCase() === "original";
   const translationAllowed = Boolean(ctx.features?.ao3TranslationEnabled);
   const localCacheId = `local:${work.id}`;
+  const neighbors = await fetch(`${API_BASE}/works/${encodeURIComponent(String(work.id))}/neighbors`, {
+    credentials: "same-origin",
+    signal: ctx.signal,
+  }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
 
   let showTranslated = !preferOriginal && Boolean(
     work.translation?.translatedChapters?.includes(currentChapter)
@@ -172,6 +183,7 @@ async function mountTextReader(ctx, view, work) {
   let userChoseLang = preferOriginal;
   let translationJob = null;
   let handle = null;
+  let mountSeq = 0;
   let disposed = false;
   const chapterMeta = new Map();
 
@@ -359,12 +371,17 @@ async function mountTextReader(ctx, view, work) {
   }
 
   async function mountEngine({ chapterIdx = currentChapter, anchor = initialAnchor } = {}) {
+    const seq = ++mountSeq; // newest mount owns the handle; older resolves self-destruct
     if (handle) {
       try { handle.destroy(); } catch { /* ignore */ }
       handle = null;
     }
-    handle = await mountNovelReader({
-      root,
+    // Per-mount slot: a superseded mount's destroy() clears only its own
+    // detached slot, never the newer reader that now owns `root`.
+    const slot = h("div", { class: "reader-mount__slot" });
+    root.replaceChildren(slot);
+    const next = await mountNovelReader({
+      root: slot,
       apiBase: API_BASE,
       workId: work.id,
       chapterIdx,
@@ -375,11 +392,19 @@ async function mountTextReader(ctx, view, work) {
       cache: (translationAllowed || work.translation) ? null : (ctx.cache ?? undefined),
       csrfToken: ctx.api?.getCsrfToken?.() ?? undefined,
       work,
+      neighbors,
+      initialPosition: anchor ? "start" : initialPosition,
       prefs: ctx.account?.prefs ?? null,
       progress: work.progress,
       initialAnchor: anchor,
       signal: ctx.signal,
       fetch: localReaderFetch,
+      onNavigateWork: (targetWorkId, { position = "start" } = {}) => {
+        if (!targetWorkId) return;
+        const langSuffix = preferOriginal ? "&lang=original" : "";
+        const targetQuery = position === "end" ? "chapter=last&pos=end" : "chapter=1";
+        ctx.navigate(`/reader/${encodeURIComponent(String(targetWorkId))}?${targetQuery}${langSuffix}`);
+      },
       onPrefs: (patch) => {
         if (ctx.account && patch && typeof patch === "object") {
           ctx.account.prefs = {
@@ -402,6 +427,8 @@ async function mountTextReader(ctx, view, work) {
       },
       onBack: () => ctx.navigate(`/works/${encodeURIComponent(work.id)}`),
     });
+    if (seq !== mountSeq || disposed) { try { next.destroy?.(); } catch { /* superseded */ } return; }
+    handle = next;
     syncTranslationBanner();
   }
 

@@ -12,7 +12,7 @@
 import { api } from "../api.js";
 import { badge, button, clear, emptyState, errorState, formatTime, h, progressLinear, svg } from "./ui.js";
 import { ao3ErrorText } from "./ao3_session.js";
-import { openTranslateSettingsDialog } from "./ao3_translate.js";
+import { getEngineSpec, openTranslateSettingsDialog } from "./ao3_translate.js";
 
 function workLinkInfo(targetId) {
   const raw = String(targetId ?? "").trim();
@@ -66,6 +66,7 @@ export async function renderTranslations(ctx) {
 
   let activeJob = null;
   let auditEntries = [];
+  let prefs = null;
   let filterMode = "all"; // "all" | "failed" | "done"
   let loadError = null;
   let loading = true;
@@ -76,9 +77,16 @@ export async function renderTranslations(ctx) {
     loadError = null;
     render();
     try {
-      const data = await api.ao3.translation.jobs({ limit: 80 }, { signal: ctx.signal });
+      // W3-W1: load the per-account translation preferences alongside the job
+      // queue so the page mirrors Mobile TranslationsScreen (active job +
+      // preferences + audit). A prefs failure never blocks the job/audit view.
+      const [data, prefsData] = await Promise.all([
+        api.ao3.translation.jobs({ limit: 80 }, { signal: ctx.signal }),
+        api.ao3.translation.getPrefs({ signal: ctx.signal }).catch(() => null),
+      ]);
       activeJob = data?.active ?? null;
       auditEntries = Array.isArray(data?.audit) ? data.audit : [];
+      prefs = prefsData ?? prefs;
     } catch (error) {
       if (error?.name === "AbortError") return;
       loadError = error;
@@ -291,6 +299,63 @@ export async function renderTranslations(ctx) {
     return card;
   }
 
+  /** Compact read-only summary of the per-account translation preferences. */
+  function renderPrefsCard() {
+    const src = prefs?.prefs && typeof prefs.prefs === "object" ? prefs.prefs : (prefs ?? {});
+    const targetLang = String(src.target_lang ?? src.targetLang ?? "en") || "en";
+    const engineKey = String(src.engine ?? src.engineKind ?? "openai_compat") || "openai_compat";
+    const useDefault = src.use_admin_default !== undefined
+      ? Boolean(src.use_admin_default)
+      : Boolean(src.useAdminDefault);
+    const adminDefault = src.admin_default_engine ?? src.adminDefaultSummary ?? prefs?.admin_default_engine ?? null;
+    const translateNotes = src.translate_notes !== undefined
+      ? Boolean(src.translate_notes)
+      : Boolean(src.translateNotes);
+    const glossary = src.glossary;
+    let glossaryCount = 0;
+    if (Array.isArray(glossary)) glossaryCount = glossary.length;
+    else if (glossary && typeof glossary === "object") glossaryCount = Object.keys(glossary).length;
+    else if (typeof glossary === "string" && glossary.trim() !== "") {
+      glossaryCount = glossary.split(/\r?\n/).filter((line) => line.trim() !== "").length;
+    }
+    const engineLabel = useDefault
+      ? `Admin default${adminDefault ? ` · ${adminDefault}` : ""}`
+      : (getEngineSpec(engineKey)?.label ?? engineKey);
+
+    const card = h("section", { class: "settings-card stack", attrs: { "aria-label": "Translation preferences" } },
+      h("div", { class: "ao3-row-between" },
+        h("div", {},
+          h("h2", { class: "settings-card__title", text: "Translation preferences" }),
+          h("p", { class: "settings-card__subtitle", text: "Target language, provider, glossary and author-note handling for your account." }),
+        ),
+        button("Edit preferences", {
+          variant: "tonal",
+          icon: "settings",
+          onClick: () => openTranslateSettingsDialog(ctx, {
+            onSaved: (saved) => {
+              prefs = saved ?? prefs;
+              render();
+            },
+          }),
+        }),
+      ),
+    );
+    if (!prefs) {
+      card.append(h("p", { class: "muted", text: "Preferences are not available right now — open the settings dialog to retry." }));
+      return card;
+    }
+    const details = h("dl", { class: "info-grid" });
+    const addInfo = (label, value) => {
+      details.append(h("div", {}, h("dt", { text: label }), h("dd", { text: String(value) })));
+    };
+    addInfo("Target language", targetLang);
+    addInfo("Provider", engineLabel);
+    addInfo("Author notes", translateNotes ? "Translated" : "Original only");
+    addInfo("Glossary", glossaryCount > 0 ? `${glossaryCount} ${glossaryCount === 1 ? "term" : "terms"}` : "None");
+    card.append(details);
+    return card;
+  }
+
   function render() {
     clear(page);
     const header = h("header", { class: "page-header" },
@@ -330,7 +395,7 @@ export async function renderTranslations(ctx) {
       return;
     }
 
-    page.append(renderActiveCard(), renderAuditCard());
+    page.append(renderActiveCard(), renderPrefsCard(), renderAuditCard());
   }
 
   await refresh();

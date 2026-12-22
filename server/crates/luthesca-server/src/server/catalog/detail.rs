@@ -296,8 +296,10 @@ async fn load_cover_and_palette(
     };
     let id: String = decode(&row, "id")?;
     let cover = CoverView {
-        thumb_url: format!("/api/v1/works/{work_id}/cover?size=thumb"),
-        full_url: format!("/api/v1/works/{work_id}/cover?size=full"),
+        // Version every URL with the cover id/hash so replacing a cover busts
+        // browser caches immediately (matching `catalog::cover_url`).
+        thumb_url: format!("/api/v1/works/{work_id}/cover?size=thumb&v={id}"),
+        full_url: format!("/api/v1/works/{work_id}/cover?size=full&v={id}"),
         id,
         width: decode(&row, "width")?,
         height: decode(&row, "height")?,

@@ -1,12 +1,25 @@
 package dev.luthesca.mobile.core.network
 
 import dev.luthesca.mobile.core.network.dto.Ao3AutocompleteResponse
+import dev.luthesca.mobile.core.network.dto.Ao3ActionResponse
+import dev.luthesca.mobile.core.network.dto.Ao3BookmarkMutationResponse
+import dev.luthesca.mobile.core.network.dto.Ao3BookmarkRequest
 import dev.luthesca.mobile.core.network.dto.Ao3CachedWorksResponse
 import dev.luthesca.mobile.core.network.dto.Ao3ChapterResponseDto
+import dev.luthesca.mobile.core.network.dto.Ao3CommentRequest
+import dev.luthesca.mobile.core.network.dto.Ao3CommentUpdateRequest
+import dev.luthesca.mobile.core.network.dto.Ao3CommentsResponse
 import dev.luthesca.mobile.core.network.dto.Ao3ContinueResponse
+import dev.luthesca.mobile.core.network.dto.Ao3CookieImportRequest
+import dev.luthesca.mobile.core.network.dto.Ao3LoginRequest
 import dev.luthesca.mobile.core.network.dto.Ao3ProgressUpdateRequest
 import dev.luthesca.mobile.core.network.dto.Ao3SearchResponse
+import dev.luthesca.mobile.core.network.dto.Ao3SessionPingResponse
+import dev.luthesca.mobile.core.network.dto.Ao3SessionResponse
+import dev.luthesca.mobile.core.network.dto.Ao3SubscribeRequest
 import dev.luthesca.mobile.core.network.dto.Ao3WorkDetailResponse
+import dev.luthesca.mobile.core.network.dto.AnnotationEnvelopeResponse
+import dev.luthesca.mobile.core.network.dto.AnnotationsResponse
 import dev.luthesca.mobile.core.network.dto.BookmarkCreateResponse
 import dev.luthesca.mobile.core.network.dto.BookmarksResponse
 import dev.luthesca.mobile.core.network.dto.ChapterResponseDto
@@ -16,6 +29,7 @@ import dev.luthesca.mobile.core.network.dto.CollectionSingleResponse
 import dev.luthesca.mobile.core.network.dto.CollectionsListResponse
 import dev.luthesca.mobile.core.network.dto.ContinueReadingResponse
 import dev.luthesca.mobile.core.network.dto.CreateBookmarkRequest
+import dev.luthesca.mobile.core.network.dto.CreateAnnotationRequest
 import dev.luthesca.mobile.core.network.dto.CreateCollectionRequest
 import dev.luthesca.mobile.core.network.dto.CursorPageResponse
 import dev.luthesca.mobile.core.network.dto.HistoryListResponse
@@ -24,6 +38,7 @@ import dev.luthesca.mobile.core.network.dto.LikeStatusDto
 import dev.luthesca.mobile.core.network.dto.LikesListResponse
 import dev.luthesca.mobile.core.network.dto.PatchTranslationPrefsRequest
 import dev.luthesca.mobile.core.network.dto.PageManifestDto
+import dev.luthesca.mobile.core.network.dto.PrefsResponseDto
 import dev.luthesca.mobile.core.network.dto.ProgressDto
 import dev.luthesca.mobile.core.network.dto.ProgressListResponse
 import dev.luthesca.mobile.core.network.dto.ProgressUpdateRequest
@@ -34,10 +49,12 @@ import dev.luthesca.mobile.core.network.dto.SingleProgressResponse
 import dev.luthesca.mobile.core.network.dto.TranslateWorkRequest
 import dev.luthesca.mobile.core.network.dto.TranslationJobsResponse
 import dev.luthesca.mobile.core.network.dto.TranslationPrefsResponse
+import dev.luthesca.mobile.core.network.dto.UpdateAnnotationRequest
 import dev.luthesca.mobile.core.network.dto.UpdateCollectionRequest
 import dev.luthesca.mobile.core.network.dto.WorkNeighborsDto
 import dev.luthesca.mobile.core.network.dto.WorkSummaryDto
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import okhttp3.ResponseBody
 import retrofit2.Response
 import retrofit2.http.Body
@@ -300,4 +317,118 @@ interface LuthescaApi {
         @Path("id") workId: String,
         @Path("idx") chapterIdx: Int,
     ): Response<ResponseBody>
+
+    // Account preferences sync
+    @GET("api/v1/prefs")
+    suspend fun prefs(): PrefsResponseDto
+
+    @PATCH("api/v1/prefs")
+    suspend fun patchPrefs(@Body body: JsonObject): PrefsResponseDto
+
+    // Annotations / highlights CRUD
+    @GET("api/v1/works/{id}/annotations")
+    suspend fun workAnnotations(@Path("id") workId: String): AnnotationsResponse
+
+    @POST("api/v1/works/{id}/annotations")
+    suspend fun createAnnotation(
+        @Path("id") workId: String,
+        @Body body: CreateAnnotationRequest,
+    ): AnnotationEnvelopeResponse
+
+    @PATCH("api/v1/annotations/{id}")
+    suspend fun updateAnnotation(
+        @Path("id") annotationId: String,
+        @Body body: UpdateAnnotationRequest,
+    ): Response<Unit>
+
+    @DELETE("api/v1/annotations/{id}")
+    suspend fun deleteAnnotation(@Path("id") annotationId: String): Response<Unit>
+
+    // AO3 session management
+    @GET("api/v1/ao3/session")
+    suspend fun ao3Session(): Ao3SessionResponse
+
+    @DELETE("api/v1/ao3/session")
+    suspend fun ao3DeleteSession(): Ao3SessionResponse
+
+    @POST("api/v1/ao3/session/ping")
+    suspend fun ao3PingSession(): Ao3SessionPingResponse
+
+    @POST("api/v1/ao3/session/logout")
+    suspend fun ao3LogoutSession(): Ao3SessionResponse
+
+    @POST("api/v1/ao3/session/cookies")
+    suspend fun ao3ImportCookies(@Body body: Ao3CookieImportRequest): Ao3SessionResponse
+
+    @POST("api/v1/ao3/session/login")
+    suspend fun ao3LoginPassword(@Body body: Ao3LoginRequest): Ao3SessionResponse
+
+    // AO3 reader write actions: subscriptions, reading flags, bookmarks, comments
+    @POST("api/v1/ao3/works/{id}/subscribe")
+    suspend fun ao3Subscribe(
+        @Path("id") workId: String,
+        @Body body: Ao3SubscribeRequest = Ao3SubscribeRequest(),
+    ): Ao3ActionResponse
+
+    @DELETE("api/v1/ao3/works/{id}/subscribe")
+    suspend fun ao3Unsubscribe(
+        @Path("id") workId: String,
+        @Query("subscription_id") subscriptionId: Long? = null,
+    ): Ao3ActionResponse
+
+    @POST("api/v1/ao3/works/{id}/mark-for-later")
+    suspend fun ao3MarkForLater(@Path("id") workId: String): Ao3ActionResponse
+
+    @DELETE("api/v1/ao3/works/{id}/mark-for-later")
+    suspend fun ao3ClearMarkForLater(@Path("id") workId: String): Ao3ActionResponse
+
+    @POST("api/v1/ao3/works/{id}/mark-as-read")
+    suspend fun ao3MarkAsRead(@Path("id") workId: String): Ao3ActionResponse
+
+    @POST("api/v1/ao3/works/{id}/bookmark")
+    suspend fun ao3CreateBookmark(
+        @Path("id") workId: String,
+        @Body body: Ao3BookmarkRequest,
+    ): Ao3BookmarkMutationResponse
+
+    @PATCH("api/v1/ao3/bookmarks/{id}")
+    suspend fun ao3UpdateBookmark(
+        @Path("id") bookmarkId: Long,
+        @Body body: Ao3BookmarkRequest,
+    ): Ao3BookmarkMutationResponse
+
+    @DELETE("api/v1/ao3/bookmarks/{id}")
+    suspend fun ao3DeleteBookmark(@Path("id") bookmarkId: Long): Ao3ActionResponse
+
+    @GET("api/v1/ao3/works/{id}/comments")
+    suspend fun ao3Comments(
+        @Path("id") workId: String,
+        @Query("chapter_idx") chapterIdx: Int = 1,
+        @Query("refresh") refresh: Int = 0,
+    ): Ao3CommentsResponse
+
+    @POST("api/v1/ao3/works/{id}/comments")
+    suspend fun ao3PostComment(
+        @Path("id") workId: String,
+        @Body body: Ao3CommentRequest,
+    ): Ao3ActionResponse
+
+    @PATCH("api/v1/ao3/comments/{id}")
+    suspend fun ao3UpdateComment(
+        @Path("id") commentId: String,
+        @Body body: Ao3CommentUpdateRequest,
+    ): Ao3ActionResponse
+
+    @DELETE("api/v1/ao3/comments/{id}")
+    suspend fun ao3DeleteComment(
+        @Path("id") commentId: String,
+        @Query("author_login") authorLogin: String? = null,
+    ): Ao3ActionResponse
+
+    @GET("api/v1/ao3/lists/{kind}")
+    suspend fun ao3LiveList(
+        @Path("kind") kind: String,
+        @Query("page") page: Int = 1,
+        @Query("refresh") refresh: Int = 0,
+    ): JsonObject
 }

@@ -1,13 +1,7 @@
 package dev.luthesca.mobile.feature.connect
 
-import android.content.Intent
-import android.net.Uri
-import android.os.Build
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,38 +10,26 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoStories
-import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Link
-import androidx.compose.material.icons.rounded.Palette
-import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -56,8 +38,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -69,14 +49,18 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dev.luthesca.mobile.core.auth.AppUiPrefs
+import dev.luthesca.mobile.core.auth.CryptoManager
 import dev.luthesca.mobile.core.auth.ServerCredentialsStore
 import dev.luthesca.mobile.core.network.LuthescaRepository
-import dev.luthesca.mobile.ui.theme.AppThemeMode
+import dev.luthesca.mobile.feature.more.StorageSettingsSection
+import dev.luthesca.mobile.feature.more.ThemeSettingsSection
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 data class ConnectUiState(
@@ -103,6 +87,19 @@ class ConnectViewModel @Inject constructor(
     val state: StateFlow<ConnectUiState> = _state.asStateFlow()
     val uiPrefsFlow = store.uiPrefsFlow
 
+    init {
+        // Surface a stored-credential keystore decryption failure instead of silently
+        // dropping to an empty connect form (ServerCredentialsStore sets this when the
+        // Android Keystore key was invalidated/rotated or the ciphertext is corrupt).
+        viewModelScope.launch {
+            store.credentialError.collect { message ->
+                if (!message.isNullOrBlank()) {
+                    _state.update { it.copy(error = message) }
+                }
+            }
+        }
+    }
+
     fun onUrlChanged(value: String) {
         _state.update { it.copy(serverUrl = value, error = null) }
     }
@@ -125,22 +122,49 @@ class ConnectViewModel @Inject constructor(
         }
         viewModelScope.launch {
             _state.update { it.copy(isConnecting = true, error = null) }
+            // Snapshot the in-memory auth before swapping to the candidate credentials so a
+            // failed probe restores the prior server/key instead of leaving auth half-applied.
+            val previousAuth = store.snapshotAuth()
             store.setTransientAuth(url, key)
             runCatching {
-                repository.clientMe()
+                // Force a fresh /client/me probe: never accept a cached response from a
+                // previous connection or the transient URL's cache entry.
+                repository.clientMe(forceRefresh = true)
             }.onSuccess { me ->
-                store.saveCredentials(url, key, me)
-                _state.update { it.copy(isConnecting = false) }
-                onConnected()
+                // Keystore AES-GCM encryption + DataStore write happen off the main thread.
+                val saved = runCatching {
+                    withContext(Dispatchers.IO) { store.saveCredentials(url, key, me) }
+                }
+                if (saved.isSuccess) {
+                    _state.update { it.copy(isConnecting = false) }
+                    onConnected()
+                } else {
+                    // Keystore encryption failed: roll back to the prior auth and surface the
+                    // user-safe keystore message instead of crashing or silently disconnecting.
+                    store.restoreAuth(previousAuth)
+                    _state.update {
+                        it.copy(
+                            isConnecting = false,
+                            error = saved.exceptionOrNull().toConnectError(),
+                        )
+                    }
+                }
             }.onFailure { err ->
+                store.restoreAuth(previousAuth)
                 _state.update {
                     it.copy(
                         isConnecting = false,
-                        error = repository.formatError(err),
+                        error = err.toConnectError(),
                     )
                 }
             }
         }
+    }
+
+    private fun Throwable?.toConnectError(): String = when (this) {
+        null -> "Could not save credentials. Try again."
+        is CryptoManager.CryptoException -> message ?: ServerCredentialsStore.CREDENTIAL_ERROR_FALLBACK
+        else -> repository.formatError(this)
     }
 }
 
@@ -152,28 +176,6 @@ fun ConnectScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val uiPrefs by viewModel.uiPrefsFlow.collectAsStateWithLifecycle(initialValue = AppUiPrefs())
     var showKey by rememberSaveable { mutableStateOf(false) }
-    val context = LocalContext.current
-
-    val folderPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocumentTree(),
-    ) { uri: Uri? ->
-        if (uri != null) {
-            runCatching {
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
-                )
-            }
-            val label = uri.lastPathSegment?.substringAfter(':')?.ifBlank { null } ?: "Custom folder"
-            viewModel.updateUiPrefs {
-                it.copy(
-                    downloadStorageMode = "CUSTOM",
-                    downloadTreeUri = uri.toString(),
-                    downloadStorageLabel = label,
-                )
-            }
-        }
-    }
 
     Scaffold { innerPadding ->
         Column(
@@ -217,163 +219,29 @@ fun ConnectScreen(
                 )
             }
 
-            // 1. Appearance / Theme
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                shape = MaterialTheme.shapes.large,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Palette,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                        )
-                        Text("Theme", style = MaterialTheme.typography.titleMedium)
-                    }
-                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                        AppThemeMode.entries.forEachIndexed { idx, mode ->
-                            SegmentedButton(
-                                selected = uiPrefs.themeMode == mode,
-                                onClick = { viewModel.updateUiPrefs { it.copy(themeMode = mode) } },
-                                shape = SegmentedButtonDefaults.itemShape(idx, AppThemeMode.entries.size),
-                            ) {
-                                Text(
-                                    when (mode) {
-                                        AppThemeMode.SYSTEM -> "System"
-                                        AppThemeMode.LIGHT -> "Light"
-                                        AppThemeMode.DARK -> "Dark"
-                                    },
-                                )
-                            }
-                        }
-                    }
-                    Text(
-                        text = "Theme Color",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    dev.luthesca.mobile.ui.components.ThemeColorSwatchPicker(
-                        selectedArgb = uiPrefs.customSeedColorArgb,
-                        onSelect = { argb -> viewModel.updateUiPrefs { it.copy(customSeedColorArgb = argb) } },
-                    )
-                    ListItem(
-                        headlineContent = { Text("OLED pure black") },
-                        supportingContent = { Text("Pure #000000 surfaces in dark mode") },
-                        trailingContent = {
-                            Switch(
-                                checked = uiPrefs.amoledDark,
-                                onCheckedChange = { v -> viewModel.updateUiPrefs { it.copy(amoledDark = v) } },
-                            )
-                        },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    )
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        ListItem(
-                            headlineContent = { Text("Material You wallpaper color") },
-                            trailingContent = {
-                                Switch(
-                                    checked = uiPrefs.dynamicColor,
-                                    onCheckedChange = { v -> viewModel.updateUiPrefs { it.copy(dynamicColor = v) } },
-                                )
-                            },
-                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                        )
-                    }
-                    ListItem(
-                        headlineContent = { Text("Per-series dynamic theme") },
-                        supportingContent = { Text("Adapt series & reader colors to each cover") },
-                        trailingContent = {
-                            Switch(
-                                checked = uiPrefs.coverDerivedColor,
-                                onCheckedChange = { v -> viewModel.updateUiPrefs { it.copy(coverDerivedColor = v) } },
-                            )
-                        },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    )
-                }
-            }
+            // 1. Appearance / Theme — shared with Settings (`/inherit`).
+            ThemeSettingsSection(
+                uiPrefs = uiPrefs,
+                onThemeModeChange = { mode -> viewModel.updateUiPrefs { it.copy(themeMode = mode) } },
+                onSeedColorChange = { argb -> viewModel.updateUiPrefs { it.copy(customSeedColorArgb = argb) } },
+                onAmoledDarkChange = { v -> viewModel.updateUiPrefs { it.copy(amoledDark = v) } },
+                onDynamicColorChange = { v -> viewModel.updateUiPrefs { it.copy(dynamicColor = v) } },
+                onCoverDerivedColorChange = { v -> viewModel.updateUiPrefs { it.copy(coverDerivedColor = v) } },
+            )
 
-            // 2. Storage & Downloads
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                shape = MaterialTheme.shapes.large,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Storage,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                        )
-                        Text("Storage & Downloads", style = MaterialTheme.typography.titleMedium)
-                    }
-                    Text(
-                        text = "Current location: ${uiPrefs.downloadStorageLabel}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        FilterChip(
-                            selected = uiPrefs.downloadStorageMode == "EXTERNAL",
-                            onClick = {
-                                viewModel.updateUiPrefs {
-                                    it.copy(
-                                        downloadStorageMode = "EXTERNAL",
-                                        downloadTreeUri = null,
-                                        downloadStorageLabel = "App external storage",
-                                    )
-                                }
-                            },
-                            label = { Text("App external") },
-                        )
-                        FilterChip(
-                            selected = uiPrefs.downloadStorageMode == "INTERNAL",
-                            onClick = {
-                                viewModel.updateUiPrefs {
-                                    it.copy(
-                                        downloadStorageMode = "INTERNAL",
-                                        downloadTreeUri = null,
-                                        downloadStorageLabel = "App internal storage",
-                                    )
-                                }
-                            },
-                            label = { Text("App internal") },
+            // 2. Storage & Downloads — shared with Settings (`/inherit`).
+            StorageSettingsSection(
+                uiPrefs = uiPrefs,
+                onStorageSelected = { mode, treeUri, label ->
+                    viewModel.updateUiPrefs {
+                        it.copy(
+                            downloadStorageMode = mode,
+                            downloadTreeUri = treeUri,
+                            downloadStorageLabel = label,
                         )
                     }
-                    OutlinedButton(
-                        onClick = { folderPicker.launch(null) },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Icon(Icons.Rounded.FolderOpen, contentDescription = null)
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            if (uiPrefs.downloadStorageMode == "CUSTOM") {
-                                "Change custom folder"
-                            } else {
-                                "Choose custom folder…"
-                            },
-                        )
-                    }
-                }
-            }
+                },
+            )
 
             // 3. Server Connection
             OutlinedTextField(
@@ -422,7 +290,10 @@ fun ConnectScreen(
                 placeholder = { Text("ltc_1a2b3c4d_...") },
                 leadingIcon = { Icon(Icons.Rounded.Key, contentDescription = null) },
                 trailingIcon = {
-                    IconButton(onClick = { showKey = !showKey }) {
+                    IconButton(
+                        onClick = { showKey = !showKey },
+                        modifier = Modifier.size(48.dp),
+                    ) {
                         Icon(
                             imageVector = if (showKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
                             contentDescription = if (showKey) "Hide key" else "Show key",

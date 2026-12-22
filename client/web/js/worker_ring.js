@@ -3,8 +3,10 @@
  */
 
 export const DEFAULT_CEILING_BYTES = 150 * 1024 * 1024; // §A.1.7 strict ceiling
-const RING_BEHIND = 2;
-const RING_AHEAD = 8;
+// Must mirror `luthesca-wasm::manga::prefetch` (`RING_BEHIND`/`RING_AHEAD`):
+// the resident ring window is `[p-1 ..= p+4]` clipped to the work.
+const RING_BEHIND = 1;
+const RING_AHEAD = 4;
 
 export const EDGE_BUCKETS = [640, 1080, 1440, 1920, 2400];
 

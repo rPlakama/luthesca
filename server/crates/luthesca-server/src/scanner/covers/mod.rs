@@ -32,7 +32,7 @@ pub use claim::{Claim, claim_cover, claim_thumbnail, cover_in_flight, thumbnail_
 pub use pipeline::{
     CoverArt, CoverColor, CoverError, CoverOptions, CoverPalette, CoverSeed, CoverSource,
     MAX_SOURCE_EDGE, MAX_STORED_EDGE, THUMBNAIL_EDGE, ThumbFormat, build_cover, guard_dimensions,
-    probe_dimensions, process_all, process_cover, sha256_hex,
+    probe_dimensions, process_all, process_cover,
 };
 pub use storage::{CoverStore, StoredCover, store_cover, write_atomic};
 

@@ -9,13 +9,17 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use luthesca_ao3::{LiveListKind, LiveListPayload, SecretString};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{map_ao3_error, parse_ao3_search_query, parse_cached_works_query};
 use crate::server::auth::Authenticated;
 use crate::server::services::Services;
 use crate::server::{ApiError, AppState};
+
+mod state;
+
+use state::{load_work_progress, load_work_user_state};
 
 pub(super) fn router() -> Router<AppState> {
     Router::new()
@@ -49,6 +53,8 @@ pub(super) fn router() -> Router<AppState> {
 #[derive(Debug, Deserialize)]
 struct ImportCookiesBody {
     #[serde(alias = "cookie_text")]
+    /// Raw AO3 cookie export; immediately moved into a [`SecretString`] so the
+    /// plaintext jar is zeroized on drop and never logged.
     cookies: String,
     #[serde(default)]
     username_hint: Option<String>,
@@ -76,12 +82,15 @@ async fn get_session(
 async fn import_cookies(
     Extension(services): Extension<Arc<Services>>,
     Authenticated(session): Authenticated,
-    Json(body): Json<ImportCookiesBody>,
+    Json(mut body): Json<ImportCookiesBody>,
 ) -> Result<Json<Value>, ApiError> {
     let svc = services.ao3.service().await?;
     let aid = services.ao3.ao3_account_id(&session.account.id);
+    // Take the cookie jar out of the request body and own it in a zeroizing
+    // wrapper before it reaches the AO3 service or any error path.
+    let cookies = SecretString::new(std::mem::take(&mut body.cookies));
     let status = svc
-        .import_cookies(aid, body.username_hint.as_deref(), &body.cookies)
+        .import_cookies(aid, body.username_hint.as_deref(), cookies.expose())
         .await
         .map_err(|e| match &e {
             luthesca_ao3::Ao3Error::Validation(msg) if msg.contains("could not detect AO3") => {
@@ -518,15 +527,6 @@ struct WorkQuery {
     refresh: Option<String>,
 }
 
-#[derive(Debug, Default, Serialize)]
-struct WorkUserState {
-    kudosed: bool,
-    subscribed: bool,
-    marked_for_later: bool,
-    bookmark_id: Option<i64>,
-    bookmark: Option<Value>,
-}
-
 async fn get_work(
     Extension(services): Extension<Arc<Services>>,
     Authenticated(session): Authenticated,
@@ -555,107 +555,6 @@ async fn get_work(
         "user_state": user_state,
         "translation": translation,
     })))
-}
-
-async fn load_work_progress(
-    pool: &sqlx::SqlitePool,
-    account_id: i64,
-    work_id: &str,
-) -> Option<luthesca_ao3::ReadingProgress> {
-    let row: Option<(i64, i64, i64, f64, i64)> = sqlx::query_as(
-        "SELECT chapter_idx, block_idx, char_offset, pct, updated_at \
-         FROM ao3_progress WHERE account_id = ? AND work_id = ?",
-    )
-    .bind(account_id)
-    .bind(work_id)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten();
-
-    row.map(|(chapter_idx, block_idx, char_offset, pct, updated_at)| {
-        luthesca_ao3::ReadingProgress {
-            account_id,
-            work_id: work_id.to_owned(),
-            chapter_idx,
-            block_idx,
-            char_offset,
-            pct,
-            updated_at,
-        }
-    })
-}
-
-async fn load_work_user_state(
-    pool: &sqlx::SqlitePool,
-    account_id: i64,
-    work_id: &str,
-) -> WorkUserState {
-    let kudosed: bool = sqlx::query_scalar::<_, i64>(
-        "SELECT 1 FROM ao3_kudos_sent WHERE account_id = ? AND work_id = ?",
-    )
-    .bind(account_id)
-    .bind(work_id)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten()
-    .is_some();
-
-    let subscribed: bool = sqlx::query_scalar::<_, i64>(
-        "SELECT 1 FROM ao3_subscriptions WHERE account_id = ? AND target_id = ?",
-    )
-    .bind(account_id)
-    .bind(work_id)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten()
-    .is_some();
-
-    let marked_for_later: bool = sqlx::query_scalar::<_, i64>(
-        "SELECT marked_for_later FROM ao3_reading_flags WHERE account_id = ? AND work_id = ?",
-    )
-    .bind(account_id)
-    .bind(work_id)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten()
-    .is_some_and(|v| v != 0);
-
-    let bm_row: Option<(Option<i64>, String, String, i64, i64)> = sqlx::query_as(
-        "SELECT bookmark_id, notes, tags, is_private, is_rec \
-         FROM ao3_bookmarks_local WHERE account_id = ? AND work_id = ?",
-    )
-    .bind(account_id)
-    .bind(work_id)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten();
-
-    let (bookmark_id, bookmark) = match bm_row {
-        Some((bm_id, notes, tags, is_private, is_rec)) => (
-            bm_id,
-            Some(json!({
-                "id": bm_id,
-                "notes": notes,
-                "tags": tags,
-                "private": is_private != 0,
-                "rec": is_rec != 0,
-            })),
-        ),
-        None => (None, None),
-    };
-
-    WorkUserState {
-        kudosed,
-        subscribed,
-        marked_for_later,
-        bookmark_id,
-        bookmark,
-    }
 }
 
 async fn get_chapter(

@@ -284,7 +284,7 @@ async fn load_local_chapter_html(
         .ok_or(ApiError::NotFound)?;
     let record = work_record(work);
     let cached = chapter_cache::load_or_read(
-        &state.databases.media,
+        &state.databases,
         &adapter,
         &record,
         chapter_idx,

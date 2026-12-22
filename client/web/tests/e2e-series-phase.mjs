@@ -171,7 +171,7 @@ export async function runSeriesMetadataPhase(page, check) {
       && seriesPage.works === 24, JSON.stringify(seriesPage));
 
   /* --- Library cards: compact series label ---------------------------- */
-  await navigate(page, "/library");
+  await navigate(page, "/library?view=works");
   await page.waitFor(`document.querySelectorAll(".virtual-grid__item").length >= 6`, 20000, "library cards");
   await sleep(360);
   const cards = await page.evaluate(`(() => {
@@ -223,7 +223,7 @@ export async function runSeriesMetadataPhase(page, check) {
   await page.evaluate(`document.querySelector(".info-grid .series-link")?.scrollIntoView({ block: "center" })`);
   await sleep(160);
   await page.screenshot("f3-series-detail-mobile-dark", { resetScroll: false });
-  await navigate(page, "/library");
+  await navigate(page, "/library?view=works");
   await page.waitFor(`Boolean(document.querySelector(".work-card__series"))`, 20000, "mobile series card label");
   const mobileLibrary = await overflowOf(page);
   check("zero horizontal overflow — /works + /library mobile (series metadata)", fits(mobileDetail) && fits(mobileLibrary),
@@ -235,7 +235,10 @@ export async function runSeriesMetadataPhase(page, check) {
   await navigate(page, "/works/w0001");
   await page.waitFor(`Boolean(document.querySelector(".info-grid .series-link"))`, 15000, "zoom series row");
   const zoomDetail = await overflowOf(page);
-  await navigate(page, "/library");
+  // `/library` defaults to the Series browser; the compact series-label cards are
+  // a works-catalog surface, so exercise `/library?view=works` (series default is
+  // covered by the library phase).
+  await navigate(page, "/library?view=works");
   await page.waitFor(`Boolean(document.querySelector(".work-card__series"))`, 20000, "zoom series card label");
   const zoomLibrary = await overflowOf(page);
   check("zero horizontal overflow at 200 % zoom (720×450 CSS px, series metadata)",

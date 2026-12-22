@@ -166,7 +166,7 @@ export async function renderAdmin(ctx) {
     else if (id === "libraries") {
       await renderAdminLibraries({ panel: panelById.get("libraries"), ctx, addDisposer: addTabDisposer });
     } else if (id === "api") {
-      await renderAdminApi({ panel: panelById.get("api"), ctx });
+      await renderAdminApi({ panel: panelById.get("api"), ctx, addDisposer: addTabDisposer });
     } else if (id === "external") {
       await renderAdminExternal({
         panel: panelById.get("external"),
@@ -357,6 +357,7 @@ export async function renderAdmin(ctx) {
         label.append(checkbox, h("span", { text: `${library.name} · ${library.mediaType || "library"}` }));
         body.append(label);
       }
+      body.append(errorBox);
       dialog.append(
         h("div", { class: "dialog__header" }, h("h2", { class: "dialog__heading", id: "grants-title", text: `Library access — @${account.username}` })),
         body,
@@ -381,7 +382,6 @@ export async function renderAdmin(ctx) {
           }),
         ),
       );
-      dialog.append(errorBox);
       document.body.append(dialog);
       dialog.addEventListener("close", () => dialog.remove(), { once: true });
       dialog.showModal();
@@ -458,7 +458,12 @@ export async function renderAdmin(ctx) {
     );
     const grid = h("dl", { class: "stat-grid" });
     const refreshButton = button("Refresh", { variant: "text", icon: "refresh", onClick: () => refresh() });
-    const flushButton = button("Checkpoint (fsync) Now", { variant: "filled", icon: "database", onClick: () => flush() });
+    // W1-W2: keep the leading SVG icon mounted while the label flips to
+    // "Checkpointing…" — setting `textContent` on the button itself would
+    // delete the icon and never restore it.
+    const flushLabel = h("span", { class: "button__label", text: "Checkpoint (fsync) Now" });
+    const flushButton = button("", { variant: "filled", icon: "database", onClick: () => flush() });
+    flushButton.append(flushLabel);
     const actions = h("div", { class: "page-actions" }, refreshButton, flushButton);
     card.append(grid, actions);
     panel.append(card);
@@ -482,7 +487,7 @@ export async function renderAdmin(ctx) {
 
     async function flush() {
       flushButton.disabled = true;
-      flushButton.textContent = "Checkpointing…";
+      flushLabel.textContent = "Checkpointing…";
       try {
         await admin.flush();
         ctx.shell.notify("WAL checkpoint (fsync) completed");
@@ -492,16 +497,22 @@ export async function renderAdmin(ctx) {
         ctx.shell.reportError(error, "Could not flush the write batch");
       } finally {
         flushButton.disabled = false;
-        flushButton.textContent = "Checkpoint (fsync) Now";
+        flushLabel.textContent = "Checkpoint (fsync) Now";
       }
     }
 
     await refresh();
     clearInterval(state.diagnosticsTimer);
+    state.diagnosticsTimer = 0;
     state.diagnosticsTimer = setInterval(() => {
       if (state.tab === "system" && panel.isConnected) refresh();
     }, 3000);
-    addDisposer(() => clearInterval(state.diagnosticsTimer));
+    // W1-W2: the polling timer belongs to the System tab (cleared on every
+    // tab switch and on unmount) rather than the whole view's disposers.
+    addTabDisposer(() => {
+      clearInterval(state.diagnosticsTimer);
+      state.diagnosticsTimer = 0;
+    });
   }
 
   /**
@@ -622,4 +633,3 @@ function errorText(error) {
   if (error.status === 0) return "The server is unreachable.";
   return error.message || "Unexpected response from the server.";
 }
-

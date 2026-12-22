@@ -8,14 +8,17 @@
 //! * `pct` keeps its v1 meaning: the fraction **inside the current chapter** for
 //!   `render_pipeline = 'text'` and the fraction of the page count for
 //!   `render_pipeline = 'pages'`. Readers anchor with it; it is not a whole-work
-//!   figure for text works.
+//!   figure for text works. PDFs are scanned as `pages` but read as synthetic
+//!   reflow chapters (`ceil(page_count / 15)`): page-only writes keep the pages
+//!   model, while a chapter/block anchor uses the text model.
 //! * `total_pct` is always computed **server-side** from the work's readable
 //!   chapters (`chapters.word_count > 0`):
 //!   `(Σ words(idx < chapter_idx) + pct × words(chapter_idx)) / Σ words`,
 //!   clamped to `0.0..=1.0`. A text work without word weights falls back to the
 //!   uniform model `(chapter_idx - 1 + pct) / max(chapter_count, 1)`; the pages
-//!   pipeline stores `total_pct = pct`. A client-supplied total is never
-//!   trusted (the request model has no such field).
+//!   pipeline stores `total_pct = pct` (including PDF page-only writes). A
+//!   client-supplied total is never trusted (the request model has no such
+//!   field).
 //! * `completed` is sticky: a progress write can set it but never clear it, and
 //!   end-of-book is inferred too — text: `total_pct >= 0.995` while on the last
 //!   readable chapter; pages: `pct >= 0.999`.
@@ -46,10 +49,9 @@ use serde_json::Value;
 use sqlx::AssertSqlSafe;
 use sqlx::sqlite::SqliteConnection;
 
-use crate::formats::RenderPipeline;
 use crate::server::auth::Authenticated;
 use crate::server::catalog::{
-    ProgressView, decode_progress, load_work, push_placeholders, readable_library_ids,
+    ProgressView, decode_progress, load_work, push_library_acl, readable_library_ids,
 };
 use crate::server::services::{decode, now_ms};
 use crate::server::{ApiError, AppState};
@@ -160,10 +162,10 @@ pub(super) async fn list_progress(
          p.finished_at AS p_finished_at, p.updated_at AS p_updated_at, \
          w.title AS work_title, w.library_id \
          FROM reading_progress p JOIN works w ON w.id = p.work_id \
-         WHERE p.account_id = ? AND w.library_id IN (",
+         WHERE p.account_id = ? AND ",
     );
-    push_placeholders(&mut sql, allowed.len());
-    sql.push_str(") ORDER BY p.updated_at DESC, p.work_id DESC LIMIT ?");
+    push_library_acl(&mut sql, &allowed);
+    sql.push_str(" ORDER BY p.updated_at DESC, p.work_id DESC LIMIT ?");
     let mut statement = sqlx::query(AssertSqlSafe(sql)).bind(&session.account.id);
     for library_id in &allowed {
         statement = statement.bind(library_id);
@@ -232,6 +234,13 @@ pub(super) async fn update_progress(
             "progress indices must not be negative",
         ));
     }
+    if let Some(idx) = update.chapter_idx
+        && idx > i64::from(work.max_chapters())
+    {
+        return Err(ApiError::BadRequest(
+            "chapter_idx is out of range for this work",
+        ));
+    }
     if let Some(pct) = update.pct
         && (!pct.is_finite() || !(0.0..=1.0).contains(&pct))
     {
@@ -286,25 +295,27 @@ pub(super) async fn update_progress(
     let incoming_completed =
         requested_completed.unwrap_or_else(|| stored.as_ref().is_some_and(|row| row.completed));
 
-    let (total_pct, last_readable_idx) = match work.pipeline {
-        RenderPipeline::Pages => (pct.clamp(0.0, 1.0), None),
-        RenderPipeline::Text => {
-            text_total_pct(
-                &mut tx,
-                &work_id,
-                chapter_idx,
-                pct,
-                i64::from(work.chapter_count),
-            )
-            .await?
-        }
+    // PDFs are scanned with `render_pipeline = pages` even when read as
+    // reflowable text; an anchor inside a synthetic chapter (chapter 2+, block
+    // or char offset) uses the whole-work text model, while plain page progress
+    // keeps the pages-pipeline logic unchanged.
+    let text_mode = work.uses_text_progress(chapter_idx, block_idx, char_offset);
+    let (total_pct, last_readable_idx) = if text_mode {
+        text_total_pct(
+            &mut tx,
+            &work_id,
+            chapter_idx,
+            pct,
+            i64::from(work.max_chapters()),
+        )
+        .await?
+    } else {
+        (pct.clamp(0.0, 1.0), None)
     };
-    let end_of_book = match work.pipeline {
-        RenderPipeline::Pages => pct >= PAGES_END_OF_BOOK,
-        RenderPipeline::Text => {
-            total_pct >= TEXT_END_OF_BOOK
-                && last_readable_idx.is_none_or(|last| chapter_idx >= last)
-        }
+    let end_of_book = if text_mode {
+        total_pct >= TEXT_END_OF_BOOK && last_readable_idx.is_none_or(|last| chapter_idx >= last)
+    } else {
+        pct >= PAGES_END_OF_BOOK
     };
     // Completion is sticky: never let a re-open / top-of-chapter save clear it.
     let completed =
@@ -481,18 +492,19 @@ fn parse_progress_body(headers: &HeaderMap, body: &[u8]) -> Result<ProgressUpdat
 
 /// Parses a urlencoded progress form (numeric fields only).
 fn progress_from_form(text: &str) -> Result<ProgressUpdate, ApiError> {
-    let mut fields: HashMap<&str, &str> = HashMap::new();
+    let mut fields: HashMap<String, String> = HashMap::new();
     for pair in text.split('&') {
         let Some((name, value)) = pair.split_once('=') else {
             continue;
         };
-        fields.insert(name, value);
+        fields.insert(percent_decode_form(name), percent_decode_form(value));
     }
     let number = |name: &str| -> Result<Option<i64>, ApiError> {
         fields
             .get(name)
             .map(|raw| {
-                raw.parse::<i64>()
+                raw.trim()
+                    .parse::<i64>()
                     .map_err(|_| ApiError::BadRequest("progress indices must be integers"))
             })
             .transpose()
@@ -500,7 +512,8 @@ fn progress_from_form(text: &str) -> Result<ProgressUpdate, ApiError> {
     let pct = fields
         .get("pct")
         .map(|raw| {
-            raw.parse::<f64>()
+            raw.trim()
+                .parse::<f64>()
                 .map_err(|_| ApiError::BadRequest("pct must be a number"))
         })
         .transpose()?;
@@ -516,6 +529,49 @@ fn progress_from_form(text: &str) -> Result<ProgressUpdate, ApiError> {
         completed,
         updated_at: number("updated_at")?,
     })
+}
+
+/// Percent-decodes one `application/x-www-form-urlencoded` name/value: `+`
+/// becomes a space and valid `%XX` escapes decode; malformed escapes are kept
+/// literally and invalid UTF-8 falls back to the raw text.
+fn percent_decode_form(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'+' => {
+                decoded.push(b' ');
+                index += 1;
+            }
+            b'%' if index + 2 < bytes.len() => {
+                match (hex_digit(bytes[index + 1]), hex_digit(bytes[index + 2])) {
+                    (Some(high), Some(low)) => {
+                        decoded.push(high * 16 + low);
+                        index += 3;
+                    }
+                    _ => {
+                        decoded.push(b'%');
+                        index += 1;
+                    }
+                }
+            }
+            byte => {
+                decoded.push(byte);
+                index += 1;
+            }
+        }
+    }
+    String::from_utf8(decoded).unwrap_or_else(|_| raw.to_owned())
+}
+
+fn hex_digit(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
 }
 
 /// Interprets a JSON scalar as a boolean.
@@ -563,5 +619,20 @@ mod tests {
         assert!(parse_progress_body(&headers, b"").is_err());
         assert!(parse_progress_body(&headers, b"not json").is_err());
         assert!(parse_progress_body(&headers, &[b'x'; MAX_PROGRESS_BYTES + 1]).is_err());
+    }
+
+    #[test]
+    fn progress_form_percent_decodes_values_and_names() {
+        let update =
+            progress_from_form("chapter%5Fidx=3&pct=0%2E25&completed=true&updated_at=17%30")
+                .expect("percent-encoded form parses");
+        assert_eq!(update.chapter_idx, Some(3));
+        assert_eq!(update.pct, Some(0.25));
+        assert_eq!(update.completed, Some(Value::Bool(true)));
+        assert_eq!(update.updated_at, Some(170));
+
+        assert_eq!(percent_decode_form("a+b%20c%2E"), "a b c.");
+        assert_eq!(percent_decode_form("bad%ZZ"), "bad%ZZ");
+        assert_eq!(percent_decode_form("100%"), "100%");
     }
 }

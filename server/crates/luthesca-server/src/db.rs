@@ -38,6 +38,9 @@ use sqlx::sqlite::{
     SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteSynchronous,
 };
 
+mod errors;
+pub use errors::is_unique_violation;
+
 /// Works rows per multi-row `INSERT` (`QueryBuilder::push_values`), keeping the
 /// SQLite VM's per-statement parse/compile cost amortised.
 pub const INSERT_BATCH: usize = 32;
@@ -573,6 +576,15 @@ mod tests {
             .await,
             1,
             "the FTS5 virtual table must be applied"
+        );
+        assert_eq!(
+            assert_i64(
+                &db.library_read,
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'series_search'",
+            )
+            .await,
+            1,
+            "the series FTS5 virtual table must be applied"
         );
         assert_eq!(
             assert_i64(

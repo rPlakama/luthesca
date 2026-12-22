@@ -6,6 +6,41 @@ plugins {
     alias(libs.plugins.ksp)
 }
 
+// ---------------------------------------------------------------------------
+// Release signing (W3-X1)
+// ---------------------------------------------------------------------------
+// Release APKs are signed with an operator-supplied keystore; no key material
+// or password ever lives in the repository. Configure:
+//
+//   LUTHESCA_RELEASE_STORE_FILE      path to the keystore (.jks/.keystore)
+//   LUTHESCA_RELEASE_STORE_PASSWORD  keystore password
+//   LUTHESCA_RELEASE_KEY_ALIAS       signing key alias
+//   LUTHESCA_RELEASE_KEY_PASSWORD    key password (defaults to the store password)
+//
+// When the variables are unset, `assembleRelease` produces an UNSIGNED APK
+// (`app-release-unsigned.apk`): there is deliberately no silent debug-key
+// fallback for release artifacts, because a debug-signed "release" can never be
+// upgraded to a properly signed build and ships with a publicly known key.
+// Debug signing stays exclusive to the `debug` build type. The Nix release
+// package is built unsigned (secrets never enter the Nix store);
+// `nix run .#publish-mobile-release` and `scripts/sign-mobile-release.sh` sign
+// the unsigned artifact with the same environment contract.
+fun releaseEnv(name: String): String? = System.getenv(name)?.trim()?.takeIf { it.isNotEmpty() }
+
+val releaseStoreFile: String? = releaseEnv("LUTHESCA_RELEASE_STORE_FILE")
+val releaseStorePassword: String? = releaseEnv("LUTHESCA_RELEASE_STORE_PASSWORD")
+val releaseKeyAlias: String? = releaseEnv("LUTHESCA_RELEASE_KEY_ALIAS")
+val releaseKeyPassword: String? = releaseEnv("LUTHESCA_RELEASE_KEY_PASSWORD") ?: releaseStorePassword
+val releaseSigningReady: Boolean =
+    releaseStoreFile != null && releaseStorePassword != null && releaseKeyAlias != null
+
+if (releaseStoreFile != null && !releaseSigningReady) {
+    throw GradleException(
+        "Incomplete release signing config: LUTHESCA_RELEASE_STORE_FILE is set but " +
+            "LUTHESCA_RELEASE_STORE_PASSWORD and/or LUTHESCA_RELEASE_KEY_ALIAS is missing.",
+    )
+}
+
 android {
     namespace = "dev.luthesca.mobile"
     compileSdk = 37
@@ -21,14 +56,33 @@ android {
         vectorDrawables.useSupportLibrary = true
     }
 
+    signingConfigs {
+        val storePath = releaseStoreFile
+        val storePass = releaseStorePassword
+        val keyAliasName = releaseKeyAlias
+        if (storePath != null && storePass != null && keyAliasName != null) {
+            val keystore = file(storePath)
+            if (!keystore.isFile) {
+                throw GradleException("LUTHESCA_RELEASE_STORE_FILE does not point to a file: $storePath")
+            }
+            create("release") {
+                storeFile = keystore
+                storePassword = storePass
+                keyAlias = keyAliasName
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
             isCrunchPngs = true
-            // Fall back to debug signing when no release keystore is configured so local
-            // `nix build .#mobile-release` outputs an immediately installable universal APK.
-            signingConfig = signingConfigs.getByName("debug")
+            // Sign only with the operator keystore from the env vars above; with no
+            // keystore configured the release artifact stays unsigned (no debug-key
+            // fallback for release builds).
+            signingConfig = signingConfigs.findByName("release")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
@@ -62,6 +116,17 @@ android {
     testOptions {
         unitTests.isReturnDefaultValues = true
     }
+
+    lint {
+        // Workaround for an AGP 9.5.3 / lint 32.5.3 FIR crash inside
+        // androidx.annotation.experimental.lint.ExperimentalDetector.visitClass
+        // (KaFirKotlinPropertyKtParameterBasedSymbol.<init>) while analyzing
+        // @OptIn-annotated code (core/rust/RustBackend.kt). The Kotlin compiler
+        // still enforces opt-in usage via the -opt-in compiler args above; only
+        // the lint mirror checks are disabled. Re-enable these two checks once
+        // the lint/FIR toolchain is fixed (see docs/release-hardening.md).
+        disable += setOf("UnsafeOptInUsageError", "UnsafeOptInUsageWarning")
+    }
 }
 
 kotlin {
@@ -84,7 +149,24 @@ composeCompiler {
     )
 }
 
+// ---------------------------------------------------------------------------
+// Native Rust core (`libluthesca_core.so`, W3-X1)
+// ---------------------------------------------------------------------------
+// `client/mobile/rust-core` is NOT cross-compiled inside Nix: the pinned
+// nixpkgs rustc ships no Android std targets, the Nix Android SDK has no NDK
+// (`includeNDK = false` in package.nix) and `libluthesca_core.so` is optional at
+// runtime — `RustBackendBridge.isLoaded` falls back to the Kotlin/Retrofit path
+// when the library is absent. The Nix APK builds therefore never require it.
+//
+// Host builds can opt in explicitly with `LUTHESCA_BUILD_RUST_CORE=1` plus an
+// Android NDK (`ANDROID_NDK_HOME` or `$ANDROID_HOME/ndk`), `cargo-ndk` and the
+// `aarch64-linux-android` / `x86_64-linux-android` rust targets; the task then
+// writes the `.so` files into `app/src/main/jniLibs/` (build output, not source).
+val rustCoreRequested: Boolean = System.getenv("LUTHESCA_BUILD_RUST_CORE") == "1"
+
 tasks.register<Exec>("buildRustAndroid") {
+    group = "build"
+    description = "Cross-compile client/mobile/rust-core for Android (opt-in: LUTHESCA_BUILD_RUST_CORE=1)"
     workingDir = rootProject.file("rust-core")
     val ndkHome = System.getenv("ANDROID_NDK_HOME")
         ?: File(System.getenv("ANDROID_HOME") ?: "", "ndk")
@@ -92,7 +174,18 @@ tasks.register<Exec>("buildRustAndroid") {
             ?.sortedBy { it.name }
             ?.lastOrNull()
             ?.absolutePath
-    onlyIf { !ndkHome.isNullOrBlank() && File(ndkHome).isDirectory }
+    val ndkReady = !ndkHome.isNullOrBlank() && File(ndkHome).isDirectory
+    // Opt-in only: the default Gradle/Nix build never needs the NDK.
+    onlyIf { rustCoreRequested }
+    doFirst {
+        if (!ndkReady) {
+            throw GradleException(
+                "LUTHESCA_BUILD_RUST_CORE=1 requires an Android NDK (ANDROID_NDK_HOME or " +
+                    "\$ANDROID_HOME/ndk). The Nix Android SDK sets includeNDK = false; install an " +
+                    "NDK on the host or unset LUTHESCA_BUILD_RUST_CORE.",
+            )
+        }
+    }
     if (!ndkHome.isNullOrBlank()) {
         environment("ANDROID_NDK_HOME", ndkHome)
     }
@@ -117,6 +210,7 @@ dependencies {
     implementation(libs.androidx.profileinstaller)
     implementation(libs.kotlinx.collections.immutable)
     implementation(libs.androidx.appcompat)
+    implementation(libs.google.material)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)

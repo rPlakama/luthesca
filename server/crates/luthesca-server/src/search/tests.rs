@@ -17,6 +17,16 @@ async fn pool() -> SqlitePool {
         .execute(&pool)
         .await
         .expect("schema migration");
+    // `series_search` ships in migration 0011; this compaction fixture only
+    // loads 0001, so mirror that FTS5 projection here.
+    sqlx::raw_sql(
+        "CREATE VIRTUAL TABLE series_search USING fts5( \
+             series_id UNINDEXED, library_id UNINDEXED, title, author, \
+             tokenize = 'unicode61 remove_diacritics 2');",
+    )
+    .execute(&pool)
+    .await
+    .expect("series_search schema");
     // `works.library_id` references `library_roots` and sqlx enables
     // `PRAGMA foreign_keys` on every connection, so the fixture root must
     // exist before any synthetic work.
@@ -80,6 +90,36 @@ async fn seed_library(pool: &SqlitePool, count: usize) {
         let title = format!("Work number {index}");
         insert_work(pool, &id, &title, Some("Author")).await;
     }
+}
+
+#[tokio::test]
+async fn series_search_index_rebuilds_and_filters_libraries() {
+    let pool = pool().await;
+    insert_work(&pool, "w0", "Work number 0", Some("Author")).await;
+    sqlx::query(
+        "INSERT INTO series (id, library_id, title, sort_title, author, updated_at) \
+         VALUES ('s-frieren', 'lib', 'Frieren', 'frieren', 'Kanehito Yamada', 1), \
+                ('s-other', 'lib', 'Other Tale', 'other tale', 'Someone', 1)",
+    )
+    .execute(&pool)
+    .await
+    .expect("insert fixture series");
+
+    assert!(rebuild_from_library(&pool).await.expect("rebuild"));
+    let hits = series_fts_search(&pool, "frie", &[String::from("lib")], 10)
+        .await
+        .expect("series FTS search");
+    assert_eq!(hits.len(), 1, "only the matching series is returned");
+    assert_eq!(hits[0].series_id, "s-frieren");
+    assert_eq!(hits[0].title, "Frieren");
+
+    let filtered = series_fts_search(&pool, "frie", &[String::from("other-lib")], 10)
+        .await
+        .expect("ACL-filtered series FTS search");
+    assert!(
+        filtered.is_empty(),
+        "the readable-library restriction is applied in SQL"
+    );
 }
 
 #[test]

@@ -88,11 +88,13 @@ async function snackbarText(page) {
 }
 
 async function waitSnackbar(page, pattern, label) {
-  await page.waitFor(
-    `(() => { const text = document.querySelector(".snackbar .snackbar__message")?.textContent ?? ""; return ${pattern}.test(text); })()`,
-    8000,
-    label,
-  );
+  try {
+    await page.waitFor(`(() => { const text = document.querySelector(".snackbar .snackbar__message")?.textContent ?? ""; return ${pattern}.test(text); })()`, 8000, label);
+  } catch (error) {
+    // Diagnostic: an actionable (non-dismissing) snackbar can mask the next one.
+    const current = await page.evaluate(`({ message: document.querySelector(".snackbar .snackbar__message")?.textContent ?? null, state: document.querySelector(".snackbar")?.dataset?.state ?? null })`).catch(() => null);
+    throw new Error(`${error?.message ?? error} | on-screen=${JSON.stringify(current)}`);
+  }
   return snackbarText(page);
 }
 
@@ -487,6 +489,8 @@ export async function runAdminLibrariesPhase({ page, client, check, fixture, tar
     /Renamed shelf/.test(editedRow?.text ?? "") && /2 paths/.test(editedRow?.text ?? ""),
     JSON.stringify(editedRow?.badges ?? null),
   );
+  // Wait for the edit rescan + its actionable "scan complete" snackbar to settle before the next notify.
+  await waitForNode(async () => (await page.evaluate("window.__luthesca?.shell?.scanState?.().active ?? true")) === false, 10000, "edit rescan settled");
 
   /* ---- Disabling an existing library must persist without starting a scan. */
   const scansBeforeDisable = scanCount(fixture);

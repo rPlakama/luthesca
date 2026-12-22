@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use sqlx::sqlite::SqlitePool;
 
+use crate::db::Databases;
 use crate::formats::{BlockRef, SanitizedChapter};
 use crate::server::services::{content_hash, now_ms};
 use crate::util::Singleflight;
@@ -140,7 +141,7 @@ pub(crate) async fn get_chapter(
 
 /// Replaces all cached chapters for `work_id` in one micro-transaction.
 pub(crate) async fn put_chapters(
-    pool: &SqlitePool,
+    databases: &Databases,
     work_id: &str,
     fs_mtime_ns: i64,
     fs_size: i64,
@@ -159,7 +160,11 @@ pub(crate) async fn put_chapters(
         .map(|entry| i64::from(entry.chapter_idx))
         .max()
         .unwrap_or(0);
-    let mut tx = pool.begin().await.context("chapter_cache: begin tx")?;
+    let mut tx = databases
+        .media
+        .begin()
+        .await
+        .context("chapter_cache: begin tx")?;
     for entry in &prepared {
         sqlx::query(
             "INSERT OR REPLACE INTO chapter_cache \
@@ -193,12 +198,13 @@ pub(crate) async fn put_chapters(
     .await
     .context("chapter_cache: prune stale rows")?;
     tx.commit().await.context("chapter_cache: commit tx")?;
+    databases.bump_write_epoch();
     Ok(())
 }
 
 /// Upserts a single chapter row (used on single-chapter cache misses).
 pub(crate) async fn put_chapter(
-    pool: &SqlitePool,
+    databases: &Databases,
     work_id: &str,
     fs_mtime_ns: i64,
     fs_size: i64,
@@ -225,16 +231,17 @@ pub(crate) async fn put_chapter(
     .bind(&encoded.html_zstd)
     .bind(&encoded.css_zstd)
     .bind(cached_at)
-    .execute(pool)
+    .execute(&databases.media)
     .await
     .context("chapter_cache: upsert chapter")?;
+    databases.bump_write_epoch();
     Ok(())
 }
 
 /// Lazily populates `media.db:chapter_cache` with all chapters of a work on its
 /// first cache-miss open (so previously scanned books self-index automatically).
 pub(crate) fn spawn_backfill(
-    media_pool: SqlitePool,
+    databases: Databases,
     adapter: std::sync::Arc<dyn crate::formats::FormatAdapter>,
     work_id: String,
     fs_path: std::path::PathBuf,
@@ -253,7 +260,7 @@ pub(crate) fn spawn_backfill(
             return;
         }
         if let Err(error) = put_chapters(
-            &media_pool,
+            &databases,
             &work_id,
             fs_mtime_ns,
             fs_size,
@@ -268,23 +275,31 @@ pub(crate) fn spawn_backfill(
 
 /// Loads one chapter from `chapter_cache` or falls back to `adapter` + backfill.
 pub(crate) async fn load_or_read(
-    media_pool: &SqlitePool,
+    databases: &Databases,
     adapter: &std::sync::Arc<dyn crate::formats::FormatAdapter>,
     record: &crate::formats::WorkRecord,
     chapter_idx: u32,
     fs_mtime_ns: i64,
     fs_size: i64,
 ) -> crate::formats::FormatResult<CachedChapter> {
-    if let Ok(Some(cached)) =
-        get_chapter(media_pool, &record.id, chapter_idx, fs_mtime_ns, fs_size).await
+    if let Ok(Some(cached)) = get_chapter(
+        &databases.media,
+        &record.id,
+        chapter_idx,
+        fs_mtime_ns,
+        fs_size,
+    )
+    .await
     {
         return Ok(cached);
     }
     let chapter = adapter.read_chapter(record, chapter_idx).await?;
     let etag = chapter_etag(&chapter);
-    let _ = put_chapter(media_pool, &record.id, fs_mtime_ns, fs_size, &chapter).await;
+    if let Err(error) = put_chapter(databases, &record.id, fs_mtime_ns, fs_size, &chapter).await {
+        tracing::warn!(%error, work_id = %record.id, chapter_idx, "failed to cache a chapter");
+    }
     spawn_backfill(
-        media_pool.clone(),
+        databases.clone(),
         std::sync::Arc::clone(adapter),
         record.id.clone(),
         record.fs_path.clone(),
@@ -438,7 +453,7 @@ mod tests {
         chapter.word_count = 3;
         chapter.blocks = vec![BlockRef::new(0, 0), BlockRef::new(1, 18)];
 
-        put_chapters(&dbs.media, "work-1", 1000, 512, &[chapter.clone()])
+        put_chapters(&dbs, "work-1", 1000, 512, &[chapter.clone()])
             .await
             .expect("put chapters");
 
@@ -556,11 +571,11 @@ mod tests {
 
         let mut joins = Vec::new();
         for ch in 1..=5 {
-            let pool = dbs.media.clone();
+            let databases = dbs.clone();
             let adapter = Arc::clone(&adapter);
             let record = record.clone();
             joins.push(tokio::spawn(async move {
-                load_or_read(&pool, &adapter, &record, ch, 12345, 67890).await
+                load_or_read(&databases, &adapter, &record, ch, 12345, 67890).await
             }));
         }
         for join in joins {

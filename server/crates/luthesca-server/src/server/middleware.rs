@@ -12,10 +12,11 @@
 //!   - when the request carries a valid session cookie, the per-session CSRF
 //!     token must equal (constant-time) the secret stored AES-256-GCM-encrypted
 //!     in the session row. The token travels in the `X-Luthesca-CSRF` header,
-//!     or — for `navigator.sendBeacon` writes (`/api/v1/progress`, §3.2), which
-//!     cannot set custom headers — in the `?csrf_token=<hex>` query parameter.
-//!     A token in the URL cannot be used without the `HttpOnly` cookie, so the
-//!     fallback does not widen the CSRF surface.
+//!     or — only for `navigator.sendBeacon`/form progress writes, which cannot
+//!     set custom headers — in the `?csrf_token=<hex>` query parameter. The
+//!     query fallback is accepted exclusively on the progress endpoints
+//!     (`/api/v1/progress/{work_id}` and `/api/v1/ao3/works/{id}/progress`), so
+//!     no other mutation can carry its CSRF token in a URL.
 //!
 //!   Requests without browser fetch metadata are non-browser clients (the
 //!   reference allows them) but still cannot mutate another account's session:
@@ -30,25 +31,19 @@
 //!
 //! No secret is ever logged here: rejections log at most the stable reason.
 
-use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
-use std::time::{Duration, Instant};
 
 use axum::extract::{ConnectInfo, FromRequestParts, Request, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, Method, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use parking_lot::Mutex;
 
 use super::auth;
+use super::rate_limit::{RATE_WINDOW, SlidingWindowLimiter};
 use super::{ApiError, AppState, CSRF_HEADER, SESSION_COOKIE, api};
 use crate::config::CookieSecure;
 use crate::crypto::constant_time_eq;
-
-/// Sliding window for the login limiter: `login_rate_limit_per_min` attempts
-/// per rolling minute.
-const RATE_WINDOW: Duration = Duration::from_secs(60);
 
 /// Upper bound on distinct limiter keys. An attacker spraying random usernames
 /// must not grow the map without bound; the per-IP bucket still throttles.
@@ -131,7 +126,11 @@ pub async fn guard_mutations(
     }
 
     if request.headers().contains_key(header::ORIGIN)
-        && !request_origin_allowed(request.headers(), &state.config.server.base_url)
+        && !request_origin_allowed(
+            request.headers(),
+            &state.config.server.base_url,
+            state.config.server.trust_proxy,
+        )
     {
         trace_rejection("origin", origin_for_log(request.headers()));
         return ApiError::CrossOriginBlocked.into_response();
@@ -143,8 +142,11 @@ pub async fn guard_mutations(
             Ok(Some(session)) => {
                 match session.csrf_secret(&state.key) {
                     Ok(expected) => {
-                        let provided =
-                            csrf_token_from_request(request.headers(), request.uri().query());
+                        let provided = csrf_token_from_request(
+                            request.headers(),
+                            request.uri().query(),
+                            request.uri().path(),
+                        );
                         if !constant_time_eq(provided.as_bytes(), expected.expose().as_bytes()) {
                             trace_rejection("csrf", "mismatch");
                             return ApiError::CsrfRejected.into_response();
@@ -178,7 +180,7 @@ fn origin_for_log(headers: &HeaderMap) -> &str {
 }
 
 /// Whether the `Origin` header (when present) names this deployment.
-fn request_origin_allowed(headers: &HeaderMap, base_url: &str) -> bool {
+fn request_origin_allowed(headers: &HeaderMap, base_url: &str, trust_proxy: bool) -> bool {
     let Some(origin) = headers.get(header::ORIGIN) else {
         return true;
     };
@@ -189,11 +191,43 @@ fn request_origin_allowed(headers: &HeaderMap, base_url: &str) -> bool {
         .get(header::HOST)
         .and_then(|value| value.to_str().ok())
         .map(str::trim);
-    origin_allowed(origin.trim(), host, base_url)
+    origin_allowed(
+        origin.trim(),
+        host,
+        base_url,
+        request_scheme(headers, base_url, trust_proxy),
+    )
+}
+
+/// The scheme the browser used to reach this deployment: the trusted reverse
+/// proxy's `X-Forwarded-Proto` when enabled, else the configured base URL.
+pub(crate) fn request_scheme(
+    headers: &HeaderMap,
+    base_url: &str,
+    trust_proxy: bool,
+) -> &'static str {
+    if trust_proxy
+        && let Some(proto) = headers
+            .get("x-forwarded-proto")
+            .and_then(|value| value.to_str().ok())
+    {
+        let proto = proto.split(',').next().unwrap_or("").trim();
+        if proto.eq_ignore_ascii_case("https") {
+            return "https";
+        }
+        if proto.eq_ignore_ascii_case("http") {
+            return "http";
+        }
+    }
+    split_origin(base_url).map_or("http", |(scheme, _)| scheme)
 }
 
 /// Compares one `Origin` against the configured public origin and `Host`.
-fn origin_allowed(origin: &str, host: Option<&str>, base_url: &str) -> bool {
+///
+/// The `Host` fallback is scheme-strict: the origin scheme must equal
+/// `request_scheme`, so a plain-`http` page can never satisfy the guard for an
+/// `https` deployment (or vice versa) merely by matching the authority.
+fn origin_allowed(origin: &str, host: Option<&str>, base_url: &str, request_scheme: &str) -> bool {
     if origin.is_empty() || origin.eq_ignore_ascii_case("null") {
         return false;
     }
@@ -206,7 +240,8 @@ fn origin_allowed(origin: &str, host: Option<&str>, base_url: &str) -> bool {
     {
         return true;
     }
-    host.is_some_and(|host| authority_matches_host(authority, host))
+    scheme.eq_ignore_ascii_case(request_scheme)
+        && host.is_some_and(|host| authority_matches_host(authority, host))
 }
 
 /// Splits an absolute `http(s)://authority[/path]` value.
@@ -259,7 +294,11 @@ pub fn session_token_from_headers(headers: &HeaderMap) -> Option<&str> {
                 continue;
             }
             let token = value.trim();
-            return is_session_token(token).then_some(token);
+            // Scan every `luthesca_session` cookie (there may be several
+            // path-scoped copies): skip malformed values and keep looking.
+            if is_session_token(token) {
+                return Some(token);
+            }
         }
     }
     None
@@ -272,13 +311,18 @@ pub fn is_session_token(token: &str) -> bool {
         && token.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-/// The CSRF token supplied by the client: `X-Luthesca-CSRF` first, then the
-/// `?csrf_token=<hex>` query parameter used by `sendBeacon` progress writes.
+/// The CSRF token supplied by the client: `X-Luthesca-CSRF` first, then — only
+/// on the beacon/form progress endpoints — the `?csrf_token=<hex>` query
+/// parameter.
 ///
 /// Only a well-formed 256-bit hex value is considered; anything else is treated
 /// as absent so hostile input can never steer the constant-time comparison.
 #[must_use]
-pub fn csrf_token_from_request<'a>(headers: &'a HeaderMap, query: Option<&'a str>) -> &'a str {
+pub fn csrf_token_from_request<'a>(
+    headers: &'a HeaderMap,
+    query: Option<&'a str>,
+    path: &str,
+) -> &'a str {
     if let Some(token) = headers
         .get(CSRF_HEADER)
         .and_then(|value| value.to_str().ok())
@@ -286,6 +330,9 @@ pub fn csrf_token_from_request<'a>(headers: &'a HeaderMap, query: Option<&'a str
         .filter(|token| is_session_token(token))
     {
         return token;
+    }
+    if !query_csrf_allowed(path) {
+        return "";
     }
     let Some(query) = query else {
         return "";
@@ -299,6 +346,17 @@ pub fn csrf_token_from_request<'a>(headers: &'a HeaderMap, query: Option<&'a str
         }
     }
     ""
+}
+
+/// Whether the `?csrf_token=` query fallback applies to `path`: strictly the
+/// beacon/form progress writes (local and AO3), never other mutations.
+fn query_csrf_allowed(path: &str) -> bool {
+    if let Some(work_id) = path.strip_prefix("/api/v1/progress/") {
+        return !work_id.is_empty() && !work_id.contains('/');
+    }
+    path.strip_prefix("/api/v1/ao3/works/")
+        .and_then(|rest| rest.strip_suffix("/progress"))
+        .is_some_and(|work_id| !work_id.is_empty() && !work_id.contains('/'))
 }
 
 /// Builds the `Set-Cookie` header for a freshly minted session (S6).
@@ -420,13 +478,11 @@ fn normalize_forwarded_ip(value: &str) -> String {
     if value.is_empty() || value.len() > MAX_FORWARDED_LEN {
         return "unknown".to_owned();
     }
-    let plausible = value.chars().all(|character| {
-        character.is_ascii_alphanumeric() || matches!(character, '.' | ':' | '[' | ']' | '-' | '_')
-    });
-    if plausible {
-        value.to_ascii_lowercase()
-    } else {
-        "unknown".to_owned()
+    // Strict `IpAddr` parse: normalizes IPv6 spelling/case and rejects
+    // hostnames, ports, malformed octets or control characters.
+    match value.parse::<std::net::IpAddr>() {
+        Ok(ip) => ip.to_string(),
+        Err(_) => "unknown".to_owned(),
     }
 }
 
@@ -435,12 +491,13 @@ fn normalize_forwarded_ip(value: &str) -> String {
 /// Each key keeps at most `per_minute` timestamps inside the rolling window;
 /// an attempt is recorded only when it is admitted, so memory per key is
 /// bounded and rejected floods cost no allocations. The full map is bounded by
-/// [`MAX_RATE_BUCKETS`].
+/// [`MAX_RATE_BUCKETS`]. The rolling-window bookkeeping and deterministic
+/// timestamp/LRU sweep live in the shared [`SlidingWindowLimiter`] core, also
+/// used by [`super::api::runtime::ApiRateLimiter`].
 #[derive(Debug)]
 pub struct LoginRateLimiter {
     per_minute: usize,
-    window: Duration,
-    buckets: Mutex<HashMap<String, VecDeque<Instant>>>,
+    limiter: SlidingWindowLimiter,
 }
 
 impl LoginRateLimiter {
@@ -448,10 +505,10 @@ impl LoginRateLimiter {
     /// minute (at least one, so a misconfigured `0` cannot lock the instance).
     #[must_use]
     pub fn new(per_minute: u32) -> Self {
+        let per_minute = per_minute.max(1);
         Self {
-            per_minute: (per_minute as usize).max(1),
-            window: RATE_WINDOW,
-            buckets: Mutex::new(HashMap::new()),
+            per_minute: usize::try_from(per_minute).unwrap_or(usize::MAX),
+            limiter: SlidingWindowLimiter::new(RATE_WINDOW, MAX_RATE_BUCKETS),
         }
     }
 
@@ -467,75 +524,8 @@ impl LoginRateLimiter {
     /// is recorded in that case. `Retry-After` is the time until enough of the
     /// key's oldest attempts leave the window.
     pub fn check_and_record(&self, keys: &[String]) -> Result<(), u64> {
-        let now = Instant::now();
-        let mut buckets = self.buckets.lock();
-        let mut retry_after_secs = 0_u64;
-
-        for key in keys {
-            let bucket = buckets.entry(key.clone()).or_default();
-            while bucket
-                .front()
-                .is_some_and(|attempt| now.duration_since(*attempt) >= self.window)
-            {
-                bucket.pop_front();
-            }
-            if bucket.len() >= self.per_minute
-                && let Some(blocking) = bucket.get(bucket.len() - self.per_minute)
-            {
-                retry_after_secs =
-                    retry_after_secs.max(retry_after(now.duration_since(*blocking), self.window));
-            }
-        }
-
-        if retry_after_secs > 0 {
-            return Err(retry_after_secs);
-        }
-
-        for key in keys {
-            let bucket = buckets.entry(key.clone()).or_default();
-            while bucket
-                .front()
-                .is_some_and(|attempt| now.duration_since(*attempt) >= self.window)
-            {
-                bucket.pop_front();
-            }
-            if bucket.len() < self.per_minute {
-                bucket.push_back(now);
-            }
-        }
-
-        bound_bucket_count(&mut buckets, now, self.window);
-        Ok(())
-    }
-}
-
-/// Whole seconds until `age` leaves `window`, rounded up to at least one.
-fn retry_after(age: Duration, window: Duration) -> u64 {
-    let remaining = window.saturating_sub(age);
-    let millis = remaining.as_millis();
-    let seconds = u64::try_from(millis.div_ceil(1000)).unwrap_or(u64::MAX);
-    seconds.max(1)
-}
-
-/// Keeps the limiter map bounded under a username-spraying flood.
-fn bound_bucket_count(
-    buckets: &mut HashMap<String, VecDeque<Instant>>,
-    now: Instant,
-    window: Duration,
-) {
-    if buckets.len() <= MAX_RATE_BUCKETS {
-        return;
-    }
-    buckets.retain(|_, attempts| {
-        attempts
-            .back()
-            .is_some_and(|attempt| now.duration_since(*attempt) < window)
-    });
-    while buckets.len() > MAX_RATE_BUCKETS {
-        let Some(key) = buckets.keys().next().cloned() else {
-            break;
-        };
-        buckets.remove(&key);
+        self.limiter
+            .check_and_record(keys, u32::try_from(self.per_minute).unwrap_or(u32::MAX))
     }
 }
 
@@ -549,34 +539,58 @@ mod tests {
         assert!(origin_allowed(
             "http://127.0.0.1:8099",
             host,
-            "http://127.0.0.1:8099"
+            "http://127.0.0.1:8099",
+            "http"
         ));
         assert!(origin_allowed(
             "https://ao3.example.test",
             Some("ao3.example.test"),
-            "https://ao3.example.test"
+            "https://ao3.example.test",
+            "https"
         ));
         assert!(origin_allowed(
             "https://ao3.example.test:443",
             Some("ao3.example.test"),
-            "https://ao3.example.test"
+            "https://ao3.example.test",
+            "https"
         ));
         assert!(origin_allowed(
             "http://192.0.2.10:8088",
             Some("192.0.2.10:8088"),
-            "https://luthesca.example.test"
+            "https://luthesca.example.test",
+            "http"
         ));
         assert!(!origin_allowed(
             "https://evil.example",
             host,
-            "http://127.0.0.1:8099"
+            "http://127.0.0.1:8099",
+            "http"
         ));
-        assert!(!origin_allowed("null", host, "http://127.0.0.1:8099"));
-        assert!(!origin_allowed("", host, "http://127.0.0.1:8099"));
+        assert!(!origin_allowed(
+            "null",
+            host,
+            "http://127.0.0.1:8099",
+            "http"
+        ));
+        assert!(!origin_allowed("", host, "http://127.0.0.1:8099", "http"));
         assert!(!origin_allowed(
             "http://127.0.0.1:8099",
             None,
-            "https://luthesca.example.test"
+            "https://luthesca.example.test",
+            "https"
+        ));
+        // Scheme mismatches are rejected even when the authority matches Host.
+        assert!(!origin_allowed(
+            "http://192.0.2.10:8088",
+            Some("192.0.2.10:8088"),
+            "https://luthesca.example.test",
+            "https"
+        ));
+        assert!(!origin_allowed(
+            "https://192.0.2.10:8088",
+            Some("192.0.2.10:8088"),
+            "http://192.0.2.10:8088",
+            "http"
         ));
     }
 
@@ -592,23 +606,50 @@ mod tests {
     #[test]
     fn csrf_token_is_read_from_header_then_beacon_query() {
         let valid = "ab".repeat(32);
+        let progress = "/api/v1/progress/w1";
         let mut headers = HeaderMap::new();
         headers.insert(CSRF_HEADER, HeaderValue::from_str(&valid).expect("header"));
-        assert_eq!(csrf_token_from_request(&headers, None), valid);
+        assert_eq!(csrf_token_from_request(&headers, None, progress), valid);
         assert_eq!(
-            csrf_token_from_request(&headers, Some("a=1&csrf_token=deadbeef")),
+            csrf_token_from_request(&headers, Some("a=1&csrf_token=deadbeef"), progress),
             valid,
             "the header wins"
         );
 
         let empty = HeaderMap::new();
-        assert_eq!(csrf_token_from_request(&empty, None), "");
+        assert_eq!(csrf_token_from_request(&empty, None, progress), "");
         assert_eq!(
-            csrf_token_from_request(&empty, Some(&format!("x=1&csrf_token={valid}"))),
+            csrf_token_from_request(&empty, Some(&format!("x=1&csrf_token={valid}")), progress),
             valid,
             "sendBeacon fallback"
         );
-        assert_eq!(csrf_token_from_request(&empty, Some("csrf_token=zz")), "");
+        assert_eq!(
+            csrf_token_from_request(&empty, Some("csrf_token=zz"), progress),
+            ""
+        );
+        assert_eq!(
+            csrf_token_from_request(
+                &HeaderMap::new(),
+                Some(&format!("csrf_token={valid}")),
+                "/api/v1/ao3/works/42/progress"
+            ),
+            valid,
+            "AO3 progress beacons accept the query fallback"
+        );
+        for path in [
+            "/api/v1/auth/logout",
+            "/api/v1/prefs",
+            "/api/v1/collections",
+            "/api/v1/progress",
+            "/api/v1/progress/w1/extra",
+            "/api/v1/ao3/works/42/kudos",
+        ] {
+            assert_eq!(
+                csrf_token_from_request(&empty, Some(&format!("csrf_token={valid}")), path),
+                "",
+                "query fallback must not apply to {path}"
+            );
+        }
     }
 
     #[test]
@@ -639,12 +680,9 @@ mod tests {
         );
         assert_eq!(normalize_forwarded_ip("evil\r\nkey"), "unknown");
         assert_eq!(normalize_forwarded_ip(""), "unknown");
-    }
-
-    #[test]
-    fn retry_after_is_rounded_up_to_at_least_one_second() {
-        assert_eq!(retry_after(Duration::from_secs(59), RATE_WINDOW), 1);
-        assert_eq!(retry_after(Duration::from_millis(1), RATE_WINDOW), 60);
-        assert_eq!(retry_after(Duration::ZERO, RATE_WINDOW), 60);
+        assert_eq!(normalize_forwarded_ip("999.1.1.1"), "unknown");
+        assert_eq!(normalize_forwarded_ip("203.0.113.9:8080"), "unknown");
+        assert_eq!(normalize_forwarded_ip("localhost"), "unknown");
+        assert_eq!(normalize_forwarded_ip("127.0.0.1, 10.0.0.1"), "unknown");
     }
 }

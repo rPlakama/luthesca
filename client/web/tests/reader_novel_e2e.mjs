@@ -41,6 +41,7 @@ import {
   CdpSession, HELPERS_EXPRESSION, PageDriver, SCREENSHOT_DIR, STATE_ROOT, sleep,
 } from "./audit-support.mjs";
 import { phaseBlankFrontMatter, BLANK_WORK_ID, blankChapterPayload, blankWorkDetail } from "./reader_novel_blank_front_matter.mjs";
+import { phaseNovelEdgePull } from "./reader_edge_pull_novel_phase.mjs";
 import { phaseChapterEnvelope } from "./reader_novel_envelope_phase.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -61,11 +62,9 @@ const FILLER = [
   "Gulls wheeled above the pier.", "A lamp burned in the customs house.", "The tide drew back and returned.",
   "Letters waited under the door.", "The orchard smelled of wet glass.",
 ];
-const MIME = {
-  ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8",
+const MIME = { ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8",
   ".mjs": "text/javascript; charset=utf-8", ".json": "application/json; charset=utf-8", ".wasm": "application/wasm",
-  ".svg": "image/svg+xml", ".png": "image/png",
-};
+  ".svg": "image/svg+xml", ".png": "image/png" };
 
 /* ------------------------------------------------------------------------- */
 /* Deterministic server-side chapter fixtures + BlockRef parity scanner      */
@@ -158,13 +157,9 @@ const EXPECTED_LANTERN_HITS = [...CHAPTERS.get(CHAPTER_IDX).html.matchAll(/lante
 /* ------------------------------------------------------------------------- */
 /* Zero-dependency fixture HTTP server (stand-in for T3.6 Axum handlers)     */
 /* ------------------------------------------------------------------------- */
-const fixture = {
-  server: null, origin: "", state: null,
-};
+const fixture = { server: null, origin: "", state: null };
 function newState() {
-  return {
-    progress: new Map(), progressPuts: [], prefsPatches: [], chapterGets: [], workGets: [], requests: [],
-  };
+  return { progress: new Map(), progressPuts: [], prefsPatches: [], chapterGets: [], workGets: [], requests: [] };
 }
 function json(response, status, body) {
   const payload = Buffer.from(JSON.stringify(body), "utf8");
@@ -242,6 +237,9 @@ function startFixtureServer() {
         fixture.state.prefsPatches.push(body);
         return json(response, 200, { ok: true, prefs: body });
       }
+      if (/^\/api\/v1\/works\/[\w-]+\/annotations$/.test(pathname)) {
+        return json(response, 200, { annotations: [] });
+      }
       if (pathname === "/favicon.ico") { response.writeHead(204).end(); return; }
       if (pathname === "/reader-harness.html") {
         const body = Buffer.from(HARNESS_HTML, "utf8");
@@ -273,6 +271,7 @@ const HARNESS_HTML = `<!doctype html>
 <link rel="stylesheet" href="/css/tokens.css" />
 <link rel="stylesheet" href="/css/reader.css" />
 <link rel="stylesheet" href="/css/reader_paged.css" />
+<link rel="stylesheet" href="/css/reader_edge_pull.css" />
 <style>html,body{margin:0;min-height:100%;background:#141218;color:#e6e0e9}#root{min-height:100dvh}</style>
 </head><body><div id="root"></div>
 <script type="module">
@@ -285,14 +284,13 @@ const harness = { handle: null, cache: null, error: null, ready: false, initCoun
 harness.init = async (options) => {
   options = options || {};
   if (harness.handle) { try { harness.handle.destroy(); } catch (error) {} }
-  harness.handle = null; harness.ready = false; harness.error = null;
+  harness.handle = null; harness.ready = false; harness.error = null; window.__nav = null;
   const workId = options.workId || WORK_ID;
   const offline = !window.__netOnline;
   let work = null;
   let progress = null;
   try { progress = JSON.parse(localStorage.getItem("novel-e2e-progress") || "null"); } catch (error) { progress = null; }
-  // One live TextCache at a time: stale instances share the same IndexedDB queue and
-  // would each replay it on the online event (duplicate progress PUTs).
+  // One live TextCache at a time: stale instances share the IndexedDB queue (duplicate replay).
   if (harness.cache) {
     try { harness.cache.stopProgressReplay(); } catch (error) {}
     try { harness.cache.close(); } catch (error) {}
@@ -317,6 +315,7 @@ harness.init = async (options) => {
       cache: options.networkOnly ? null : (options.ownedCache ? undefined : harness.cache),
       work: work || undefined, progress: progress, prefs: options.prefs || null,
       mode: options.mode || "continuous", csrfToken: "e2e-csrf", fetch: netFetch,
+      neighbors: options.neighbors || null, initialPosition: options.initialPosition || "start", onNavigateWork: (targetWorkId, navState) => { window.__nav = { targetWorkId, ...navState }; },
       isOnline: () => window.__netOnline,
       onProgress: (payload) => { try { localStorage.setItem("novel-e2e-progress", JSON.stringify(payload)); } catch (error) {} },
     });
@@ -496,8 +495,8 @@ async function phasePaginated() {
   const state = await stateOf();
   check("column paginated mode computes a real page count", state.pageCount > 1, `${state.pageCount} pages`);
   check("paginated stage is a fixed page window", await page.evaluate("document.querySelector('.novel-stage').classList.contains('novel-stage--paged')"));
-  const canvasInfo = await page.evaluate(`(() => { const c = document.getElementById('novel-canvas'); return { w: c?.width ?? 0, h: c?.height ?? 0, rendered: Boolean(window.__novelHarness.state()?.canvasRendered) }; })()`);
-  check("paginated pages are rendered in client WebAssembly canvas", canvasInfo.rendered && canvasInfo.w > 0 && canvasInfo.h > 0, JSON.stringify(canvasInfo));
+  const pagedInfo = await page.evaluate(`(() => { const prose = document.getElementById('novel-prose'); const st = getComputedStyle(prose); return { canvas: Boolean(window.__novelHarness.state()?.canvasRendered), fill: st.columnFill, width: st.columnWidth, gap: st.columnGap, paged: document.querySelector('.novel-stage')?.classList.contains('novel-stage--paged') ?? false, pages: window.__novelHarness.state()?.pageCount ?? 0 }; })()`);
+  check("paginated pages use native CSS Multi-Column (retired WASM Canvas2D)", !pagedInfo.canvas && pagedInfo.paged && pagedInfo.fill === "auto" && pagedInfo.width !== "auto" && pagedInfo.pages > 1, JSON.stringify(pagedInfo));
   await page.evaluate("window.__handle.goToPage(0)");
   await sleep(200);
   await pressKey("ArrowRight");
@@ -758,6 +757,7 @@ async function main() {
   await phaseChapterEnvelope({ page, check, stateOf, sleep, chapters: CHAPTERS, workId: SECOND_WORK_ID, expectedTitle: "Second Lantern" });
   await phaseOfflineCache();
   await phaseBlankFrontMatter({ page, check, fixture, stateOf, waitForNode, sleep, $text, reloadHarness });
+  await phaseNovelEdgePull({ page, check, evaluate: (expression) => page.evaluate(expression), sleep });
   check("fixture served work/chapter/progress/prefs API traffic", fixture.state.workGets.length > 0 && fixture.state.chapterGets.length > 0 && fixture.state.progressPuts.length > 0 && fixture.state.prefsPatches.length > 0, JSON.stringify({ work: fixture.state.workGets.length, chapters: fixture.state.chapterGets.length, progress: fixture.state.progressPuts.length, prefs: fixture.state.prefsPatches.length }));
   check("zero console errors", consoleErrors.length === 0, consoleErrors.slice(0, 4).join(" | "));
   check("zero page errors (uncaught exceptions)", pageErrors.length === 0, pageErrors.slice(0, 4).join(" | "));

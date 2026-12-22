@@ -164,7 +164,7 @@ async fn execute(
     let all_libraries = write::load_libraries(&state.databases.library_read, None)
         .await
         .context("failed to load library roots")?;
-    let all_owners = helpers::build_all_owners(&all_libraries, library_id);
+    let all_owners = helpers::build_all_owners(&all_libraries, library_id).await;
     let libraries: Vec<write::LibraryRow> = match library_id {
         Some(id) => all_libraries
             .into_iter()
@@ -180,21 +180,7 @@ async fn execute(
     // Map each targeted root to its canonical scanner root.
     let mut roots: Vec<PathBuf> = Vec::new();
     for library in &libraries {
-        for path in &library.paths {
-            let canonical = match std::fs::canonicalize(path) {
-                Ok(canonical) => canonical,
-                Err(error) => {
-                    tracing::warn!(
-                        %error,
-                        root = %path.display(),
-                        library = %library.id,
-                        "library root cannot be canonicalized; it will be skipped"
-                    );
-                    continue;
-                }
-            };
-            roots.push(canonical);
-        }
+        roots.extend(helpers::canonicalize_roots(&library.paths).await);
     }
     if roots.is_empty() {
         bail!("no library root could be validated for scanning");
@@ -374,11 +360,7 @@ async fn execute(
     }
     let mut pruned = 0_u64;
     for library in &libraries {
-        let configured: Vec<PathBuf> = library
-            .paths
-            .iter()
-            .filter_map(|path| std::fs::canonicalize(path).ok())
-            .collect();
+        let configured = helpers::canonicalize_roots(&library.paths).await;
         if configured.is_empty() {
             continue;
         }
@@ -631,7 +613,7 @@ async fn prepare_file(
     if !chapter_payloads.is_empty() {
         let fs_size = i64::try_from(file.fingerprint.size).unwrap_or(i64::MAX);
         if let Err(error) = crate::server::chapter_cache::put_chapters(
-            &state.databases.media,
+            &state.databases,
             &work_id,
             file.fingerprint.mtime_ns,
             fs_size,

@@ -16,7 +16,9 @@
  */
 
 import { api } from "../api.js";
+import { declsToMap } from "./css_tokens.js";
 import { createApiAccessCard } from "./settings_api.js";
+import { appVersion } from "./version.js";
 import {
   button,
   clear,
@@ -427,7 +429,7 @@ export async function renderSettings(ctx) {
   wasmVersion().then((version) => {
     aboutInfo.append(
       h("div", {}, h("dt", { text: "WASM crate" }), h("dd", { text: version ?? "unavailable" })),
-      h("div", {}, h("dt", { text: "App" }), h("dd", { text: "Luthesca web shell 0.1.0" })),
+      h("div", {}, h("dt", { text: "App" }), h("dd", { text: `Luthesca web shell ${appVersion()}` })),
       h("div", {}, h("dt", { text: "Prefetch" }), h("dd", { text: `${ctx.textCacheAutoPrefetch ?? 2} chapters` })),
       h("div", {}, h("dt", { text: "Offline queue" }), h("dd", { text: `${formatCount(state.cacheStats?.pendingProgress ?? 0)} pending` })),
     );
@@ -459,12 +461,7 @@ export async function renderSettings(ctx) {
     } catch {
       return;
     }
-    const values = {};
-    for (const chunk of String(css).split(";")) {
-      const index = chunk.indexOf(":");
-      if (index < 0) continue;
-      values[chunk.slice(0, index).trim()] = chunk.slice(index + 1).trim();
-    }
+    const values = declsToMap(css);
     clear(previewRow);
     for (const role of ["primary", "secondary", "tertiary", "surface-container", "error"]) {
       const swatch = h("span", { class: "palette-swatch", attrs: { title: role } });
@@ -593,6 +590,20 @@ function prettyVariant(value) {
 
 let prefsTimer = 0;
 let pendingPrefsPatch = null;
+let pendingPrefsAccount = null;
+/** Drops a queued debounced `PATCH /api/v1/prefs` (account boundary / sign-out). */
+function cancelPendingPrefs() {
+  if (prefsTimer) {
+    clearTimeout(prefsTimer);
+    prefsTimer = 0;
+  }
+  pendingPrefsPatch = null;
+  pendingPrefsAccount = null;
+}
+if (typeof window !== "undefined") {
+  window.addEventListener("luthesca:unauthorized", cancelPendingPrefs);
+  window.addEventListener("luthesca:session-cleared", cancelPendingPrefs);
+}
 function mergePatch(base, incoming) {
   const merged = { ...(base ?? {}) };
   for (const [key, value] of Object.entries(incoming ?? {})) {
@@ -605,14 +616,23 @@ function mergePatch(base, incoming) {
   return merged;
 }
 function persistPrefs(ctx, patch) {
+  const accountId = ctx.account?.id ?? null;
   if (ctx.account) {
     ctx.account.prefs = mergePatch(ctx.account.prefs, patch);
+  }
+  // A patch accumulated for a different account must never be merged into
+  // this account's write: flush nothing across an account boundary.
+  if (accountId !== pendingPrefsAccount) {
+    cancelPendingPrefs();
+    pendingPrefsAccount = accountId;
   }
   pendingPrefsPatch = mergePatch(pendingPrefsPatch, patch);
   clearTimeout(prefsTimer);
   prefsTimer = setTimeout(() => {
+    prefsTimer = 0;
     const toSend = pendingPrefsPatch;
     pendingPrefsPatch = null;
+    pendingPrefsAccount = null;
     if (!toSend) return;
     api.prefs.patch(toSend).catch(() => {
       /* preference persistence is best-effort */

@@ -10,6 +10,12 @@ skills-lock.json
 /.env
 env.yaml
 
+# Headless Chromium / E2E scratch state when tests run from client/
+/client/.nix-state/
+
+# Crash dumps in subdirectories; numeric suffix keeps `core/` source trees tracked
+core.[0-9]*
+
 # Nix evaluation/build caches kept inside the repo so sandboxed, read-only-HOME
 # runs work (see flake.nix devShell shellHook).
 /.nix-cache/

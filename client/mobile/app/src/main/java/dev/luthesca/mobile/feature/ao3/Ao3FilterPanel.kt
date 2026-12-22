@@ -54,6 +54,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -165,7 +166,7 @@ fun Ao3RetractableFilterMenu(
                     .padding(bottom = 6.dp),
             ) {
                 filters.tag?.takeIf { it.isNotBlank() }?.let { activeTag ->
-                    item(key = "active_tag") {
+                    item(key = "active_tag", contentType = "active-tag") {
                         InputChip(
                             selected = true,
                             onClick = {
@@ -183,7 +184,7 @@ fun Ao3RetractableFilterMenu(
                         )
                     }
                 }
-                items(filters.includeTags, key = { "inc_$it" }) { tag ->
+                items(filters.includeTags, key = { "inc_$it" }, contentType = { "active-include-chip" }) { tag ->
                     InputChip(
                         selected = true,
                         onClick = {
@@ -195,7 +196,7 @@ fun Ao3RetractableFilterMenu(
                         },
                     )
                 }
-                items(filters.excludeTags, key = { "exc_$it" }) { tag ->
+                items(filters.excludeTags, key = { "exc_$it" }, contentType = { "active-exclude-chip" }) { tag ->
                     InputChip(
                         selected = true,
                         onClick = {
@@ -224,7 +225,7 @@ fun Ao3RetractableFilterMenu(
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 4.dp, bottom = 8.dp),
@@ -511,7 +512,8 @@ private fun TagFilterInputSection(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { commitTag(hit.name) }
+                                .heightIn(min = 48.dp)
+                                .clickable(role = Role.Button) { commitTag(hit.name) }
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
                         ) {
                             Icon(

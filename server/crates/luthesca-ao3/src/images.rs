@@ -6,9 +6,14 @@
 //! cached `<img src>` attributes to `/api/v1/ao3/images/<hash>`.
 
 use std::collections::{HashMap, HashSet};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
 use std::time::Duration;
 
+use luthesca_metadata::images::{
+    CappedBodyError, is_public_ip, read_capped_body, sniff_image_mime,
+};
+use parking_lot::Mutex;
 use reqwest::Url;
 use reqwest::header::{ACCEPT, LOCATION, REFERER};
 use scraper::{Html, Selector};
@@ -20,6 +25,10 @@ use crate::error::{Ao3Error, Result};
 use crate::time::now_secs;
 
 const ACCEPT_VALUE: &str = "image/png,image/jpeg,image/gif,image/webp,image/*;q=0.8";
+
+/// Maximum pinned `reqwest::Client` instances kept per fetcher; the cache is
+/// cleared when full so a work linking many hosts cannot grow it unboundedly.
+const MAX_POOLED_CLIENTS: usize = 32;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImageSource {
@@ -78,17 +87,213 @@ pub fn image_sources(html: &str, base_url: &str) -> Vec<ImageSource> {
     sources
 }
 
-/// Rewrites `<img src="...">` occurrences for cached hashes to `/api/v1/ao3/images/<hash>`.
+/// Rewrites `<img src="...">` attributes for cached hashes to `/api/v1/ao3/images/<hash>`.
+///
+/// A small HTML start-tag tokenizer handles attribute order, quoting styles and
+/// entity-encoded URLs instead of raw `src="..."` string replacement, so only
+/// real `<img>` `src` attributes are rewritten and the surrounding markup is
+/// preserved byte-for-byte.
 pub fn rewrite_image_srcs(html: &str, raw_to_hash: &HashMap<String, String>) -> String {
     if raw_to_hash.is_empty() {
         return html.to_string();
     }
-    let mut out = html.to_string();
-    for (raw, hash) in raw_to_hash {
-        let replacement = format!("/api/v1/ao3/images/{hash}");
-        out = out.replace(&format!("src=\"{raw}\""), &format!("src=\"{replacement}\""));
-        out = out.replace(&format!("src='{raw}'"), &format!("src='{replacement}'"));
+    let bytes = html.as_bytes();
+    let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    let mut pos = 0usize;
+    while let Some(offset) = html[pos..].find('<') {
+        let tag_start = pos + offset;
+        let name_start = tag_start + 1;
+        if !is_img_tag_start(bytes, name_start) {
+            pos = name_start;
+            continue;
+        }
+        let Some(tag_end) = find_tag_end(bytes, name_start + 3) else {
+            break;
+        };
+        collect_img_src_edits(html, name_start + 3, tag_end, raw_to_hash, &mut edits);
+        pos = tag_end + 1;
     }
+    if edits.is_empty() {
+        return html.to_string();
+    }
+    let mut out = String::with_capacity(html.len() + edits.len() * 24);
+    let mut cursor = 0usize;
+    for (start, end, replacement) in edits {
+        out.push_str(&html[cursor..start]);
+        out.push_str(&replacement);
+        cursor = end;
+    }
+    out.push_str(&html[cursor..]);
+    out
+}
+
+/// True when `bytes[name_start..]` begins an `<img` start tag.
+fn is_img_tag_start(bytes: &[u8], name_start: usize) -> bool {
+    let Some(rest) = bytes.get(name_start..name_start + 3) else {
+        return false;
+    };
+    if !rest.eq_ignore_ascii_case(b"img") {
+        return false;
+    }
+    matches!(
+        bytes.get(name_start + 3),
+        Some(b' ' | b'\t' | b'\n' | b'\r' | b'/' | b'>')
+    )
+}
+
+/// Finds the closing `>` of a start tag, skipping quoted attribute values.
+fn find_tag_end(bytes: &[u8], mut index: usize) -> Option<usize> {
+    let mut quote: Option<u8> = None;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        match quote {
+            Some(open) => {
+                if byte == open {
+                    quote = None;
+                }
+            }
+            None => match byte {
+                b'"' | b'\'' => quote = Some(byte),
+                b'>' => return Some(index),
+                _ => {}
+            },
+        }
+        index += 1;
+    }
+    None
+}
+
+/// Parses `<img>` attributes in `html[mut index..tag_end]` and records edits
+/// for every `src` attribute whose decoded value is in `raw_to_hash`.
+fn collect_img_src_edits(
+    html: &str,
+    mut index: usize,
+    tag_end: usize,
+    raw_to_hash: &HashMap<String, String>,
+    edits: &mut Vec<(usize, usize, String)>,
+) {
+    let bytes = html.as_bytes();
+    while index < tag_end {
+        while index < tag_end && matches!(bytes[index], b' ' | b'\t' | b'\n' | b'\r' | b'/') {
+            index += 1;
+        }
+        if index >= tag_end {
+            break;
+        }
+        let name_start = index;
+        while index < tag_end
+            && !matches!(
+                bytes[index],
+                b' ' | b'\t' | b'\n' | b'\r' | b'=' | b'/' | b'>'
+            )
+        {
+            index += 1;
+        }
+        let name_end = index;
+        if name_end == name_start {
+            index += 1;
+            continue;
+        }
+        let name = &html[name_start..name_end];
+        while index < tag_end && matches!(bytes[index], b' ' | b'\t' | b'\n' | b'\r') {
+            index += 1;
+        }
+        let mut value_span: Option<(usize, usize, usize, usize)> = None;
+        if index < tag_end && bytes[index] == b'=' {
+            index += 1;
+            while index < tag_end && matches!(bytes[index], b' ' | b'\t' | b'\n' | b'\r') {
+                index += 1;
+            }
+            if index < tag_end && matches!(bytes[index], b'"' | b'\'') {
+                let quote = bytes[index];
+                let quote_start = index;
+                index += 1;
+                let value_start = index;
+                while index < tag_end && bytes[index] != quote {
+                    index += 1;
+                }
+                let value_end = index;
+                if index < tag_end {
+                    index += 1;
+                }
+                value_span = Some((quote_start, index, value_start, value_end));
+            } else {
+                let value_start = index;
+                while index < tag_end
+                    && !matches!(bytes[index], b' ' | b'\t' | b'\n' | b'\r' | b'>')
+                {
+                    index += 1;
+                }
+                let value_end = index;
+                value_span = Some((value_start, value_end, value_start, value_end));
+            }
+        }
+        if !name.eq_ignore_ascii_case("src") {
+            continue;
+        }
+        let Some((replace_start, replace_end, value_start, value_end)) = value_span else {
+            continue;
+        };
+        let raw_value = &html[value_start..value_end];
+        let decoded = decode_html_attribute(raw_value);
+        if let Some(hash) = raw_to_hash
+            .get(&decoded)
+            .or_else(|| raw_to_hash.get(raw_value))
+        {
+            edits.push((
+                replace_start,
+                replace_end,
+                format!("\"/api/v1/ao3/images/{hash}\""),
+            ));
+        }
+    }
+}
+
+/// Decodes the character references that can appear in an HTML `src` value
+/// (named, decimal and hex) so entity-encoded URLs match the DOM-extracted key.
+fn decode_html_attribute(raw: &str) -> String {
+    if !raw.contains('&') {
+        return raw.to_owned();
+    }
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(index) = rest.find('&') {
+        out.push_str(&rest[..index]);
+        let after = &rest[index + 1..];
+        let Some(semi) = after.find(';') else {
+            out.push('&');
+            rest = after;
+            continue;
+        };
+        let entity = &after[..semi];
+        let decoded = match entity {
+            "amp" => Some('&'),
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "quot" => Some('"'),
+            "apos" => Some('\''),
+            _ if entity.starts_with("#x") || entity.starts_with("#X") => {
+                u32::from_str_radix(&entity[2..], 16)
+                    .ok()
+                    .and_then(char::from_u32)
+            }
+            _ if entity.starts_with('#') => {
+                entity[1..].parse::<u32>().ok().and_then(char::from_u32)
+            }
+            _ => None,
+        };
+        match decoded {
+            Some(character) => {
+                out.push(character);
+                rest = &after[semi + 1..];
+            }
+            None => {
+                out.push('&');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
     out
 }
 
@@ -98,6 +303,8 @@ pub struct ImageFetcher {
     allow_local: bool,
     timeout: Duration,
     user_agent: String,
+    /// Pinned clients keyed by `(host, validated socket address)`.
+    clients: Arc<Mutex<HashMap<(String, SocketAddr), reqwest::Client>>>,
 }
 
 impl ImageFetcher {
@@ -106,6 +313,7 @@ impl ImageFetcher {
             allow_local: false,
             timeout: consts::IMAGE_REQUEST_TIMEOUT,
             user_agent: user_agent.to_string(),
+            clients: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -146,8 +354,18 @@ impl ImageFetcher {
             if status != 200 {
                 return Err(Ao3Error::Http(format!("image host answered HTTP {status}")));
             }
-            let bytes = read_capped(response).await?;
-            let Some(mime) = sniff_image(&bytes) else {
+            let bytes = read_capped_body(response, consts::IMAGE_MAX_BYTES)
+                .await
+                .map_err(|error| match error {
+                    CappedBodyError::TooLarge => {
+                        Ao3Error::Validation("image exceeds size cap".into())
+                    }
+                    CappedBodyError::Empty => Ao3Error::Validation("empty image body".into()),
+                    CappedBodyError::Transport(message) => {
+                        Ao3Error::Http(format!("read image: {message}"))
+                    }
+                })?;
+            let Some(mime) = sniff_image_mime(&bytes) else {
                 return Err(Ao3Error::Validation(
                     "response is not a PNG/JPEG/GIF/WebP image".into(),
                 ));
@@ -246,16 +464,7 @@ impl ImageFetcher {
             .to_string();
         let mut last_error = None;
         for address in addresses {
-            let mut builder = reqwest::Client::builder()
-                .connect_timeout(consts::CONNECT_TIMEOUT)
-                .timeout(self.timeout)
-                .redirect(reqwest::redirect::Policy::none());
-            if host.parse::<IpAddr>().is_err() {
-                builder = builder.resolve(&host, *address);
-            }
-            let client = builder
-                .build()
-                .map_err(|e| Ao3Error::Http(format!("build image client: {e}")))?;
+            let client = self.client_for(&host, *address)?;
             let req = client
                 .get(url.clone())
                 .header(ACCEPT, ACCEPT_VALUE)
@@ -269,6 +478,30 @@ impl ImageFetcher {
         Err(Ao3Error::Http(
             last_error.unwrap_or_else(|| "no usable image address".into()),
         ))
+    }
+
+    /// Returns a pooled client pinned to `address` for `host`, building it once.
+    fn client_for(&self, host: &str, address: SocketAddr) -> Result<reqwest::Client> {
+        let key = (host.to_owned(), address);
+        if let Some(client) = self.clients.lock().get(&key) {
+            return Ok(client.clone());
+        }
+        let mut builder = reqwest::Client::builder()
+            .connect_timeout(consts::CONNECT_TIMEOUT)
+            .timeout(self.timeout)
+            .redirect(reqwest::redirect::Policy::none());
+        if host.parse::<IpAddr>().is_err() {
+            builder = builder.resolve(host, address);
+        }
+        let client = builder
+            .build()
+            .map_err(|e| Ao3Error::Http(format!("build image client: {e}")))?;
+        let mut clients = self.clients.lock();
+        if clients.len() >= MAX_POOLED_CLIENTS {
+            clients.clear();
+        }
+        clients.insert(key, client.clone());
+        Ok(client)
     }
 }
 
@@ -304,106 +537,6 @@ pub async fn load_cached_image(pool: &SqlitePool, hash: &str) -> Result<Option<C
         mime,
         bytes,
     }))
-}
-
-async fn read_capped(mut response: reqwest::Response) -> Result<Vec<u8>> {
-    if let Some(len) = response.content_length()
-        && len > consts::IMAGE_MAX_BYTES as u64
-    {
-        return Err(Ao3Error::Validation("image exceeds size cap".into()));
-    }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|e| Ao3Error::Http(format!("read image: {e}")))?
-    {
-        if bytes.len() + chunk.len() > consts::IMAGE_MAX_BYTES {
-            return Err(Ao3Error::Validation("image exceeds size cap".into()));
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    if bytes.is_empty() {
-        return Err(Ao3Error::Validation("empty image body".into()));
-    }
-    Ok(bytes)
-}
-
-pub fn sniff_image(bytes: &[u8]) -> Option<&'static str> {
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return Some("image/png");
-    }
-    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        return Some("image/jpeg");
-    }
-    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
-        return Some("image/gif");
-    }
-    if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        return Some("image/webp");
-    }
-    None
-}
-
-/// Public (globally routable) address check used by the SSRF guard.
-pub fn is_public_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(ip) => is_public_ipv4(ip),
-        IpAddr::V6(ip) => is_public_ipv6(ip),
-    }
-}
-
-fn is_public_ipv6(ip: Ipv6Addr) -> bool {
-    if let Some(mapped) = ip.to_ipv4_mapped() {
-        return is_public_ipv4(mapped);
-    }
-    if ip.is_loopback()
-        || ip.is_unspecified()
-        || ip.is_multicast()
-        || ip.is_unique_local()
-        || ip.is_unicast_link_local()
-    {
-        return false;
-    }
-    let segments = ip.segments();
-    if segments[..6].iter().all(|s| *s == 0) || (segments[0] == 0x64 && segments[1] == 0xff9b) {
-        return false;
-    }
-    if segments[0] == 0x2001 && (segments[1] == 0x0db8 || segments[1] == 0x0000) {
-        return false;
-    }
-    if segments[0] & 0xffc0 == 0xfec0 {
-        return false;
-    }
-    if segments[0] == 0x2002 {
-        let embedded = Ipv4Addr::new(
-            (segments[1] >> 8) as u8,
-            segments[1] as u8,
-            (segments[2] >> 8) as u8,
-            segments[2] as u8,
-        );
-        return is_public_ipv4(embedded);
-    }
-    true
-}
-
-fn is_public_ipv4(ip: Ipv4Addr) -> bool {
-    let octets = ip.octets();
-    if ip.is_private()
-        || ip.is_loopback()
-        || ip.is_link_local()
-        || ip.is_broadcast()
-        || ip.is_unspecified()
-        || ip.is_multicast()
-        || ip.is_documentation()
-    {
-        return false;
-    }
-    !(octets[0] == 0
-        || (octets[0] == 100 && (64..=127).contains(&octets[1]))
-        || (octets[0] == 192 && octets[1] == 0 && octets[2] == 0)
-        || (octets[0] == 198 && (octets[1] == 18 || octets[1] == 19))
-        || octets[0] >= 240)
 }
 
 fn is_http_url(url: &Url) -> bool {
@@ -466,5 +599,42 @@ mod tests {
             rewritten,
             r#"<p><img src="/api/v1/ao3/images/abc123" alt="x"></p>"#
         );
+    }
+
+    #[test]
+    fn rewrites_only_img_src_attributes_and_preserves_markup() {
+        let mut map = HashMap::new();
+        map.insert(
+            "https://cdn.example.org/pic.png?a=1&b=2".into(),
+            "hash-1".into(),
+        );
+        map.insert("https://cdn.example.org/two.jpg".into(), "hash-2".into());
+
+        // Attribute order, single quotes, uppercase tag/attr, entity-encoded URL.
+        let html = concat!(
+            r#"<p>Keep src="https://cdn.example.org/two.jpg" in prose.</p>"#,
+            r#"<IMG alt="a > b" SRC='https://cdn.example.org/pic.png?a=1&amp;b=2'>"#,
+            r#"<img data-src="https://cdn.example.org/two.jpg" src=https://cdn.example.org/two.jpg />"#,
+            r#"<div src="https://cdn.example.org/two.jpg">not an img</div>"#,
+        );
+        let rewritten = rewrite_image_srcs(html, &map);
+        assert_eq!(
+            rewritten,
+            concat!(
+                r#"<p>Keep src="https://cdn.example.org/two.jpg" in prose.</p>"#,
+                r#"<IMG alt="a > b" SRC="/api/v1/ao3/images/hash-1">"#,
+                r#"<img data-src="https://cdn.example.org/two.jpg" src="/api/v1/ao3/images/hash-2" />"#,
+                r#"<div src="https://cdn.example.org/two.jpg">not an img</div>"#,
+            )
+        );
+    }
+
+    #[test]
+    fn rewrite_leaves_unknown_sources_and_empty_maps_untouched() {
+        let html = r#"<p><img src="https://other.example/x.png" alt="x"></p>"#;
+        assert_eq!(rewrite_image_srcs(html, &HashMap::new()), html);
+        let mut map = HashMap::new();
+        map.insert("https://cdn.example.org/known.png".into(), "h".into());
+        assert_eq!(rewrite_image_srcs(html, &map), html);
     }
 }

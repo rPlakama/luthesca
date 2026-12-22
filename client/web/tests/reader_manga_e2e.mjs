@@ -34,168 +34,22 @@
  * Exit code 0 = every assertion passed; screenshots go to .nix-state/screenshots.
  */
 
-import { spawn } from "node:child_process"; import { createServer } from "node:http";
-import { mkdir, readFile, rm } from "node:fs/promises"; import path from "node:path";
-import { fileURLToPath } from "node:url"; import { deflateSync } from "node:zlib";
-const HERE = path.dirname(fileURLToPath(import.meta.url)); const WEB_ROOT = path.resolve(HERE, "..");
-const REPO_ROOT = path.resolve(WEB_ROOT, "..", ".."); const WASM_ROOT = path.join(REPO_ROOT, "server", "crates", "luthesca-wasm", "pkg");
-const STATE_ROOT = path.join(REPO_ROOT, ".nix-state"); const SCREENSHOT_DIR = path.join(STATE_ROOT, "screenshots");
-const PROFILE_DIR = path.join(STATE_ROOT, "chrome-profile-t52-e2e"); const HOME_DIR = path.join(STATE_ROOT, "home-t52-e2e");
-const CHROME_BIN = process.env.CHROME_BIN ?? ""; const DESKTOP = { width: 1440, height: 900 };
-const MOBILE = { width: 390, height: 844 }; const MIB = 1024 * 1024;
-/* ------------------------------------------------------------------------- */
-/* Tiny zero-dependency PNG encoder + fixture pages                          */
-/* ------------------------------------------------------------------------- */
-const CRC_TABLE = (() => {
-  const table = new Uint32Array(256); for (let n = 0; n < 256; n += 1) {
-    let c = n; for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-    table[n] = c >>> 0; }
-  return table; })();
-function crc32(buffer) {
-  let crc = 0xffffffff; for (const byte of buffer) crc = CRC_TABLE[(crc ^ byte) & 0xff] ^ (crc >>> 8);
-  return (crc ^ 0xffffffff) >>> 0; }
-function pngChunk(type, data) {
-  const name = Buffer.from(type, "ascii"); const length = Buffer.alloc(4);
-  length.writeUInt32BE(data.length, 0); const crc = Buffer.alloc(4);
-  crc.writeUInt32BE(crc32(Buffer.concat([name, data])), 0); return Buffer.concat([length, name, data, crc]);
-} function makePng(width, height, painter) {
-  const stride = width * 4 + 1; const raw = Buffer.alloc(stride * height);
-  for (let y = 0; y < height; y += 1) {
-    const row = y * stride; raw[row] = 0;
-    for (let x = 0; x < width; x += 1) {
-      const [r, g, b, a = 255] = painter(x, y); const offset = row + 1 + x * 4;
-      raw[offset] = r; raw[offset + 1] = g; raw[offset + 2] = b; raw[offset + 3] = a; }
-  } const header = Buffer.alloc(13);
-  header.writeUInt32BE(width, 0); header.writeUInt32BE(height, 4); header[8] = 8; header[9] = 6; header[10] = 0; header[11] = 0; header[12] = 0;
-  return Buffer.concat([
-    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), pngChunk("IHDR", header),
-    pngChunk("IDAT", deflateSync(raw, { level: 6 })), pngChunk("IEND", Buffer.alloc(0)),
-  ]); }
-/** White page with a dark inset artwork box (so the WASM crop detector trims it). */
-function mangaPage(pageIndex, width = 640, height = 960) {
-  const marginX = Math.round(width * 0.075); const marginY = Math.round(height * 0.07);
-  const accent = [200 + (pageIndex * 7) % 55, 90 + (pageIndex * 23) % 120, 140 + (pageIndex * 31) % 100]; return makePng(width, height, (x, y) => {
-    if (x >= marginX && x < width - marginX && y >= marginY && y < height - marginY) {
-      const band = Math.floor(((x - marginX) / Math.max(1, width - 2 * marginX)) * 6); const ink = 18 + band * 22;
-      if ((y - marginY) % 140 < 22) return accent; return [ink, ink + 6, ink + 14];
-    } return [247, 247, 243];
-  }); }
-function pdfPage(pageIndex) {
-  const width = 1024; const height = 1324;
-  return makePng(width, height, (x, y) => {
-    if (x > 80 && x < width - 80 && y > 120 && y < height - 120) {
-      const line = Math.floor((y - 120) / 46);
-      if ((y - 120) % 46 < 20 && line % 7 !== 6) return [32 + (pageIndex * 13) % 40, 34, 44 + (line * 9) % 60]; return [250, 249, 244];
-    } return [250, 249, 244];
-  }); }
-const PDF_TEXT_BOXES = {
-  page_idx: 0, page_width: 1024,
-  page_height: 1324, boxes: [
-    { text: "Hello", x: 100, y: 200, w: 130, h: 28 }, { text: "Luthesca", x: 260, y: 200, w: 190, h: 28 },
-    { text: "selectable PDF text overlay", x: 100, y: 260, w: 460, h: 28 }, ],
-};
-/* ------------------------------------------------------------------------- */
-/* Fixture server                                                            */
-/* ------------------------------------------------------------------------- */
-const fixture = {
-  origin: null, state: { pages: [], progressPuts: [], workGets: [], textGets: [] },
-  pageCache: new Map(), server: null,
-}; const MIME = {
-  ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
-  ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8",
-  ".json": "application/json; charset=utf-8", ".wasm": "application/wasm", ".png": "image/png", ".svg": "image/svg+xml",
-}; const WORKS = {
-  "cbz-1": { id: "cbz-1", title: "Fixture CBZ Vol. 1", format: "cbz", media_type: "manga", render_pipeline: "pages", page_count: 12, chapters: [{ idx: 1, title: "Volume 1", page_count: 12 }], progress: { chapter_idx: 1, page_idx: 0, pct: 0 } },
-  "pdf-1": { id: "pdf-1", title: "Fixture PDF", format: "pdf", media_type: "book", render_pipeline: "pages", page_count: 6, chapters: [{ idx: 1, title: "Document", page_count: 6 }], progress: { chapter_idx: 1, page_idx: 0, pct: 0 } },
-}; function workPage(kind, index) {
-  const key = `${kind}/${index}`; if (!fixture.pageCache.has(key)) {
-    fixture.pageCache.set(key, kind === "pdf" ? pdfPage(index) : mangaPage(index, index === 5 ? 1200 : 640, index === 5 ? 800 : 960)); }
-  return fixture.pageCache.get(key); }
-function json(response, status, body) {
-  const payload = Buffer.from(JSON.stringify(body), "utf8");
-  response.writeHead(status, { "content-type": "application/json; charset=utf-8", "content-length": payload.length, "cache-control": "no-store" });
-  response.end(payload); }
-async function serveStatic(response, pathname) {
-  const relative = pathname.startsWith("/wasm/") ? `server/crates/luthesca-wasm/pkg/${pathname.slice(6)}` : `client/web${pathname}`;
-  const file = path.resolve(REPO_ROOT, relative); if (!file.startsWith(REPO_ROOT + path.sep)) { response.writeHead(403).end(); return; }
-  try {
-    const body = await readFile(file);
-    response.writeHead(200, { "content-type": MIME[path.extname(file)] ?? "application/octet-stream", "cache-control": "no-store", "content-length": body.length });
-    response.end(body); } catch {
-    response.writeHead(404, { "content-type": "text/plain" }).end("not found"); }
-} function startFixture() {
-  fixture.server = createServer(async (request, response) => {
-    const url = new URL(request.url, "http://127.0.0.1"); const pathname = decodeURIComponent(url.pathname);
-    try {
-      if (pathname === "/api/v1/works") { /* not used by the reader */ } const workMatch = pathname.match(/^\/api\/v1\/works\/([\w-]+)$/);
-      if (workMatch) {
-        fixture.state.workGets.push(workMatch[1]); const work = WORKS[workMatch[1]];
-        if (!work) return json(response, 404, { error: { code: "not_found", message: "unknown work" } }); return json(response, 200, work);
-      } const pageMatch = pathname.match(/^\/api\/v1\/works\/([\w-]+)\/pages\/(\d+)$/);
-      if (pageMatch) {
-        const [, id, rawIndex] = pageMatch; const index = Number(rawIndex);
-        const kind = id === "pdf-1" ? "pdf" : "cbz";
-        if (!WORKS[id] || index >= WORKS[id].page_count) return json(response, 404, { error: { code: "page_out_of_range" } });
-        fixture.state.pages.push({ id, index, maxEdge: Number(url.searchParams.get("max_edge")) || 0, at: Date.now() });
-        const body = workPage(kind, index);
-        response.writeHead(200, { "content-type": "image/png", "cache-control": "no-store", "content-length": body.length, etag: `"fixture-${kind}-${index}"` });
-        return response.end(request.method === "HEAD" ? undefined : body); }
-      const textMatch = pathname.match(/^\/api\/v1\/works\/([\w-]+)\/pages\/(\d+)\/text$/); if (textMatch) {
-        fixture.state.textGets.push({ id: textMatch[1], index: Number(textMatch[2]) });
-        return json(response, 200, textMatch[1] === "pdf-1" ? PDF_TEXT_BOXES : { page_idx: Number(textMatch[2]), page_width: 640, page_height: 960, boxes: [] });
-      } const progressMatch = pathname.match(/^\/api\/v1\/progress\/([\w-]+)$/);
-      if (progressMatch && (request.method === "PUT" || request.method === "POST")) {
-        const chunks = []; for await (const chunk of request) chunks.push(chunk);
-        let body = {}; try { body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}"); } catch { body = { parse_error: true }; }
-        fixture.state.progressPuts.push({ workId: progressMatch[1], method: request.method, body, at: Date.now() });
-        return json(response, 200, { ok: true }); }
-      if (pathname === "/favicon.ico") { response.writeHead(204).end(); return; } if (pathname === "/" || pathname === "/harness.html") {
-        const body = Buffer.from(HARNESS_HTML, "utf8");
-        response.writeHead(200, { "content-type": "text/html; charset=utf-8", "content-length": body.length, "cache-control": "no-store" });
-        return response.end(body); }
-      if (pathname.startsWith("/api/")) return json(response, 404, { error: { code: "not_found" } }); return serveStatic(response, pathname);
-    } catch (error) {
-      response.writeHead(500, { "content-type": "text/plain" }).end(String(error?.message ?? error)); }
-  }); return new Promise((resolve, reject) => {
-    fixture.server.once("error", reject); fixture.server.listen(0, "127.0.0.1", () => {
-      fixture.origin = `http://127.0.0.1:${fixture.server.address().port}`; resolve(fixture.origin);
-    }); });
-}
-/* ------------------------------------------------------------------------- */
-/* Harness page (stand-in for the T4.3 reader route while it is wired up)    */
-/* ------------------------------------------------------------------------- */
-const HARNESS_HTML = `<!doctype html>
-<html lang="en" data-theme="dark"><head>
-<meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; base-uri 'none'; script-src 'self' 'wasm-unsafe-eval' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; worker-src 'self'; object-src 'none'; form-action 'none'" />
-<title>T5.2 reader harness</title>
-<link rel="stylesheet" href="/css/tokens.css" />
-<link rel="stylesheet" href="/css/components.css" />
-<link rel="stylesheet" href="/css/reader_manga.css" />
-<style>html,body{margin:0;height:100%;background:#141218;color:#e6e0e9}#root{position:fixed;inset:0}</style>
-</head><body>
-<div id="root"></div>
-<script type="module">
-import { mountMangaReader } from "/js/reader_manga.js";
-window.__manga = {
-  handle: null, error: null, mounts: 0,
-  async mount(options = {}) {
-    if (this.handle) { try { this.handle.destroy(); } catch {} }
-    this.handle = null;
-    this.mounts += 1;
-    this.handle = await mountMangaReader({ root: document.getElementById("root"), ...options });
-    return true;
-  },
-  state() { return this.handle ? this.handle.getState() : null; },
-  async debug() { return this.handle ? await this.handle.getDebugState() : null; },
-  hello() { return "manga-reader-harness"; },
-};
-window.__pagehideCount = 0;
-window.addEventListener("pagehide", () => { window.__pagehideCount += 1; });
-const params = new URLSearchParams(location.search);
-window.__manga.autoReady = window.__manga.mount({ workId: params.get("work") ?? "cbz-1" })
-  .catch((error) => { window.__manga.error = String(error?.stack ?? error); });
-</script></body></html>`;
+import { spawn } from "node:child_process";
+import { mkdir, readFile, rm } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { PDF_TEXT_BOXES, fixture, MIB, pageFetches, startFixture } from "./reader_manga_e2e_fixture.mjs";
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(HERE, "..", "..", "..");
+const WASM_ROOT = path.join(REPO_ROOT, "server", "crates", "luthesca-wasm", "pkg");
+const STATE_ROOT = path.join(REPO_ROOT, ".nix-state");
+const SCREENSHOT_DIR = path.join(STATE_ROOT, "screenshots");
+const PROFILE_DIR = path.join(STATE_ROOT, "chrome-profile-t52-e2e");
+const HOME_DIR = path.join(STATE_ROOT, "home-t52-e2e");
+const CHROME_BIN = process.env.CHROME_BIN ?? "";
+const DESKTOP = { width: 1440, height: 900 };
+const MOBILE = { width: 390, height: 844 };
+
 /* ------------------------------------------------------------------------- */
 /* Chromium launcher + CDP helpers                                           */
 /* ------------------------------------------------------------------------- */
@@ -290,7 +144,6 @@ async function pressKey(page, name, modifiers = 0) {
   await page.waitFor("Boolean(window.__manga.handle.getState().worker.status)", 8000, "first worker status"); }
 async function state(page) { return page.evaluate("window.__manga.handle.getState()"); }
 async function debug(page) { return page.evaluate("window.__manga.handle.getDebugState()"); }
-function pageFetches(id) { return fixture.state.pages.filter((entry) => entry.id === id).map((entry) => entry.index); }
 /* ------------------------------------------------------------------------- */
 /* Test phases                                                               */
 /* ------------------------------------------------------------------------- */
@@ -399,7 +252,9 @@ async function phaseTapZones(page) {
   await page.clickPoint(rect.x + rect.w * 0.5, rect.y + rect.h * 0.5);
   await page.waitFor(`window.__manga.handle.getState().hudVisible === ${!hudBefore}`, 5000, "center tap toggles the HUD");
   check("mobile center tap toggles the HUD", (await state(page)).hudVisible === !hudBefore);
-  check("mobile DPR requests a 2x max_edge", fixture.state.pages.some((entry) => entry.maxEdge >= 1600 && entry.maxEdge <= 1800), `edges=${[...new Set(fixture.state.pages.slice(-8).map((entry) => entry.maxEdge))].join(",")}`);
+  // 2× the 844 px long edge is 1688 px, snapped UP to the canonical 1920 bucket
+  // (the same quantization the server applies in `formats::payload::snap_edge`).
+  check("mobile DPR requests a 2x max_edge snapped to the 1920 bucket", fixture.state.pages.some((entry) => entry.maxEdge === 1920), `edges=${[...new Set(fixture.state.pages.slice(-8).map((entry) => entry.maxEdge))].join(",")}`);
   const hudHiddenClass = await page.evaluate(`document.querySelector(".manga-reader").classList.contains("manga-reader--hud-hidden")`);
   check("HUD hidden class matches idle state", hudHiddenClass === !(await state(page)).hudVisible);
   await page.evaluate("window.__manga.handle.toggleHud()"); await page.screenshot("manga-t52-mobile-hud");
@@ -533,6 +388,168 @@ async function phaseHudActivation(page) {
   // Later phases measure desktop geometry: restore the expanded viewport.
   await page.setViewport(DESKTOP.width, DESKTOP.height, false);
   await sleep(250);
+}
+/** FEAT-04/05: stretchy M3 edge pull across LTR/RTL, boundary pill, reduced motion,
+ * wheel dwell guard, landing anchors and multi-volume chaining. */
+async function phaseEdgePull(page) {
+  const drag = (dx, dy) => page.evaluate(`(async () => {
+    const stage = document.querySelector(".manga-reader__stage");
+    const r = stage.getBoundingClientRect();
+    const x0 = r.left + r.width / 2, y0 = r.top + r.height / 2;
+    const opts = (x, y) => ({ pointerId: 7, pointerType: "touch", isPrimary: true, bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0 });
+    stage.dispatchEvent(new PointerEvent("pointerdown", opts(x0, y0)));
+    for (let i = 1; i <= 12; i += 1) {
+      stage.dispatchEvent(new PointerEvent("pointermove", opts(x0 + ${dx} * i / 12, y0 + ${dy} * i / 12)));
+      await new Promise((resolve) => setTimeout(resolve, 8));
+    }
+    const root = document.querySelector(".reader-edge-pull");
+    const pill = root.querySelector(".reader-edge-pull__pill");
+    const live = root.querySelector(".reader-edge-pull__live");
+    const seen = { hidden: root.hidden, armed: pill.dataset.armed, muted: pill.dataset.muted, edge: pill.dataset.edge, label: pill.textContent, live: live.textContent, transform: pill.style.transform };
+    stage.dispatchEvent(new PointerEvent("pointerup", opts(x0 + ${dx}, y0 + ${dy})));
+    await new Promise((resolve) => setTimeout(resolve, 320));
+    return seen;
+  })()`);
+  const wheel = (deltaY) => page.evaluate(`(async () => {
+    const stage = document.querySelector(".manga-reader__stage");
+    const fire = () => stage.dispatchEvent(new WheelEvent("wheel", { deltaY: ${deltaY}, bubbles: true, cancelable: true }));
+    fire(); // arrives at the edge: starts the 220ms dwell clock
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    const root = document.querySelector(".reader-edge-pull");
+    const pill = root.querySelector(".reader-edge-pull__pill");
+    const live = root.querySelector(".reader-edge-pull__live");
+    const early = { earlyArmed: pill.dataset.armed ?? null, earlyNav: window.__manga.nav };
+    await new Promise((resolve) => setTimeout(resolve, 230));
+    for (let i = 0; i < 3; i += 1) {
+      fire();
+      await new Promise((resolve) => setTimeout(resolve, 130));
+    }
+    const seen = { ...early, armed: pill.dataset.armed ?? null, live: live.textContent };
+    await new Promise((resolve) => setTimeout(resolve, 420));
+    return seen;
+  })()`);
+  await page.setViewport(MOBILE.width, MOBILE.height, true);
+  // 1. RTL: backward pull comes from the right (end) screen edge and chains to
+  //    the previous volume, landing on its last page (`fromEnd: true`).
+  await mount(page, { workId: "cbz-1", initialPage: 0, mode: "single", direction: "rtl" });
+  await page.waitFor("window.__manga.handle.getState().page === 0", 10000);
+  await page.waitFor("window.__manga.handle.getState().neighbors?.prev_work_id === 'cbz-0'", 8000, "neighbors loaded");
+  await page.waitFor("window.__manga.handle.getState().worker.status?.resident.length > 0", 20000, "first decode");
+  const rtl = await drag(-160, 0);
+  check("RTL: backward pull uses the right (end) edge and shows the prev-volume label", rtl.edge === "end" && rtl.armed === "true" && rtl.muted === "false" && /Fixture CBZ Vol\. 0/.test(rtl.label), JSON.stringify({ edge: rtl.edge, armed: rtl.armed, muted: rtl.muted, label: rtl.label }));
+  check("aria-live announces the armed release target", /Release to open Fixture CBZ Vol\. 0/.test(rtl.live ?? ""), JSON.stringify(rtl.live));
+  const rtlNav = await page.evaluate("window.__manga.nav");
+  check("RTL backward commit chains to the previous volume landing at its last page", rtlNav?.targetWorkId === "cbz-0" && rtlNav?.fromEnd === true, JSON.stringify(rtlNav));
+  // 2. Landing anchor: the `?page=last` view handoff mounts at the final page.
+  await mount(page, { workId: "cbz-1", initialPage: "last", mode: "single" });
+  await page.waitFor("window.__manga.handle.getState().page === 11", 10000, "initialPage last");
+  check("initialPage 'last' lands on the last page of the work", (await state(page)).page === 11);
+  // 3. LTR forward pull at the final page chains to the next volume at page 0.
+  await mount(page, { workId: "cbz-1", initialPage: 11, mode: "single", direction: "ltr" });
+  await page.waitFor("window.__manga.handle.getState().page === 11", 10000);
+  await page.waitFor("window.__manga.handle.getState().neighbors?.next_work_id === 'cbz-2'", 8000, "next neighbors loaded");
+  await page.waitFor("window.__manga.handle.getState().worker.status?.resident.length > 0", 20000);
+  const fwd = await drag(-160, 0);
+  check("LTR: forward pull uses the left (end) edge with the next-volume label", fwd.edge === "end" && fwd.armed === "true" && /Fixture CBZ Vol\. 2/.test(fwd.label), JSON.stringify({ edge: fwd.edge, armed: fwd.armed, label: fwd.label }));
+  const fwdNav = await page.evaluate("window.__manga.nav");
+  check("LTR forward commit chains to the next volume at its start", fwdNav?.targetWorkId === "cbz-2" && fwdNav?.fromEnd === false, JSON.stringify(fwdNav));
+  // 4. Real boundary: first volume has no prev → muted short-pull pill, no arming.
+  await mount(page, { workId: "cbz-0", initialPage: 0, mode: "single", direction: "ltr" });
+  await page.waitFor("window.__manga.handle.getState().page === 0", 10000);
+  await page.waitFor("Boolean(window.__manga.handle.getState().neighbors) && window.__manga.handle.getState().neighbors.prev_work_id === null", 8000, "cbz-0 neighbors loaded");
+  await page.waitFor("window.__manga.handle.getState().worker.status?.resident.length > 0", 20000);
+  const boundary = await drag(180, 0);
+  check("boundary: muted higher-resistance pill says Start and never arms", boundary.muted === "true" && boundary.armed === "false" && boundary.label === "Start" && boundary.hidden === false, JSON.stringify({ muted: boundary.muted, armed: boundary.armed, label: boundary.label, hidden: boundary.hidden }));
+  check("boundary: aria-live announces the Start cue", /Start/.test(boundary.live ?? ""), JSON.stringify(boundary.live));
+  check("boundary: release at Start does not navigate", (await page.evaluate("window.__manga.nav")) === null);
+  // 5. Keyboard `[`/`]` stay immediate volume jumps (no dwell, start landing).
+  for (const [key, expected] of [["]", "cbz-2"], ["[", "cbz-0"]]) {
+    await mount(page, { workId: "cbz-1", initialPage: 0, mode: "single", direction: "ltr" });
+    await page.waitFor("window.__manga.handle.getState().neighbors?.prev_work_id === 'cbz-0'", 8000, `keyboard neighbors loaded (${key})`);
+    await pressKey(page, key);
+    await page.waitFor(`window.__manga.nav?.targetWorkId === '${expected}'`, 5000, `\`${key}\` jumps to ${expected}`);
+    const nav = await page.evaluate("window.__manga.nav");
+    check(`\`${key}\` immediately jumps to ${expected} at its start`, nav?.fromEnd === false, JSON.stringify(nav));
+  }
+  // 6. Wheel dwell guard: inertial momentum at the edge must not arm before
+  //    220ms, then accumulated impulses arm, announce and commit.
+  await mount(page, { workId: "cbz-1", initialPage: 0, mode: "single", direction: "ltr" });
+  await page.waitFor("window.__manga.handle.getState().neighbors?.prev_work_id === 'cbz-0'", 8000, "wheel neighbors loaded");
+  await page.waitFor("window.__manga.handle.getState().worker.status?.resident.length > 0", 20000);
+  const wheelResult = await wheel(-120);
+  check("wheel: arrival dwell blocks premature arming (inertial guard)", wheelResult.earlyArmed === null && wheelResult.earlyNav === null, JSON.stringify({ earlyArmed: wheelResult.earlyArmed, earlyNav: wheelResult.earlyNav }));
+  check("wheel: accumulated pull arms and announces the previous volume", wheelResult.armed === "true" && /Release to open Fixture CBZ Vol\. 0/.test(wheelResult.live ?? ""), JSON.stringify({ armed: wheelResult.armed, live: wheelResult.live }));
+  const wheelNav = await page.evaluate("window.__manga.nav");
+  check("wheel: commit chains backward landing on the last page", wheelNav?.targetWorkId === "cbz-0" && wheelNav?.fromEnd === true, JSON.stringify(wheelNav));
+  // 7. Reduced motion: opacity-only in-place crossfade, threshold commit intact.
+  await page.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+  await mount(page, { workId: "cbz-1", initialPage: 0, mode: "single", direction: "ltr" });
+  await page.waitFor("window.__manga.handle.getState().neighbors?.prev_work_id === 'cbz-0'", 8000, "reduced neighbors loaded");
+  await page.waitFor("window.__manga.handle.getState().worker.status?.resident.length > 0", 20000);
+  const reduced = await drag(160, 0); // drag right at page 0 = backward pull in LTR
+  check("reduced motion: pill stays pinned in place (no travel/stretch/surge)", /translate3d\(0(?:\.0+)?px, 0(?:\.0+)?px, 0(?:\.0+)?px\) scale\(1(?:\.0+)?, 1(?:\.0+)?\)/.test(reduced.transform ?? ""), reduced.transform);
+  const reducedNav = await page.evaluate("window.__manga.nav");
+  check("reduced motion: threshold commit still chains backward", reducedNav?.targetWorkId === "cbz-0" && reducedNav?.fromEnd === true, JSON.stringify(reducedNav));
+  await page.send("Emulation.setEmulatedMedia", { features: [] });
+  // 8. Webtoon: pull TOP at the strip start chains to the previous volume at END.
+  await mount(page, { workId: "cbz-1", initialPage: 0, mode: "webtoon", direction: "ltr" });
+  await page.waitFor("window.__manga.handle.getState().neighbors?.prev_work_id === 'cbz-0'", 8000, "webtoon neighbors loaded");
+  await page.waitFor("window.__manga.handle.getState().worker.status?.resident.length > 0", 20000);
+  const stripTop = await drag(0, 160);
+  check("webtoon: pull down at the strip top arms the top edge for the previous volume", stripTop.edge === "top" && stripTop.armed === "true" && /Fixture CBZ Vol\. 0/.test(stripTop.label), JSON.stringify({ edge: stripTop.edge, armed: stripTop.armed, label: stripTop.label }));
+  const stripTopNav = await page.evaluate("window.__manga.nav");
+  check("webtoon: top pull chains to the previous volume landing on its last page", stripTopNav?.targetWorkId === "cbz-0" && stripTopNav?.fromEnd === true, JSON.stringify(stripTopNav));
+  // 9. Webtoon: wheel at the strip bottom (after dwell) chains to the next volume at START.
+  await mount(page, { workId: "cbz-1", initialPage: 11, mode: "webtoon", direction: "ltr" });
+  await page.waitFor("window.__manga.handle.getState().neighbors?.next_work_id === 'cbz-2'", 8000, "webtoon next neighbors loaded");
+  await page.waitFor("window.__manga.handle.getState().worker.status?.resident.length > 0", 20000);
+  await page.evaluate("(() => { const s = document.querySelector('.manga-reader__stage'); s.scrollTop = s.scrollHeight; s.dispatchEvent(new Event('scroll')); return true; })()");
+  await sleep(200);
+  const stripBottom = await wheel(120);
+  check("webtoon: wheel at the strip bottom arms the bottom edge for the next volume", stripBottom.armed === "true" && /Release to open Fixture CBZ Vol\. 2/.test(stripBottom.live ?? ""), JSON.stringify({ armed: stripBottom.armed, live: stripBottom.live }));
+  const stripBottomNav = await page.evaluate("window.__manga.nav");
+  check("webtoon: bottom commit chains to the next volume at its start", stripBottomNav?.targetWorkId === "cbz-2" && stripBottomNav?.fromEnd === false, JSON.stringify(stripBottomNav));
+  await page.setViewport(DESKTOP.width, DESKTOP.height, false);
+}
+/** W1-W1: 150 MiB budget accounting with the HD zoom cache, and edge-bucket resize re-fetch. */
+async function phaseWorkerMemory(page) {
+  const waitStatus = async (predicate, label, timeoutMs = 20000) => {
+    const deadline = Date.now() + timeoutMs;
+    let last = null;
+    while (Date.now() < deadline) {
+      last = (await state(page)).worker.status;
+      if (last && predicate(last)) return last;
+      await sleep(120);
+    }
+    throw new Error(`timed out waiting for ${label} (status=${JSON.stringify(last)})`);
+  };
+  await page.setViewport(DESKTOP.width, DESKTOP.height, false);
+  // 1. HD zoom art is part of the same ceiling: under a 6 MiB budget (2.4 MiB
+  //    pages) the ring must evict a slot before the HD bitmap is cached.
+  await mount(page, { workId: "cbz-1", initialPage: 0, mode: "single", memoryCeilingBytes: 6 * MIB });
+  const before = await waitStatus((s) => s.resident.includes(0) && s.resident.length >= 2, "low-ceiling ring resident");
+  await page.evaluate("window.__manga.handle.zoomBy(1.5)");
+  const hd = await waitStatus((s) => s.hdBytes > 0, "HD bitmap cached under the low ceiling");
+  check("HD zoom cache is accounted inside the total ceiling", hd.ceilingBytes === 6 * MIB && hd.hdBytes > 0 && hd.usedBytes >= hd.hdBytes && hd.usedBytes <= hd.ceilingBytes, JSON.stringify({ used: hd.usedBytes, hd: hd.hdBytes, ceiling: hd.ceilingBytes }));
+  check("HD caching evicts ring slots before exceeding the ceiling", hd.resident.includes(0) && hd.resident.length < before.resident.length && hd.closedBitmaps > before.closedBitmaps, JSON.stringify({ before: before.resident, after: hd.resident, closed: hd.closedBitmaps - before.closedBitmaps }));
+  await page.evaluate("window.__manga.handle.resetView()");
+  const cleared = await waitStatus((s) => s.hdBytes === 0, "HD cache released on zoom reset");
+  check("leaving zoom releases the HD cache and restores the ring ceiling", cleared.usedBytes <= cleared.ceilingBytes && cleared.ceilingBytes === 6 * MIB, JSON.stringify({ used: cleared.usedBytes, ceiling: cleared.ceilingBytes }));
+  // 2. Edge-bucket resize: stale 1440 px bitmaps are flushed and the current
+  //    page is re-fetched at the new 1920 px bucket (mobile DPR2: 1688 → 1920).
+  await mount(page, { workId: "cbz-1", initialPage: 0, mode: "single" });
+  const steady = await waitStatus((s) => s.resident.includes(0) && s.resident.length > 0, "desktop-bucket resident bitmap");
+  const pagesBefore = fixture.state.pages.length;
+  await page.setViewport(MOBILE.width, MOBILE.height, true);
+  let refetched = false;
+  for (let attempt = 0; attempt < 100 && !refetched; attempt += 1) {
+    await sleep(100);
+    refetched = fixture.state.pages.slice(pagesBefore).some((entry) => entry.id === "cbz-1" && entry.index === 0 && entry.maxEdge === 1920);
+  }
+  check("edge-bucket resize re-fetches the current page at the new 1920 max_edge", refetched, `new requests=${fixture.state.pages.length - pagesBefore}`);
+  const resized = await waitStatus((s) => s.resident.includes(0) && s.closedBitmaps > steady.closedBitmaps, "post-resize resident bitmap");
+  check("edge-bucket resize flushes stale bitmaps and keeps the visible page resident", resized.usedBytes <= resized.ceilingBytes && resized.resident.includes(0) && JSON.stringify(resized.window) === JSON.stringify([0, 1, 2, 3, 4]), JSON.stringify({ resident: resized.resident, closed: resized.closedBitmaps - steady.closedBitmaps, window: resized.window }));
+  await page.setViewport(DESKTOP.width, DESKTOP.height, false);
 } async function phaseProgress(page) {
   const before = fixture.state.progressPuts.length; await page.evaluate("window.__manga.handle.goToPage(3)");
   await page.waitFor("window.__manga.handle.getState().page === 3", 8000); let observed = null;
@@ -619,7 +636,9 @@ async function phaseFallbacks(page) {
   await page.waitFor("window.__manga.handle.getState().worker.status.resident.length > 0", 20000, "JS fallback decode");
   check("JS fallback still decodes bitmaps", (await state(page)).worker.status.resident.length > 0); await page.screenshot("manga-t52-js-fallback");
 } async function phaseCrop(page) {
-  await mount(page, { workId: "cbz-1", initialPage: 0, mode: "single" });
+  // `crop` is an explicit opt-in option of `mountMangaReader` (the reader route
+  // does not pass it), so the crop phase enables it on both mounts.
+  await mount(page, { workId: "cbz-1", initialPage: 0, mode: "single", crop: true });
   await page.waitFor("window.__manga.handle.getState().worker.status.resident.length > 0", 20000);
   await page.waitFor("window.__manga.handle.getState().layout.length > 0", 15000, "draw layout"); const firstState = await state(page);
   const layout = firstState.layout.find((entry) => entry.page === 0) ?? {}; const pageWidth = layout.dest?.width ?? 0;
@@ -631,7 +650,7 @@ async function phaseFallbacks(page) {
   check("cropped page is re-fitted to the stage (not the uncropped bitmap)", Math.abs(pageWidth - 620) <= 12 && Math.abs(centerX - DESKTOP.width / 2) <= 3, `dest=${JSON.stringify(layout.dest)} crop=${JSON.stringify(layout.source)}`);
   // Non-vacuous pixel probe through the main-thread fallback canvas: the art
   // page must fill the crop-refit rect, not the smaller uncropped-fit rect.
-  await mount(page, { workId: "cbz-1", initialPage: 0, mode: "single", forceFallback: true });
+  await mount(page, { workId: "cbz-1", initialPage: 0, mode: "single", forceFallback: true, crop: true });
   await page.waitFor(`document.querySelector(".manga-reader__canvas").dataset.rendered === "0"`, 20000, "fallback canvas paint");
   await page.evaluate("document.fonts.ready.then(() => true)");
   const bbox = await page.evaluate(`(() => {
@@ -699,6 +718,8 @@ async function main(wsUrl) {
     await phaseEviction(page); await phasePageTurns(page);
     await phaseRtlSpreads(page); await phaseZoomPan(page);
     await phaseTapZones(page); await phaseKeyboard(page);
+    await phaseEdgePull(page);
+    await phaseWorkerMemory(page);
     await phaseHudActivation(page);
     await phaseProgress(page); await phasePdfTextOverlay(page);
     await phaseCrop(page); await phaseFallbacks(page);

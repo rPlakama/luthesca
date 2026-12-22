@@ -65,6 +65,15 @@
   color: var(--md-sys-color-on-surface-variant); opacity: 0.78;
 }
 .series-hero__read-btn.is-read { color: var(--md-sys-color-primary); }
+/* W3-W1: liked state reads as a filled primary-container heart (M3 selected). */
+.series-hero__like { align-self: center; }
+.series-hero__like[aria-pressed="true"] {
+  background: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+}
+.series-hero__like[disabled] { pointer-events: none; }
+/* W3-W1: Likes view grid wrapper (the adaptive `.library-grid` owns columns). */
+.likes-body { display: block; min-inline-size: 0; }
 .series-hero__continue-hint {
   align-self: center;
   font: var(--md-sys-typescale-body-medium);

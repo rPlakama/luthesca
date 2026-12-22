@@ -1,8 +1,9 @@
 package dev.luthesca.mobile.core.auth
 
 import android.content.Context
-import androidx.datastore.core.DataStore
 import androidx.compose.ui.graphics.Color
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
@@ -14,9 +15,14 @@ import androidx.datastore.preferences.preferencesDataStore
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.luthesca.mobile.core.network.dto.ClientMeResponse
 import dev.luthesca.mobile.ui.theme.AppThemeMode
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.json.Json
 import javax.inject.Inject
@@ -40,6 +46,12 @@ data class ServerCredentials(
     val rateLimitPerMinute: Int
         get() = clientMe?.rateLimit?.requestsPerMinute?.coerceAtLeast(10) ?: 120
 }
+
+/** Snapshot of in-memory auth used to roll back a failed transient connect attempt. */
+data class AuthSnapshot(
+    val serverUrl: String?,
+    val apiKey: String?,
+)
 
 data class AppUiPrefs(
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
@@ -113,6 +125,16 @@ class ServerCredentialsStore @Inject constructor(
     var cachedRateLimitRpm: Int = 120
         private set
 
+    private val _credentialError = MutableStateFlow<String?>(null)
+
+    /**
+     * User-safe description of why a stored credential could not be decrypted (keystore key
+     * invalidated/rotated/missing, corrupted ciphertext). `null` when credentials decrypted
+     * normally or no credentials are stored. Collected by `ConnectViewModel` so the failure
+     * is shown instead of silently dropping to the connect screen.
+     */
+    val credentialError: StateFlow<String?> = _credentialError.asStateFlow()
+
     val credentialsFlow: Flow<ServerCredentials?> = dataStore.data
         .map { prefs ->
             Triple(
@@ -123,8 +145,29 @@ class ServerCredentialsStore @Inject constructor(
         }
         .distinctUntilChanged()
         .map { (url, encryptedToken, meJson) ->
-            if (url == null || encryptedToken == null) return@map null
-            val token = crypto.decrypt(encryptedToken)?.takeIf { it.isNotBlank() } ?: return@map null
+            if (url == null || encryptedToken == null) {
+                _credentialError.value = null
+                return@map null
+            }
+            val token = try {
+                crypto.decryptOrThrow(encryptedToken).takeIf { it.isNotBlank() }
+            } catch (e: CryptoManager.CryptoException) {
+                // Keep the server URL so the connect form can be prefilled, but never keep a
+                // stale token around; surface the keystore failure to the UI.
+                cachedUrl = url
+                cachedToken = null
+                cachedRateLimitRpm = 120
+                _credentialError.value = e.message ?: CREDENTIAL_ERROR_FALLBACK
+                return@map null
+            }
+            if (token == null) {
+                cachedUrl = url
+                cachedToken = null
+                cachedRateLimitRpm = 120
+                _credentialError.value = CREDENTIAL_ERROR_FALLBACK
+                return@map null
+            }
+            _credentialError.value = null
             val me = meJson?.let { raw ->
                 runCatching { json.decodeFromString<ClientMeResponse>(raw) }.getOrNull()
             }
@@ -133,59 +176,15 @@ class ServerCredentialsStore @Inject constructor(
             cachedRateLimitRpm = me?.rateLimit?.requestsPerMinute?.coerceAtLeast(10) ?: 120
             ServerCredentials(url, token, me)
         }
+        // Keystore decrypt + JSON parsing run on the IO dispatcher so collecting credentials
+        // from Compose never blocks the main thread with Android Keystore binder calls.
+        .flowOn(Dispatchers.IO)
 
-    val uiPrefsFlow: Flow<AppUiPrefs> = dataStore.data.map { prefs ->
-        AppUiPrefs(
-            themeMode = prefs[KEY_THEME_MODE]?.let { runCatching { AppThemeMode.valueOf(it) }.getOrNull() }
-                ?: AppThemeMode.SYSTEM,
-            amoledDark = prefs[KEY_AMOLED_DARK] ?: false,
-            dynamicColor = prefs[KEY_DYNAMIC_COLOR] ?: false,
-            coverDerivedColor = prefs[KEY_COVER_DERIVED_COLOR] ?: true,
-            customSeedColorArgb = prefs[KEY_CUSTOM_SEED_COLOR],
-            downloadStorageMode = prefs[KEY_DOWNLOAD_STORAGE_MODE] ?: "EXTERNAL",
-            downloadTreeUri = prefs[KEY_DOWNLOAD_TREE_URI],
-            downloadStorageLabel = prefs[KEY_DOWNLOAD_STORAGE_LABEL] ?: "App external storage",
-        )
-    }.distinctUntilChanged()
+    val uiPrefsFlow: Flow<AppUiPrefs> = dataStore.data.map { it.toUiPrefs() }.distinctUntilChanged()
 
-    val mangaPrefsFlow: Flow<MangaReaderPrefs> = dataStore.data.map { p ->
-        MangaReaderPrefs(
-            defaultMode = p[KEY_MANGA_MODE] ?: "AUTO",
-            cropBorders = p[KEY_MANGA_CROP] ?: true,
-            doublePageSpreadsOnWide = p[KEY_MANGA_SPREADS] ?: true,
-            coverAloneInSpread = p[KEY_MANGA_COVER_ALONE] ?: true,
-            scaleType = p[KEY_MANGA_SCALE] ?: "FIT_SCREEN",
-            zoomStart = p[KEY_MANGA_ZOOM_START] ?: "AUTOMATIC",
-            tapZonePreset = p[KEY_MANGA_TAP_ZONE] ?: "L_SHAPED",
-            invertTapping = p[KEY_MANGA_TAP_INVERT] ?: "NONE",
-            volumeKeysEnabled = p[KEY_MANGA_VOL_KEYS] ?: true,
-            volumeKeysInverted = p[KEY_MANGA_VOL_INV] ?: false,
-            customBrightness = p[KEY_MANGA_BRIGHTNESS] ?: 0,
-            warmTintEnabled = p[KEY_MANGA_WARM_TINT] ?: false,
-            warmTintAlpha = p[KEY_MANGA_WARM_ALPHA] ?: 0.2f,
-            grayscale = p[KEY_MANGA_GRAYSCALE] ?: false,
-            invertColors = p[KEY_MANGA_INVERT] ?: false,
-            keepScreenOn = p[KEY_MANGA_KEEP_SCREEN] ?: true,
-            webtoonSidePaddingPercent = p[KEY_MANGA_WEBTOON_PAD] ?: 0,
-            showPageIndicator = p[KEY_MANGA_PAGE_IND] ?: true,
-        )
-    }.distinctUntilChanged()
+    val mangaPrefsFlow: Flow<MangaReaderPrefs> = dataStore.data.map { it.toMangaPrefs() }.distinctUntilChanged()
 
-    val novelPrefsFlow: Flow<NovelReaderPrefs> = dataStore.data.map { p ->
-        NovelReaderPrefs(
-            layoutMode = p[KEY_NOVEL_LAYOUT] ?: "PAGINATED",
-            fontFamily = p[KEY_NOVEL_FONT] ?: "SERIF",
-            fontSizeSp = p[KEY_NOVEL_FONT_SIZE] ?: 18f,
-            lineHeightMultiplier = p[KEY_NOVEL_LINE_HEIGHT] ?: 1.55f,
-            paragraphSpacingDp = p[KEY_NOVEL_PARA_SPACE] ?: 12f,
-            horizontalMarginDp = p[KEY_NOVEL_MARGIN] ?: 20f,
-            justifyText = p[KEY_NOVEL_JUSTIFY] ?: false,
-            theme = p[KEY_NOVEL_THEME] ?: "MATERIAL_YOU",
-            customBrightness = p[KEY_NOVEL_BRIGHTNESS] ?: 0,
-            volumeKeysEnabled = p[KEY_NOVEL_VOL_KEYS] ?: true,
-            keepScreenOn = p[KEY_NOVEL_KEEP_SCREEN] ?: true,
-        )
-    }.distinctUntilChanged()
+    val novelPrefsFlow: Flow<NovelReaderPrefs> = dataStore.data.map { it.toNovelPrefs() }.distinctUntilChanged()
 
     suspend fun primeCache() {
         credentialsFlow.first()
@@ -196,14 +195,26 @@ class ServerCredentialsStore @Inject constructor(
         cachedToken = apiKey.trim()
     }
 
+    /** Captures the current in-memory auth so a failed connect attempt can restore it. */
+    fun snapshotAuth(): AuthSnapshot = AuthSnapshot(serverUrl = cachedUrl, apiKey = cachedToken)
+
+    /** Restores a snapshot taken before [setTransientAuth]; used when connect fails. */
+    fun restoreAuth(snapshot: AuthSnapshot) {
+        cachedUrl = snapshot.serverUrl
+        cachedToken = snapshot.apiKey
+    }
+
     suspend fun saveCredentials(serverUrl: String, apiKey: String, clientMe: ClientMeResponse) {
         val normalized = normalizeServerUrl(serverUrl)
         val trimmedKey = apiKey.trim()
+        // May throw CryptoManager.CryptoException; the caller restores transient auth and
+        // surfaces the keystore error to the UI.
         val encrypted = crypto.encrypt(trimmedKey)
         val meJson = json.encodeToString(ClientMeResponse.serializer(), clientMe)
         cachedUrl = normalized
         cachedToken = trimmedKey
         cachedRateLimitRpm = clientMe.rateLimit?.requestsPerMinute?.coerceAtLeast(10) ?: 120
+        _credentialError.value = null
         dataStore.edit { prefs ->
             prefs[KEY_SERVER_URL] = normalized
             prefs[KEY_API_TOKEN_ENC] = encrypted
@@ -223,6 +234,7 @@ class ServerCredentialsStore @Inject constructor(
         cachedUrl = null
         cachedToken = null
         cachedRateLimitRpm = 120
+        _credentialError.value = null
         dataStore.edit { prefs ->
             prefs.remove(KEY_SERVER_URL)
             prefs.remove(KEY_API_TOKEN_ENC)
@@ -230,73 +242,150 @@ class ServerCredentialsStore @Inject constructor(
         }
     }
 
-    suspend fun updateUiPrefs(transform: (AppUiPrefs) -> AppUiPrefs) {
-        val current = uiPrefsFlow.first()
-        val updated = transform(current)
+    /**
+     * Applies a complete remote/local synced preference snapshot in one atomic DataStore edit
+     * (used by `PrefsSyncManager` when merging `/api/v1/prefs`).
+     */
+    suspend fun applySyncedPrefs(
+        ui: AppUiPrefs,
+        manga: MangaReaderPrefs,
+        novel: NovelReaderPrefs,
+    ) {
         dataStore.edit { p ->
-            p[KEY_THEME_MODE] = updated.themeMode.name
-            p[KEY_AMOLED_DARK] = updated.amoledDark
-            p[KEY_DYNAMIC_COLOR] = updated.dynamicColor
-            p[KEY_COVER_DERIVED_COLOR] = updated.coverDerivedColor
-            if (updated.customSeedColorArgb != null) {
-                p[KEY_CUSTOM_SEED_COLOR] = updated.customSeedColorArgb
-            } else {
-                p.remove(KEY_CUSTOM_SEED_COLOR)
-            }
-            p[KEY_DOWNLOAD_STORAGE_MODE] = updated.downloadStorageMode
-            if (updated.downloadTreeUri != null) {
-                p[KEY_DOWNLOAD_TREE_URI] = updated.downloadTreeUri
-            } else {
-                p.remove(KEY_DOWNLOAD_TREE_URI)
-            }
-            p[KEY_DOWNLOAD_STORAGE_LABEL] = updated.downloadStorageLabel
+            writeUiPrefs(p, ui)
+            writeMangaPrefs(p, manga)
+            writeNovelPrefs(p, novel)
+        }
+    }
+
+    // ── Preference mutations: read-transform-write inside a single `dataStore.edit {}` ──────
+    // No outer `.first()` snapshot, so concurrent updates can never lose each other's changes.
+
+    suspend fun updateUiPrefs(transform: (AppUiPrefs) -> AppUiPrefs) {
+        dataStore.edit { p ->
+            writeUiPrefs(p, transform(p.toUiPrefs()))
         }
     }
 
     suspend fun updateMangaPrefs(transform: (MangaReaderPrefs) -> MangaReaderPrefs) {
-        val current = mangaPrefsFlow.first()
-        val u = transform(current)
         dataStore.edit { p ->
-            p[KEY_MANGA_MODE] = u.defaultMode
-            p[KEY_MANGA_CROP] = u.cropBorders
-            p[KEY_MANGA_SPREADS] = u.doublePageSpreadsOnWide
-            p[KEY_MANGA_COVER_ALONE] = u.coverAloneInSpread
-            p[KEY_MANGA_SCALE] = u.scaleType
-            p[KEY_MANGA_ZOOM_START] = u.zoomStart
-            p[KEY_MANGA_TAP_ZONE] = u.tapZonePreset
-            p[KEY_MANGA_TAP_INVERT] = u.invertTapping
-            p[KEY_MANGA_VOL_KEYS] = u.volumeKeysEnabled
-            p[KEY_MANGA_VOL_INV] = u.volumeKeysInverted
-            p[KEY_MANGA_BRIGHTNESS] = u.customBrightness
-            p[KEY_MANGA_WARM_TINT] = u.warmTintEnabled
-            p[KEY_MANGA_WARM_ALPHA] = u.warmTintAlpha
-            p[KEY_MANGA_GRAYSCALE] = u.grayscale
-            p[KEY_MANGA_INVERT] = u.invertColors
-            p[KEY_MANGA_KEEP_SCREEN] = u.keepScreenOn
-            p[KEY_MANGA_WEBTOON_PAD] = u.webtoonSidePaddingPercent
-            p[KEY_MANGA_PAGE_IND] = u.showPageIndicator
+            writeMangaPrefs(p, transform(p.toMangaPrefs()))
         }
     }
 
     suspend fun updateNovelPrefs(transform: (NovelReaderPrefs) -> NovelReaderPrefs) {
-        val current = novelPrefsFlow.first()
-        val u = transform(current)
         dataStore.edit { p ->
-            p[KEY_NOVEL_LAYOUT] = u.layoutMode
-            p[KEY_NOVEL_FONT] = u.fontFamily
-            p[KEY_NOVEL_FONT_SIZE] = u.fontSizeSp
-            p[KEY_NOVEL_LINE_HEIGHT] = u.lineHeightMultiplier
-            p[KEY_NOVEL_PARA_SPACE] = u.paragraphSpacingDp
-            p[KEY_NOVEL_MARGIN] = u.horizontalMarginDp
-            p[KEY_NOVEL_JUSTIFY] = u.justifyText
-            p[KEY_NOVEL_THEME] = u.theme
-            p[KEY_NOVEL_BRIGHTNESS] = u.customBrightness
-            p[KEY_NOVEL_VOL_KEYS] = u.volumeKeysEnabled
-            p[KEY_NOVEL_KEEP_SCREEN] = u.keepScreenOn
+            writeNovelPrefs(p, transform(p.toNovelPrefs()))
         }
     }
 
+    // ── Preferences <-> model mapping (shared by flows, edits and sync) ─────────────────────
+
+    private fun Preferences.toUiPrefs(): AppUiPrefs = AppUiPrefs(
+        themeMode = this[KEY_THEME_MODE]?.let { runCatching { AppThemeMode.valueOf(it) }.getOrNull() }
+            ?: AppThemeMode.SYSTEM,
+        amoledDark = this[KEY_AMOLED_DARK] ?: false,
+        dynamicColor = this[KEY_DYNAMIC_COLOR] ?: false,
+        coverDerivedColor = this[KEY_COVER_DERIVED_COLOR] ?: true,
+        customSeedColorArgb = this[KEY_CUSTOM_SEED_COLOR],
+        downloadStorageMode = this[KEY_DOWNLOAD_STORAGE_MODE] ?: "EXTERNAL",
+        downloadTreeUri = this[KEY_DOWNLOAD_TREE_URI],
+        downloadStorageLabel = this[KEY_DOWNLOAD_STORAGE_LABEL] ?: "App external storage",
+    )
+
+    private fun Preferences.toMangaPrefs(): MangaReaderPrefs = MangaReaderPrefs(
+        defaultMode = this[KEY_MANGA_MODE] ?: "AUTO",
+        cropBorders = this[KEY_MANGA_CROP] ?: true,
+        doublePageSpreadsOnWide = this[KEY_MANGA_SPREADS] ?: true,
+        coverAloneInSpread = this[KEY_MANGA_COVER_ALONE] ?: true,
+        scaleType = this[KEY_MANGA_SCALE] ?: "FIT_SCREEN",
+        zoomStart = this[KEY_MANGA_ZOOM_START] ?: "AUTOMATIC",
+        tapZonePreset = this[KEY_MANGA_TAP_ZONE] ?: "L_SHAPED",
+        invertTapping = this[KEY_MANGA_TAP_INVERT] ?: "NONE",
+        volumeKeysEnabled = this[KEY_MANGA_VOL_KEYS] ?: true,
+        volumeKeysInverted = this[KEY_MANGA_VOL_INV] ?: false,
+        customBrightness = this[KEY_MANGA_BRIGHTNESS] ?: 0,
+        warmTintEnabled = this[KEY_MANGA_WARM_TINT] ?: false,
+        warmTintAlpha = this[KEY_MANGA_WARM_ALPHA] ?: 0.2f,
+        grayscale = this[KEY_MANGA_GRAYSCALE] ?: false,
+        invertColors = this[KEY_MANGA_INVERT] ?: false,
+        keepScreenOn = this[KEY_MANGA_KEEP_SCREEN] ?: true,
+        webtoonSidePaddingPercent = this[KEY_MANGA_WEBTOON_PAD] ?: 0,
+        showPageIndicator = this[KEY_MANGA_PAGE_IND] ?: true,
+    )
+
+    private fun Preferences.toNovelPrefs(): NovelReaderPrefs = NovelReaderPrefs(
+        layoutMode = this[KEY_NOVEL_LAYOUT] ?: "PAGINATED",
+        fontFamily = this[KEY_NOVEL_FONT] ?: "SERIF",
+        fontSizeSp = this[KEY_NOVEL_FONT_SIZE] ?: 18f,
+        lineHeightMultiplier = this[KEY_NOVEL_LINE_HEIGHT] ?: 1.55f,
+        paragraphSpacingDp = this[KEY_NOVEL_PARA_SPACE] ?: 12f,
+        horizontalMarginDp = this[KEY_NOVEL_MARGIN] ?: 20f,
+        justifyText = this[KEY_NOVEL_JUSTIFY] ?: false,
+        theme = this[KEY_NOVEL_THEME] ?: "MATERIAL_YOU",
+        customBrightness = this[KEY_NOVEL_BRIGHTNESS] ?: 0,
+        volumeKeysEnabled = this[KEY_NOVEL_VOL_KEYS] ?: true,
+        keepScreenOn = this[KEY_NOVEL_KEEP_SCREEN] ?: true,
+    )
+
+    private fun writeUiPrefs(p: MutablePreferences, updated: AppUiPrefs) {
+        p[KEY_THEME_MODE] = updated.themeMode.name
+        p[KEY_AMOLED_DARK] = updated.amoledDark
+        p[KEY_DYNAMIC_COLOR] = updated.dynamicColor
+        p[KEY_COVER_DERIVED_COLOR] = updated.coverDerivedColor
+        if (updated.customSeedColorArgb != null) {
+            p[KEY_CUSTOM_SEED_COLOR] = updated.customSeedColorArgb
+        } else {
+            p.remove(KEY_CUSTOM_SEED_COLOR)
+        }
+        p[KEY_DOWNLOAD_STORAGE_MODE] = updated.downloadStorageMode
+        if (updated.downloadTreeUri != null) {
+            p[KEY_DOWNLOAD_TREE_URI] = updated.downloadTreeUri
+        } else {
+            p.remove(KEY_DOWNLOAD_TREE_URI)
+        }
+        p[KEY_DOWNLOAD_STORAGE_LABEL] = updated.downloadStorageLabel
+    }
+
+    private fun writeMangaPrefs(p: MutablePreferences, u: MangaReaderPrefs) {
+        p[KEY_MANGA_MODE] = u.defaultMode
+        p[KEY_MANGA_CROP] = u.cropBorders
+        p[KEY_MANGA_SPREADS] = u.doublePageSpreadsOnWide
+        p[KEY_MANGA_COVER_ALONE] = u.coverAloneInSpread
+        p[KEY_MANGA_SCALE] = u.scaleType
+        p[KEY_MANGA_ZOOM_START] = u.zoomStart
+        p[KEY_MANGA_TAP_ZONE] = u.tapZonePreset
+        p[KEY_MANGA_TAP_INVERT] = u.invertTapping
+        p[KEY_MANGA_VOL_KEYS] = u.volumeKeysEnabled
+        p[KEY_MANGA_VOL_INV] = u.volumeKeysInverted
+        p[KEY_MANGA_BRIGHTNESS] = u.customBrightness
+        p[KEY_MANGA_WARM_TINT] = u.warmTintEnabled
+        p[KEY_MANGA_WARM_ALPHA] = u.warmTintAlpha
+        p[KEY_MANGA_GRAYSCALE] = u.grayscale
+        p[KEY_MANGA_INVERT] = u.invertColors
+        p[KEY_MANGA_KEEP_SCREEN] = u.keepScreenOn
+        p[KEY_MANGA_WEBTOON_PAD] = u.webtoonSidePaddingPercent
+        p[KEY_MANGA_PAGE_IND] = u.showPageIndicator
+    }
+
+    private fun writeNovelPrefs(p: MutablePreferences, u: NovelReaderPrefs) {
+        p[KEY_NOVEL_LAYOUT] = u.layoutMode
+        p[KEY_NOVEL_FONT] = u.fontFamily
+        p[KEY_NOVEL_FONT_SIZE] = u.fontSizeSp
+        p[KEY_NOVEL_LINE_HEIGHT] = u.lineHeightMultiplier
+        p[KEY_NOVEL_PARA_SPACE] = u.paragraphSpacingDp
+        p[KEY_NOVEL_MARGIN] = u.horizontalMarginDp
+        p[KEY_NOVEL_JUSTIFY] = u.justifyText
+        p[KEY_NOVEL_THEME] = u.theme
+        p[KEY_NOVEL_BRIGHTNESS] = u.customBrightness
+        p[KEY_NOVEL_VOL_KEYS] = u.volumeKeysEnabled
+        p[KEY_NOVEL_KEEP_SCREEN] = u.keepScreenOn
+    }
+
     companion object {
+        const val CREDENTIAL_ERROR_FALLBACK =
+            "Saved API key could not be decrypted on this device. Reconnect with your API key."
+
         fun normalizeServerUrl(raw: String): String {
             val trimmed = raw.trim().trimEnd('/')
             return if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {

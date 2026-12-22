@@ -6,9 +6,15 @@
  * typed errors by status (401/403/404/410/429/5xx), ETag/`If-None-Match`
  * revalidation, `sendBeacon` progress writes (`?csrf_token=` fallback) and the
  * `/api/v1/events` SSE helper. Zero bundler/framework/inline scripts.
+ *
+ * This module owns the transport (URL building, CSRF, typed errors, raw
+ * requests), auth/libraries, SSE and beacons. Catalog/likes/search live in
+ * `api_catalog.js`, AO3 in `api_ao3.js`, admin in `api_admin.js`; everything
+ * is re-exported here so `import { api } from "./api.js"` stays the single
+ * public surface.
  */
 
-const API_PREFIX = "/api/v1";
+export const API_PREFIX = "/api/v1";
 const CSRF_HEADER = "X-Luthesca-CSRF";
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 const JSON_MIME = "application/json";
@@ -257,6 +263,20 @@ import {
 } from "./api_normalize.js";
 // Admin client extracted to respect the 800-LOC ceiling; re-exported with `external.ao3`.
 import { admin as adminBase } from "./api_admin.js";
+import { ao3 } from "./api_ao3.js";
+import {
+  bookmarks, chapterUrl, collections, coverUrl, history, likes, pageUrl, prefs,
+  progress, search, series, works,
+} from "./api_catalog.js";
+
+/** Encode one path segment for `/api/v1/...` URLs. */
+const enc = (value) => encodeURIComponent(String(value));
+/** JSON POST/PATCH/DELETE helpers shared with the catalog/AO3 submodules. */
+const post = (path, body = {}, options = {}) => requestData(path, { ...options, method: "POST", body });
+const patch = (path, body = {}, options = {}) => requestData(path, { ...options, method: "PATCH", body });
+const del = (path, options = {}) => requestData(path, { ...options, method: "DELETE" });
+// Internal request helpers imported by api_catalog.js / api_ao3.js.
+export { enc, post, patch, del };
 
 export const admin = {
   ...adminBase,
@@ -372,251 +392,13 @@ export const libraries = {
   },
 };
 
-export const series = {
-  /** GET /api/v1/series — keyset-paginated series index (optional library, media_type, sort). */
-  async list(params = {}, options = {}) {
-    const { cursor, limit = 60, libraryId, library_id, mediaType, media_type, sort, signal } = params;
-    const query = { cursor, limit, library_id: libraryId ?? library_id, media_type: mediaType ?? media_type, sort };
-    const data = await requestData("/series", { ...options, signal: signal ?? options.signal, query });
-    return {
-      series: pickList(data, ["series", "items"]).map(normalizeSeries).filter(Boolean),
-      nextCursor: data?.next_cursor ?? data?.nextCursor ?? null,
-    };
-  },
-
-  /** GET /api/v1/series/{id} — series hero plus the first page of its works. */
-  async get(seriesId, params = {}, options = {}) {
-    const { cursor, limit = 60, signal } = params;
-    const data = await requestData(`/series/${enc(seriesId)}`, { ...options, signal: signal ?? options.signal, query: { cursor, limit } });
-    return {
-      series: normalizeSeries(data?.series ?? data),
-      works: pickList(data, ["works", "items"]).map(normalizeWork).filter(Boolean),
-      nextCursor: data?.next_cursor ?? data?.nextCursor ?? null,
-      continueWork: normalizeWork(data?.continue_work ?? data?.continueWork ?? null),
-    };
-  },
-};
-
-export function coverUrl(workId, size = "thumb", revision) {
-  const params = new URLSearchParams({ size });
-  if (revision) params.set("v", String(revision));
-  return `${API_PREFIX}/works/${encodeURIComponent(String(workId))}/cover?${params.toString()}`;
-}
-
-export function pageUrl(workId, index, revision) {
-  const suffix = revision ? `?v=${encodeURIComponent(String(revision))}` : "";
-  return `${API_PREFIX}/works/${encodeURIComponent(String(workId))}/pages/${encodeURIComponent(String(index))}${suffix}`;
-}
-
-export function chapterUrl(workId, index) {
-  return `${API_PREFIX}/works/${encodeURIComponent(String(workId))}/chapters/${encodeURIComponent(String(index))}`;
-}
-
-export const works = {
-  /** GET /api/v1/works — keyset paginated catalog list. */
-  async list(params = {}, options = {}) {
-    const { libraryId, mediaType, tag, status, sort, cursor, limit, q, signal } = params;
-    const querySort = sort === "recent" ? "updated" : sort;
-    const data = await requestData("/works", {
-      ...options,
-      signal: signal ?? options.signal,
-      query: { library_id: libraryId, media_type: mediaType, tag, status, sort: querySort, cursor, limit, q },
-    });
-    const items = pickList(data, ["works", "items"]);
-    return {
-      works: items.map(normalizeWork).filter(Boolean),
-      nextCursor: data?.next_cursor ?? data?.nextCursor ?? null,
-      total: data?.total ?? null,
-    };
-  },
-
-  /** GET /api/v1/works/{id} — metadata, chapters, cover palette, progress. */
-  async get(workId, options = {}) {
-    const data = await requestData(`/works/${encodeURIComponent(String(workId))}`, options);
-    return normalizeWork(data?.work ?? data?.data ?? data);
-  },
-
-  /** GET chapter — sanitized HTML or `{ html | body }` JSON (TextCache accepts both). */
-  async chapter(workId, idx, options = {}) {
-    const { data, etag, status } = await request(chapterUrl(workId, idx), {
-      ...options,
-      headers: { Accept: "text/html, application/json;q=0.9, text/plain;q=0.8", ...(options.headers ?? {}) },
-    });
-    return { data, etag, status };
-  },
-
-  coverUrl, pageUrl,
-  translate: (workId, payload = {}, opts = {}) => post(`/works/${enc(workId)}/translate`, payload, opts),
-  cancelTranslation: (workId, opts = {}) => del(`/works/${enc(workId)}/translate`, opts),
-  translateChapter: (workId, idx, payload = {}, opts = {}) => post(`/works/${enc(workId)}/chapters/${enc(idx)}/translate`, payload, opts),
-  cancelChapterTranslation: (workId, idx, opts = {}) => del(`/works/${enc(workId)}/chapters/${enc(idx)}/translate`, opts),
-};
-
-export const progress = {
-  /** PUT /api/v1/progress/{work_id} — WAL commit, zero fsync (batched). */
-  async put(workId, payload, options = {}) {
-    return requestData(`/progress/${encodeURIComponent(String(workId))}`, {
-      ...options,
-      method: "PUT",
-      body: payload,
-      keepalive: true,
-    });
-  },
-
-  /** DELETE /api/v1/progress/{work_id} — clear progress / mark unread. */
-  async clear(workId, options = {}) {
-    return requestData(`/progress/${encodeURIComponent(String(workId))}`, {
-      ...options,
-      method: "DELETE",
-    });
-  },
-
-  /** Progress arrives with GET /api/v1/works/{id} (no standalone GET in §3.2). */
-  async get(workId, options = {}) {
-    const work = await works.get(workId, options);
-    return work?.progress ?? null;
-  },
-};
-
-export const bookmarks = {
-  list: async (opts = {}) => pickList(await requestData("/bookmarks", opts), ["bookmarks", "items"]),
-  create: (payload, opts = {}) => post("/bookmarks", payload, opts),
-  remove: (id, opts = {}) => del(`/bookmarks/${enc(id)}`, opts),
-};
-
-export const collections = {
-  list: async (opts = {}) => pickList(await requestData("/collections", opts), ["collections", "items"]),
-  async get(id, opts = {}) {
-    const data = await requestData(`/collections/${enc(id)}`, opts);
-    if (data && typeof data === "object" && data.collection && typeof data.collection === "object") {
-      return {
-        ...data.collection,
-        works: Array.isArray(data.works) ? data.works : data.collection.works,
-        items: Array.isArray(data.items) ? data.items : data.collection.items,
-      };
-    }
-    return data;
-  },
-  create: (payload, opts = {}) => post("/collections", payload, opts),
-  patch: (id, payload, opts = {}) => patch(`/collections/${enc(id)}`, payload, opts),
-  remove: (id, opts = {}) => del(`/collections/${enc(id)}`, opts),
-};
-
-export const history = {
-  list: (params = {}, opts = {}) => requestData("/history", { ...opts, query: { limit: params.limit } }),
-  async continueReading(params = {}, opts = {}) {
-    const data = await requestData("/history/continue", { ...opts, query: { limit: params.limit, library_id: params.libraryId } });
-    return {
-      works: pickList(data, ["works", "items"]).map(normalizeWork).filter(Boolean),
-    };
-  },
-  clear: (opts = {}) => del("/history", opts),
-  remove: (workId, opts = {}) => del(`/history/${enc(workId)}`, opts),
-};
-
-export const prefs = {
-  patch: (body, opts = {}) => patch("/prefs", body, opts),
-};
-
-const enc = (value) => encodeURIComponent(String(value));
-
-function normalizeSearchHit(raw) {
-  if (!raw || typeof raw !== "object") return null;
-  const ao3WorkId = raw.ao3_work_id ?? raw.ao3WorkId ?? null;
-  const seriesId = raw.series_id ?? raw.seriesId ?? null;
-  const rawKind = String(raw.kind ?? "").toLowerCase();
-  const kind = rawKind === "series" || rawKind === "ao3" || rawKind === "work"
-    ? rawKind
-    : ao3WorkId ? "ao3" : (seriesId && raw.work_id == null && raw.id == null ? "series" : "work");
-  const base = normalizeWork(raw) ?? {
-    id: String(raw.id ?? seriesId ?? ao3WorkId ?? ""),
-    title: String(raw.title ?? "Untitled"),
-    author: raw.author ?? (Array.isArray(raw.authors) ? raw.authors.join(", ") : null),
-    mediaType: String(raw.media_type ?? raw.mediaType ?? (kind === "ao3" ? "novel" : "book")),
-    format: String(raw.format ?? ""),
-    coverUrl: raw.cover_url ?? raw.coverUrl ?? null,
-    updatedAt: raw.updated_at ?? raw.updatedAt ?? null,
-  };
-  if (!base.id) return null;
-  return {
-    ...base,
-    kind,
-    seriesId: seriesId != null ? String(seriesId) : (kind === "series" ? base.id : null),
-    ao3WorkId: ao3WorkId != null ? String(ao3WorkId) : (kind === "ao3" ? base.id : null),
-    fandoms: Array.isArray(raw.fandoms) ? raw.fandoms.map(String).filter(Boolean) : [],
-    workCount: Number(raw.work_count ?? raw.workCount ?? 0) || 0,
-    rating: raw.rating ?? null,
-    wordCount: Number(raw.word_count ?? raw.wordCount ?? 0) || 0,
-  };
-}
-
-export const search = {
-  /** GET /api/v1/search?q=&engine=&limit=&scope= — hybrid nucleo + FTS5 + AO3. */
-  async query(q, params = {}, options = {}) {
-    const { limit = 20, engine, scope } = params;
-    const data = await requestData("/search", {
-      ...options,
-      query: { q, engine, limit, scope },
-    });
-    const list = Array.isArray(data) ? data : pickList(data, ["results", "works", "items", "hits"]);
-    const base = normalizeSearchResults(data);
-    return {
-      ...base,
-      results: list.map(normalizeSearchHit).filter(Boolean),
-    };
-  },
-};
-
-const post = (path, body = {}, options = {}) => requestData(path, { ...options, method: "POST", body });
-const patch = (path, body = {}, options = {}) => requestData(path, { ...options, method: "PATCH", body });
-const del = (path, options = {}) => requestData(path, { ...options, method: "DELETE" });
-
-export const ao3 = {
-  session: {
-    get: (opts = {}) => requestData("/ao3/session", opts),
-    importCookies: (payload, opts = {}) => post("/ao3/session/cookies", payload, opts),
-    handoff: (payload, opts = {}) => post("/ao3/session/handoff", payload, opts),
-    login: (payload, opts = {}) => post("/ao3/session/login", payload, opts),
-    logout: (opts = {}) => post("/ao3/session/logout", {}, opts),
-    ping: (opts = {}) => post("/ao3/session/ping", {}, opts),
-    refreshToken: (opts = {}) => post("/ao3/session/token", {}, opts),
-  },
-  cached: (query = {}, opts = {}) => requestData("/ao3/cached", { ...opts, query }),
-  continueReading: (query = {}, opts = {}) => requestData("/ao3/continue", { ...opts, query }),
-  search: (query = {}, opts = {}) => requestData("/ao3/search", { ...opts, query }),
-  tagWorks: (tag, query = {}, opts = {}) => requestData(`/ao3/tags/${enc(tag)}/works`, { ...opts, query }),
-  tags: (query = {}, opts = {}) => requestData("/ao3/tags", { ...opts, query }),
-  fandoms: (medium, opts = {}) => requestData("/ao3/fandoms", { ...opts, query: typeof medium === "string" ? { medium } : medium }),
-  autocomplete: (kind, term, opts = {}) => requestData("/ao3/autocomplete", { ...opts, query: { kind, term } }),
-  list: (kind, query = {}, opts = {}) => requestData(`/ao3/lists/${enc(kind)}`, { ...opts, query }),
-  work: (workId, opts = {}) => requestData(`/ao3/works/${enc(workId)}`, opts),
-  chapter: (workId, idx, opts = {}) => requestData(`/ao3/works/${enc(workId)}/chapters/${enc(idx)}`, opts),
-  fetchImage: (workId, url, opts = {}) => post("/ao3/images/fetch", { work_id: workId, url }, opts),
-  saveProgress: (workId, payload, opts = {}) => requestData(`/ao3/works/${enc(workId)}/progress`, { ...opts, method: "PUT", body: payload, keepalive: true }),
-  comments: (workId, query = {}, opts = {}) => requestData(`/ao3/works/${enc(workId)}/comments`, { ...opts, query }),
-  postComment: (workId, payload, opts = {}) => post(`/ao3/works/${enc(workId)}/comments`, payload, opts),
-  updateComment: (commentId, payload, opts = {}) => patch(`/ao3/comments/${enc(commentId)}`, payload, opts),
-  deleteComment: (commentId, opts = {}) => del(`/ao3/comments/${enc(commentId)}`, opts),
-  kudos: (workId, opts = {}) => post(`/ao3/works/${enc(workId)}/kudos`, {}, opts),
-  subscribe: (workId, payload = {}, opts = {}) => post(`/ao3/works/${enc(workId)}/subscribe`, payload, opts),
-  unsubscribe: (workId, opts = {}) => del(`/ao3/works/${enc(workId)}/subscribe`, opts),
-  markForLater: (workId, opts = {}) => post(`/ao3/works/${enc(workId)}/mark-for-later`, {}, opts),
-  markAsRead: (workId, opts = {}) => del(`/ao3/works/${enc(workId)}/mark-for-later`, opts),
-  bookmark: (workId, payload = {}, opts = {}) => post(`/ao3/works/${enc(workId)}/bookmark`, payload, opts),
-  updateBookmark: (bookmarkId, payload, opts = {}) => patch(`/ao3/bookmarks/${enc(bookmarkId)}`, payload, opts),
-  deleteBookmark: (bookmarkId, opts = {}) => del(`/ao3/bookmarks/${enc(bookmarkId)}`, opts),
-  audit: (query = {}, opts = {}) => requestData("/ao3/audit", { ...opts, query }),
-  translation: {
-    getPrefs: (opts = {}) => requestData("/ao3/translation/prefs", opts),
-    patchPrefs: (payload, opts = {}) => patch("/ao3/translation/prefs", payload, opts),
-    jobs: (query = {}, opts = {}) => requestData("/ao3/translation/jobs", { ...opts, query }),
-    cancelActive: (opts = {}) => del("/ao3/translation/jobs", opts),
-    translateWork: (workId, payload = {}, opts = {}) => post(`/ao3/works/${enc(workId)}/translate`, payload, opts),
-    cancelWork: (workId, opts = {}) => del(`/ao3/works/${enc(workId)}/translate`, opts),
-    start: (workId, idx, payload = {}, opts = {}) => post(`/ao3/works/${enc(workId)}/chapters/${enc(idx)}/translate`, payload, opts),
-    cancel: (workId, idx, opts = {}) => del(`/ao3/works/${enc(workId)}/chapters/${enc(idx)}/translate`, opts),
-  },
-};
+// Catalog/likes/search and AO3 clients live in sibling modules for the
+// 800-LOC ceiling; re-exported here so every `from "./api.js"` import works.
+export {
+  series, coverUrl, pageUrl, chapterUrl, likes, works, progress, bookmarks,
+  collections, history, prefs, search,
+} from "./api_catalog.js";
+export { ao3 } from "./api_ao3.js";
 
 /* Shared `/api/v1/events` stream (bfcache-safe, ref-counted). */
 const eventStream = {
@@ -766,42 +548,71 @@ export function eventStreamState() {
   };
 }
 
-/** Pagehide-safe progress flush: keepalive fetch, then `sendBeacon` fallback. */
+/**
+ * Pagehide-safe progress flush: keepalive `fetch` first, `sendBeacon` fallback.
+ *
+ * W0-W1: `fetch()` failures surface asynchronously (a rejected promise, or a
+ * non-2xx response on an aborted/expired session) — the old code swallowed the
+ * rejection and returned `true`, so the `sendBeacon` branch was unreachable.
+ * Now a rejection or non-ok response re-sends through `navigator.sendBeacon`
+ * (which the server accepts with `?csrf_token=` for progress writes).
+ */
 export function sendProgressBeacon(workId, payload) {
   const base = `${API_PREFIX}/progress/${encodeURIComponent(String(workId))}`;
   const queryUrl = csrfToken ? `${base}?csrf_token=${encodeURIComponent(csrfToken)}` : base;
   const body = JSON.stringify(payload);
-  if (typeof fetch === "function") {
-    try {
-      fetch(base, {
-        method: "PUT",
-        headers: { "Content-Type": JSON_MIME, ...(csrfToken ? { [CSRF_HEADER]: csrfToken } : {}) },
-        body,
-        credentials: "same-origin",
-        keepalive: true,
-      }).catch(() => {});
-      return true;
-    } catch {
-      /* fall through to sendBeacon */
-    }
-  }
-  if (typeof navigator !== "undefined" && typeof navigator.sendBeacon === "function") {
+  const viaSendBeacon = () => {
+    if (typeof navigator === "undefined" || typeof navigator.sendBeacon !== "function") return false;
     try {
       // The server's CSRF guard accepts `?csrf_token=` for beacon writes.
       return navigator.sendBeacon(queryUrl, new Blob([body], { type: JSON_MIME }));
     } catch {
       return false;
     }
+  };
+  if (typeof fetch === "function") {
+    try {
+      const pending = fetch(base, {
+        method: "PUT",
+        headers: { "Content-Type": JSON_MIME, ...(csrfToken ? { [CSRF_HEADER]: csrfToken } : {}) },
+        body,
+        credentials: "same-origin",
+        keepalive: true,
+      });
+      pending
+        .then((response) => {
+          if (response && typeof response.ok === "boolean" && !response.ok) viaSendBeacon();
+        })
+        .catch(() => { viaSendBeacon(); });
+      return true;
+    } catch {
+      /* synchronous throw (bad fetch impl) — fall through to sendBeacon */
+    }
   }
-  return false;
+  return viaSendBeacon();
 }
 
 export const api = {
   request, requestData, requestRaw, setCsrfToken, getCsrfToken,
-  auth, libraries, series, works, progress, bookmarks, collections,
-  history, prefs, search, admin, ao3,
+  auth, libraries, admin,
+  // Getters keep this aggregate safe even if a submodule imports `api.js`
+  // first: the binding is read on property access, after every module body
+  // has evaluated.
+  get series() { return series; },
+  get likes() { return likes; },
+  get works() { return works; },
+  get progress() { return progress; },
+  get bookmarks() { return bookmarks; },
+  get collections() { return collections; },
+  get history() { return history; },
+  get prefs() { return prefs; },
+  get search() { return search; },
+  get ao3() { return ao3; },
   connectEvents, eventStreamState, sendProgressBeacon,
-  coverUrl, pageUrl, chapterUrl, CSRF_HEADER, API_PREFIX,
+  get coverUrl() { return coverUrl; },
+  get pageUrl() { return pageUrl; },
+  get chapterUrl() { return chapterUrl; },
+  CSRF_HEADER, API_PREFIX,
 };
 
 export default api;

@@ -43,6 +43,35 @@ import {
 } from "./ui.js";
 
 const PAGE_SIZE = 100;
+/** Max in-flight progress writes for batching mark read/unread across works. */
+const BULK_READ_CONCURRENCY = 6;
+
+/**
+ * Run an async `worker` over `items` with at most `limit` calls in flight.
+ * Preserves input order in the resolved results; the first failure rejects the
+ * whole batch after the in-flight workers settle.
+ */
+async function runBounded(items, limit, worker) {
+  if (items.length === 0) return [];
+  const results = new Array(items.length);
+  let cursor = 0;
+  let failure = null;
+  async function runner() {
+    while (cursor < items.length && failure === null) {
+      const index = cursor;
+      cursor += 1;
+      try {
+        results[index] = await worker(items[index], index);
+      } catch (error) {
+        if (failure === null) failure = error;
+      }
+    }
+  }
+  const workers = Math.max(1, Math.min(limit, items.length));
+  await Promise.all(Array.from({ length: workers }, () => runner()));
+  if (failure !== null) throw failure;
+  return results;
+}
 
 /** `2 → "2"`, `13.5 → "13.5"`; drops null/zero, f64 noise and the 1e18 sentinel. */
 function formatOrder(value) {
@@ -267,6 +296,16 @@ export async function renderSeriesDetail(ctx) {
   ctx.root.append(view);
   ctx.setTitle("Series");
 
+  let disposed = false;
+  let paletteHandle = null;
+  ctx.onDispose?.(() => {
+    disposed = true;
+    if (paletteHandle) {
+      resetThemePalette(paletteHandle);
+      paletteHandle = null;
+    }
+  });
+
   try {
     const { series, works, nextCursor, continueWork } = await api.series.get(
       seriesId,
@@ -275,12 +314,17 @@ export async function renderSeriesDetail(ctx) {
     );
     if (!series) throw new Error("empty response");
     ctx.setTitle(series.title);
-    let paletteHandle = null;
     if (series.palette) {
+      // W0-W1: the palette engine resolves asynchronously. If the view is
+      // disposed before it settles (fast navigation, 401, abort), destroy the
+      // late handle instead of leaking it across routes/accounts.
       applyWorkPalette(series).then((handle) => {
+        if (disposed) {
+          if (handle) resetThemePalette(handle);
+          return;
+        }
         paletteHandle = handle;
       }).catch(() => {});
-      ctx.onCleanup?.(() => resetThemePalette(paletteHandle));
     }
     view.replaceChildren(crumbs);
     const page = h("div", { class: "page" });
@@ -448,13 +492,15 @@ export async function renderSeriesDetail(ctx) {
       syncToolbar();
       let updated = 0;
       try {
-        for (const work of targets) {
+        // W1-W2: bounded concurrency — big series mark read/unread in a few
+        // parallel WAL batches instead of one request per work in series.
+        await runBounded(targets, BULK_READ_CONCURRENCY, async (work) => {
           await setWorkReadState(work, read);
           progressMutated = true;
           const cached = detailCache.get(work.id);
           if (cached) cached.progress = work.progress;
           updated += 1;
-        }
+        });
         selectedIds.clear();
         renderList();
         ctx.shell?.notify?.(
@@ -557,12 +603,12 @@ export async function renderSeriesDetail(ctx) {
           bulkBusy = true;
           syncToolbar();
           try {
-            for (const target of prevWorks) {
+            await runBounded(prevWorks, BULK_READ_CONCURRENCY, async (target) => {
               await setWorkReadState(target, true);
               progressMutated = true;
               const cached = detailCache.get(target.id);
               if (cached) cached.progress = target.progress;
-            }
+            });
             renderList();
             ctx.shell?.notify?.(`Marked ${prevWorks.length} previous ${prevWorks.length === 1 ? "work" : "works"} as read`);
           } catch (error) {

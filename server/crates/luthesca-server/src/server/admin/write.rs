@@ -360,7 +360,7 @@ pub(crate) async fn write_work(pool: &SqlitePool, work: &WorkWrite) -> Result<()
                     Some(sid) => ("series", sid),
                     None => ("work", work.id.as_str()),
                 };
-                let _ = sqlx::query(
+                if let Err(error) = sqlx::query(
                     "INSERT INTO metadata_external_ids (target_kind, target_id, provider, external_id, url) \
                      VALUES (?1, ?2, ?3, ?4, ?5) \
                      ON CONFLICT(target_kind, target_id, provider) DO NOTHING",
@@ -371,7 +371,15 @@ pub(crate) async fn write_work(pool: &SqlitePool, work: &WorkWrite) -> Result<()
                 .bind(&ext.external_id)
                 .bind(ext.url.as_deref())
                 .execute(&mut *transaction)
-                .await;
+                .await
+                {
+                    tracing::warn!(
+                        %error,
+                        work_id = %work.id,
+                        provider = %ext.provider,
+                        "failed to record a metadata external id"
+                    );
+                }
             }
         }
     }

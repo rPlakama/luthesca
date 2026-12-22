@@ -24,7 +24,9 @@
     <link rel="stylesheet" href="/css/reader.css" />
     <link rel="stylesheet" href="/css/reader_paged.css" />
     <link rel="stylesheet" href="/css/reader_manga.css" />
+    <link rel="stylesheet" href="/css/reader_edge_pull.css" />
     <link rel="stylesheet" href="/css/ao3.css" />
+    <link rel="stylesheet" href="/css/ao3_hub.css" />
     <link rel="stylesheet" href="/css/ao3_filters.css" />
     <link rel="stylesheet" href="/css/ao3_reader.css" />
     <link rel="stylesheet" href="/css/ao3_session.css" />
@@ -42,6 +44,8 @@
       <symbol id="i-home" viewBox="0 0 24 24"><path d="M12 3 2.5 11h2.4v9h5.3v-6h3.6v6h5.3v-9h2.4z" /></symbol>
       <symbol id="i-library" viewBox="0 0 24 24"><path d="M4 4h7v7H4zm9 0h7v7h-7zM4 13h7v7H4zm9 0h7v7h-7z" /></symbol>
       <symbol id="i-collections" viewBox="0 0 24 24"><path d="M6 4h12v17l-6-4.2L6 21z" /></symbol>
+      <symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54z" /></symbol>
+      <symbol id="i-heart-outline" viewBox="0 0 24 24"><path d="M16.5 3c-1.74 0-3.41.81-4.5 2.09C10.91 3.81 9.24 3 7.5 3 4.42 3 2 5.42 2 8.5c0 3.78 3.4 6.86 8.55 11.54L12 21.35l1.45-1.32C18.6 15.36 22 12.28 22 8.5 22 5.42 19.58 3 16.5 3zm-4.4 15.55-.1.1-.1-.1C7.14 14.24 4 11.39 4 8.5 4 6.5 5.5 5 7.5 5c1.54 0 3.04.99 3.57 2.36h1.87C13.46 5.99 14.96 5 16.5 5c2 0 3.5 1.5 3.5 3.5 0 2.89-3.14 5.74-7.9 10.05z" /></symbol>
       <symbol id="i-history" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 8.5 12h-2.2A6.8 6.8 0 1 1 12 5.2c1.9 0 3.6.8 4.8 2.1H13v2h6.5V4h-2v2.2A8.9 8.9 0 0 0 12 3zm-1 4v6l5 3 1-1.7-4-2.4V7z" /></symbol>
       <symbol id="i-settings" viewBox="0 0 24 24"><path d="M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7zm9 3.5-1.9-1.5.4-2.4-2.3-1.3-2 1.3a7.6 7.6 0 0 0-2.2-1.3L12.4 3H9.6L9 5.3a7.6 7.6 0 0 0-2.2 1.3l-2-1.3-2.3 1.3.4 2.4L1 10.5 2.9 12 1 13.5l.4 2.4 2.3 1.3 2-1.3a7.6 7.6 0 0 0 2.2 1.3l.6 2.3h2.8l.6-2.3a7.6 7.6 0 0 0 2.2-1.3l2 1.3 2.3-1.3-.4-2.4z" /></symbol>
       <symbol id="i-admin" viewBox="0 0 24 24"><path d="M12 2 4 5v6c0 5 3.4 9.6 8 10.8 4.6-1.2 8-5.8 8-10.8V5zm0 5.2 1.2 2.6 2.8.4-2 2 .5 2.8L12 13.6 9.5 15l.5-2.8-2-2 2.8-.4z" /></symbol>
@@ -192,6 +196,10 @@
       <button class="menu-item" type="button" role="menuitem" data-value="account:history" tabindex="-1">
         <svg class="menu-item__icon" aria-hidden="true"><use href="#i-history" /></svg>
         <span class="menu-item__text">History</span>
+      </button>
+      <button class="menu-item" type="button" role="menuitem" data-value="account:likes" tabindex="-1">
+        <svg class="menu-item__icon" aria-hidden="true"><use href="#i-heart" /></svg>
+        <span class="menu-item__text">Likes</span>
       </button>
       <button class="menu-item" type="button" role="menuitem" data-value="account:translations" tabindex="-1">
         <svg class="menu-item__icon" aria-hidden="true"><use href="#i-translate" /></svg>

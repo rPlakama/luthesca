@@ -162,11 +162,14 @@ export function createApiAccessCard(ctx) {
       });
       checkbox.checked = DEFAULT_SCOPES.includes(scope.id);
       checkboxByScope.set(scope.id, checkbox);
-      scopeGrid.append(h("label", {
-        class: "field",
-        attrs: { for: `api-scope-${scope.id}`, title: scope.description },
-      },
-        h("span", { class: "field__label", attrs: { for: `api-scope-${scope.id}` } },
+      // Valid label structure (W2-X2): one real `<label class="field__label">`
+      // owns the checkbox; the hint sits next to it in a `div.field` instead of
+      // nesting label-ish elements inside an outer `<label for=…>`.
+      scopeGrid.append(h("div", { class: "field" },
+        h("label", {
+          class: "field__label",
+          attrs: { for: `api-scope-${scope.id}`, title: scope.description },
+        },
           checkbox,
           ` ${scope.label}`,
         ),

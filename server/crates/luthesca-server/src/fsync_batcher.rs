@@ -38,6 +38,12 @@ use tokio::task::JoinHandle;
 use crate::config::WriteBatchConfig;
 use crate::db::Databases;
 
+mod wal;
+
+#[cfg(test)]
+use wal::wal_size;
+use wal::wal_size_async;
+
 /// Default batched-`fsync` cadence (`write_batch.fsync_interval_secs`).
 pub const DEFAULT_FSYNC_INTERVAL: Duration = Duration::from_secs(20);
 /// Default WAL high-water mark (`write_batch.max_wal_mib`).
@@ -401,8 +407,8 @@ impl FsyncBatcher {
     /// Executes one checkpoint pass (loop cadence; driven directly by tests).
     async fn tick(&self) {
         let observed_epoch = self.write_epoch.load(Ordering::SeqCst);
-        let library_wal = wal_size(&self.paths.library);
-        let media_wal = wal_size(&self.paths.media);
+        let library_wal = wal_size_async(&self.paths.library).await;
+        let media_wal = wal_size_async(&self.paths.media).await;
         self.metrics.record_wal_sizes(library_wal, media_wal);
 
         let idle = self.config.idle_skip_checkpoint
@@ -488,16 +494,17 @@ impl FsyncBatcher {
         self.record_outcome(slot, outcome);
 
         if mode == CheckpointMode::Passive
-            && wal_size(slot.database_path(&self.paths)) > self.config.max_wal_bytes
+            && wal_size_async(slot.database_path(&self.paths)).await > self.config.max_wal_bytes
         {
             // A reader pinned the WAL above the cap; reclaim it now instead of
             // letting it grow until the next tick.
             self.metrics
                 .wal_high_water_escalations
                 .fetch_add(1, Ordering::Relaxed);
+            let wal_bytes = wal_size_async(slot.database_path(&self.paths)).await;
             tracing::info!(
                 database = slot.label(),
-                wal_bytes = wal_size(slot.database_path(&self.paths)),
+                wal_bytes,
                 max_wal_bytes = self.config.max_wal_bytes,
                 "wal above high-water mark; escalating to a RESTART checkpoint"
             );
@@ -511,7 +518,7 @@ impl FsyncBatcher {
             };
             self.record_outcome(slot, outcome);
         }
-        self.record_wal_sizes_after(slot);
+        self.record_wal_sizes_after(slot).await;
         Ok(outcome)
     }
 
@@ -568,8 +575,8 @@ impl FsyncBatcher {
             .store(outcome.checkpointed_frames, Ordering::Relaxed);
     }
 
-    fn record_wal_sizes_after(&self, slot: DatabaseSlot) {
-        let size = wal_size(slot.database_path(&self.paths));
+    async fn record_wal_sizes_after(&self, slot: DatabaseSlot) {
+        let size = wal_size_async(slot.database_path(&self.paths)).await;
         let target = match slot {
             DatabaseSlot::Library => &self.metrics.wal_bytes_library,
             DatabaseSlot::Media => &self.metrics.wal_bytes_media,
@@ -658,12 +665,12 @@ impl FsyncBatcher {
             Err(error) => {
                 *errors += 1;
                 self.record_failure(slot, mode, &error);
-                self.record_wal_sizes_after(slot);
+                self.record_wal_sizes_after(slot).await;
                 return None;
             }
         };
         self.record_outcome(slot, outcome);
-        self.record_wal_sizes_after(slot);
+        self.record_wal_sizes_after(slot).await;
         Some(outcome)
     }
 
@@ -689,18 +696,6 @@ impl FsyncBatcher {
     fn cached_report(&self) -> ShutdownReport {
         self.shutdown_report.lock().clone().unwrap_or_default()
     }
-}
-
-/// Path of the `-wal` sibling for a database file.
-fn wal_path(database: &Path) -> PathBuf {
-    let mut raw = database.as_os_str().to_os_string();
-    raw.push("-wal");
-    PathBuf::from(raw)
-}
-
-/// Size of a database's `-wal` sibling in bytes; an absent WAL is 0 bytes.
-fn wal_size(database: &Path) -> u64 {
-    std::fs::metadata(wal_path(database)).map_or(0, |metadata| metadata.len())
 }
 
 fn elapsed_ms(duration: Duration) -> u64 {

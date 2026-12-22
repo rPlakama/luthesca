@@ -7,7 +7,10 @@
 #   fmt         cargo fmt --all --check
 #   clippy      cargo clippy --all-targets -- -D warnings
 #   test        cargo test --workspace
-#   modularity  scripts/check-modularity.sh   (< 800 LOC, zero unwrap, no secret leaks)
+#   rust-core   scripts/check-rust-core.sh    (fmt + clippy + test of the Android JNI crate
+#                                              client/mobile/rust-core, which sits outside the
+#                                              server Cargo workspace)
+#   modularity  scripts/check-modularity.sh   (< 800 LOC incl. Kotlin, zero unwrap, no secret leaks)
 #   wasm        scripts/check-wasm-size.sh    (< 350 KiB gzipped WASM)
 #   visual      scripts/visual-audit.mjs      (headless Chromium responsive audit)
 #
@@ -24,8 +27,9 @@
 #   scripts/check-all.sh [options]
 #
 # Options:
-#   --only LIST       comma-separated gates to run (fmt,clippy,test,modularity,wasm,visual)
-#   --no-tests        skip cargo test
+#   --only LIST       comma-separated gates to run
+#                     (fmt,clippy,test,rust-core,modularity,wasm,visual)
+#   --no-tests        skip cargo test (server workspace and rust-core)
 #   --no-visual       skip the browser audit
 #   --build-wasm      force the WASM artifact build before measuring
 #   --strict          a SKIP counts as a failure (final release gate)
@@ -46,7 +50,7 @@ set -euo pipefail
 export LC_ALL=C
 
 readonly SCRIPT_NAME="check-all"
-readonly ALL_GATES="fmt clippy test modularity wasm visual"
+readonly ALL_GATES="fmt clippy test rust-core modularity wasm visual"
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
@@ -71,11 +75,11 @@ usage() {
     cat <<'EOF'
 Usage: scripts/check-all.sh [options]
 
-Gates: fmt, clippy, test, modularity, wasm, visual.
+Gates: fmt, clippy, test, rust-core, modularity, wasm, visual.
 
 Options:
   --only LIST       comma-separated gates to run
-  --no-tests        skip cargo test
+  --no-tests        skip cargo test (server workspace and rust-core)
   --no-visual       skip the headless browser audit
   --build-wasm      force a WASM build before the size check
   --strict          SKIP counts as failure (final release gate)
@@ -276,6 +280,13 @@ if [ "$skip_tests" -eq 1 ]; then
 else
     run_gate test rust cargo test --manifest-path server/Cargo.toml --workspace
 fi
+
+# The Android JNI crate (client/mobile/rust-core) is outside the server Cargo
+# workspace, so the fmt/clippy/test gates above never touch it. scripts/check-rust-core.sh
+# runs the same three checks against it with the pinned host toolchain.
+rust_core_args=()
+[ "$skip_tests" -eq 1 ] && rust_core_args+=(--no-tests)
+run_gate rust-core bash scripts/check-rust-core.sh "${rust_core_args[@]}"
 
 modularity_args=()
 [ "$strict" -eq 1 ] && modularity_args+=(--strict)

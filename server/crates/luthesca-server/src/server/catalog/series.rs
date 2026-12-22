@@ -30,7 +30,10 @@ use super::keyset::{
     Cursor, SERIES_ORDER_KEY_SQL, Sort, apply_binds, decode_cursor, encode_cursor, key_arity,
     keyset_clause, page_limit,
 };
-use super::{WorkSummary, build_summaries, list_select, push_placeholders, readable_library_ids};
+use super::{
+    WorkSummary, build_summaries, list_select, push_library_acl, push_placeholders,
+    readable_library_ids,
+};
 use crate::server::auth::Authenticated;
 use crate::server::services::{decode, decode_opt};
 use crate::server::{ApiError, AppState};
@@ -135,6 +138,8 @@ struct SeriesRow {
     updated_at: i64,
     work_count: i64,
     cover_work_id: Option<String>,
+    /// `works.cover_id` of the visible work that supplies the fallback cover.
+    cover_work_cover_id: Option<String>,
     media_types: Vec<String>,
     formats: Vec<String>,
 }
@@ -164,10 +169,11 @@ impl SeriesRow {
             palette,
             work_count: self.work_count,
             cover_work_id: self.cover_work_id.clone(),
-            cover_url: resolved_series_cover_url(
+            cover_url: resolved_series_cover_url_versioned(
                 &self.id,
                 self.cover_id.as_deref(),
                 self.cover_work_id.as_deref(),
+                self.cover_work_cover_id.as_deref(),
             ),
             media_types: self.media_types.clone(),
             formats: self.formats.clone(),
@@ -278,11 +284,13 @@ async fn list_series(
         let cover_id: Option<String> = decode_opt(row, "cover_id")?;
         let stat = stats.get(&id);
         let cover_work_id = stat.and_then(|s| s.cover_work_id.clone());
+        let cover_work_cover_id = stat.and_then(|s| s.cover_work_cover_id.clone());
         items.push(SeriesSummary {
-            cover_url: resolved_series_cover_url(
+            cover_url: resolved_series_cover_url_versioned(
                 &id,
                 cover_id.as_deref(),
                 cover_work_id.as_deref(),
+                cover_work_cover_id.as_deref(),
             ),
             id,
             library_id: decode(row, "library_id")?,
@@ -302,6 +310,7 @@ async fn list_series(
 struct SeriesBatchStat {
     work_count: i64,
     cover_work_id: Option<String>,
+    cover_work_cover_id: Option<String>,
     media_types: Vec<String>,
     formats: Vec<String>,
 }
@@ -341,13 +350,14 @@ async fn load_series_batch_stats(
             SeriesBatchStat {
                 work_count: decode(&row, "work_count")?,
                 cover_work_id: None,
+                cover_work_cover_id: None,
                 media_types: split_summary_list(decode_opt::<String>(&row, "media_types")?),
                 formats: split_summary_list(decode_opt::<String>(&row, "formats")?),
             },
         );
     }
     let cover_sql = format!(
-        "SELECT series_id, id FROM (SELECT w.series_id, w.id, \
+        "SELECT series_id, id, cover_id FROM (SELECT w.series_id, w.id, w.cover_id, \
          ROW_NUMBER() OVER (PARTITION BY w.series_id ORDER BY {SERIES_ORDER_KEY_SQL} ASC, w.id ASC) AS rn \
          FROM works w WHERE w.series_id IN ({sid_in}) AND w.library_id IN ({lib_in}) AND w.cover_id IS NOT NULL) WHERE rn = 1"
     );
@@ -363,6 +373,7 @@ async fn load_series_batch_stats(
     {
         if let Some(entry) = stats.get_mut(&decode::<String>(&row, "series_id")?) {
             entry.cover_work_id = Some(decode(&row, "id")?);
+            entry.cover_work_cover_id = decode_opt(&row, "cover_id")?;
         }
     }
     Ok(stats)
@@ -388,7 +399,7 @@ async fn series_detail(
     let mut sql = series_select(allowed.len());
     sql.push_str(" WHERE s.id = ?");
     let statement = sqlx::query(AssertSqlSafe(sql));
-    let statement = bind_library_sets(statement, &allowed, 4);
+    let statement = bind_library_sets(statement, &allowed, 5);
     let row = statement
         .bind(&series_id)
         .fetch_optional(&state.databases.library_read)
@@ -403,9 +414,8 @@ async fn series_detail(
 
     // First (and subsequent) page of works, scoped to the readable libraries.
     let mut works_sql = list_select();
-    works_sql.push_str(" WHERE w.series_id = ? AND w.library_id IN (");
-    push_placeholders(&mut works_sql, allowed.len());
-    works_sql.push(')');
+    works_sql.push_str(" WHERE w.series_id = ? AND ");
+    push_library_acl(&mut works_sql, &allowed);
     let (keyset_sql, keyset_binds) = keyset_clause(Sort::SeriesWorks, cursor.as_ref());
     works_sql.push_str(&keyset_sql);
     works_sql.push(' ');
@@ -468,10 +478,10 @@ async fn resolve_series_continue_work(
 
     // 1. In-progress work in this series (most recently updated first).
     let mut in_progress_sql = list_select();
-    in_progress_sql.push_str(" WHERE w.series_id = ? AND w.library_id IN (");
-    push_placeholders(&mut in_progress_sql, allowed.len());
+    in_progress_sql.push_str(" WHERE w.series_id = ? AND ");
+    push_library_acl(&mut in_progress_sql, allowed);
     in_progress_sql.push_str(&format!(
-        ") AND p.account_id IS NOT NULL AND p.completed = 0 \
+        " AND p.account_id IS NOT NULL AND p.completed = 0 \
          ORDER BY p.updated_at DESC, {SERIES_ORDER_KEY_SQL} ASC, w.id ASC LIMIT 1"
     ));
     let statement = sqlx::query(AssertSqlSafe(in_progress_sql))
@@ -491,11 +501,11 @@ async fn resolve_series_continue_work(
         "SELECT w.id, {SERIES_ORDER_KEY_SQL} AS series_key \
          FROM works w \
          JOIN reading_progress p ON p.work_id = w.id AND p.account_id = ? \
-         WHERE w.series_id = ? AND w.library_id IN ("
+         WHERE w.series_id = ? AND "
     );
-    push_placeholders(&mut latest_done_sql, allowed.len());
+    push_library_acl(&mut latest_done_sql, allowed);
     latest_done_sql.push_str(
-        ") AND p.completed = 1 \
+        " AND p.completed = 1 \
          ORDER BY series_key DESC, w.id DESC LIMIT 1",
     );
     let statement = sqlx::query(AssertSqlSafe(latest_done_sql))
@@ -529,10 +539,10 @@ pub(crate) async fn next_unread_work_after(
         return Ok(None);
     }
     let mut sql = list_select();
-    sql.push_str(" WHERE w.series_id = ? AND w.library_id IN (");
-    push_placeholders(&mut sql, allowed.len());
+    sql.push_str(" WHERE w.series_id = ? AND ");
+    push_library_acl(&mut sql, allowed);
     sql.push_str(&format!(
-        ") AND (p.completed IS NULL OR p.completed = 0) \
+        " AND (p.completed IS NULL OR p.completed = 0) \
          AND ({SERIES_ORDER_KEY_SQL} > ? \
               OR ({SERIES_ORDER_KEY_SQL} = ? AND w.id > ?)) \
          ORDER BY {SERIES_ORDER_KEY_SQL} ASC, w.id ASC LIMIT 1"
@@ -556,7 +566,7 @@ pub(crate) async fn next_unread_work_after(
 
 /// One SELECT projection for a series row, with `allowed` readable libraries.
 ///
-/// The four `IN (...)` sets are bound left-to-right; callers re-bind the same
+/// The five `IN (...)` sets are bound left-to-right; callers re-bind the same
 /// library id list for each set (see [`bind_library_sets`]).
 fn series_select(allowed_count: usize) -> String {
     let mut in_list = String::new();
@@ -567,10 +577,14 @@ fn series_select(allowed_count: usize) -> String {
          s.match_provider, s.updated_at, \
          (SELECT COUNT(*) FROM works w WHERE w.series_id = s.id AND w.library_id IN ({in_list})) \
            AS work_count, \
-         (SELECT w.id FROM works w WHERE w.series_id = s.id AND w.library_id IN ({in_list}) \
+        (SELECT w.id FROM works w WHERE w.series_id = s.id AND w.library_id IN ({in_list}) \
             AND w.cover_id IS NOT NULL \
             ORDER BY {SERIES_ORDER_KEY_SQL} ASC, w.id ASC LIMIT 1) \
            AS cover_work_id, \
+         (SELECT w.cover_id FROM works w WHERE w.series_id = s.id AND w.library_id IN ({in_list}) \
+            AND w.cover_id IS NOT NULL \
+            ORDER BY {SERIES_ORDER_KEY_SQL} ASC, w.id ASC LIMIT 1) \
+           AS cover_work_cover_id, \
          (SELECT GROUP_CONCAT(DISTINCT w.media_type) FROM works w \
             WHERE w.series_id = s.id AND w.library_id IN ({in_list})) AS media_types, \
          (SELECT GROUP_CONCAT(DISTINCT w.format) FROM works w \
@@ -620,6 +634,7 @@ fn parse_series_row(row: &SqliteRow) -> Result<SeriesRow, ApiError> {
         updated_at: decode(row, "updated_at")?,
         work_count: decode(row, "work_count")?,
         cover_work_id: decode_opt(row, "cover_work_id")?,
+        cover_work_cover_id: decode_opt(row, "cover_work_cover_id")?,
         media_types: split_summary_list(decode_opt::<String>(row, "media_types")?),
         formats: split_summary_list(decode_opt::<String>(row, "formats")?),
     })
@@ -662,25 +677,43 @@ fn split_summary_list(raw: Option<String>) -> Vec<String> {
     values
 }
 
-/// Series cover URL: prefers `series.cover_id` (`/api/v1/series/{id}/cover`),
-/// falling back to the first visible work with a cover. Includes the cover hash
-/// as `v=` so replacing a series cover immediately busts browser caches.
-pub(crate) fn resolved_series_cover_url(
+/// Series cover URL (versioned): prefers `series.cover_id`
+/// (`/api/v1/series/{id}/cover`), falling back to the first visible work with a
+/// cover (with that work's cover id as `v=`). The version busts browser caches
+/// immediately when a cover is replaced.
+pub(crate) fn resolved_series_cover_url_versioned(
     series_id: &str,
     cover_id: Option<&str>,
     cover_work_id: Option<&str>,
+    cover_work_cover_id: Option<&str>,
 ) -> Option<String> {
     if let Some(cover_id) = cover_id {
         return Some(format!(
             "/api/v1/series/{series_id}/cover?size=thumb&v={cover_id}"
         ));
     }
-    series_cover_url(cover_work_id)
+    series_cover_url(cover_work_id, cover_work_cover_id)
+}
+
+/// Compatibility wrapper for callers that only know the cover work id.
+pub(crate) fn resolved_series_cover_url(
+    series_id: &str,
+    cover_id: Option<&str>,
+    cover_work_id: Option<&str>,
+) -> Option<String> {
+    resolved_series_cover_url_versioned(series_id, cover_id, cover_work_id, None)
 }
 
 /// Series cover URL fallback: the first visible work (by series order) with a cover.
-fn series_cover_url(cover_work_id: Option<&str>) -> Option<String> {
-    cover_work_id.map(|work_id| format!("/api/v1/works/{work_id}/cover?size=thumb"))
+fn series_cover_url(
+    cover_work_id: Option<&str>,
+    cover_work_cover_id: Option<&str>,
+) -> Option<String> {
+    let work_id = cover_work_id?;
+    Some(match cover_work_cover_id {
+        Some(cover_id) => format!("/api/v1/works/{work_id}/cover?size=thumb&v={cover_id}"),
+        None => format!("/api/v1/works/{work_id}/cover?size=thumb"),
+    })
 }
 
 async fn load_series_tags(state: &AppState, series_id: &str) -> Result<Vec<String>, ApiError> {
@@ -748,53 +781,5 @@ async fn load_series_palette(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn summary_lists_are_split_sorted_and_deduped() {
-        assert_eq!(
-            split_summary_list(Some("novel,manga,novel".to_owned())),
-            vec!["manga".to_owned(), "novel".to_owned()]
-        );
-        assert_eq!(
-            split_summary_list(Some("cbz, cbr,".to_owned())),
-            vec!["cbr".to_owned(), "cbz".to_owned()]
-        );
-        assert!(split_summary_list(None).is_empty());
-        assert!(split_summary_list(Some(String::new())).is_empty());
-    }
-
-    #[test]
-    fn cover_urls_require_a_cover_work() {
-        assert_eq!(series_cover_url(None), None);
-        assert_eq!(
-            series_cover_url(Some("w1")),
-            Some("/api/v1/works/w1/cover?size=thumb".to_owned())
-        );
-    }
-
-    #[test]
-    fn projection_repeats_the_library_set_once_per_subquery() {
-        let sql = series_select(3);
-        assert_eq!(sql.matches("w.library_id IN (?,?,?)").count(), 4);
-        assert!(sql.contains("AS cover_work_id"));
-        assert!(sql.contains("AS media_types"));
-        assert!(sql.contains("AS formats"));
-    }
-
-    #[test]
-    fn invalid_cursors_are_rejected_for_each_page_kind() {
-        assert!(decode_page_cursor(Some("not-a-cursor"), Sort::SeriesList).is_err());
-        assert!(decode_page_cursor(Some(""), Sort::SeriesList).is_ok());
-        let list_cursor = encode_cursor(&Cursor::new(
-            Sort::SeriesList,
-            vec![Value::String("a".into())],
-            "s1",
-        ));
-        assert!(
-            decode_page_cursor(Some(&list_cursor), Sort::SeriesWorks).is_err(),
-            "a series-index cursor cannot page a works list"
-        );
-    }
-}
+#[path = "series_tests.rs"]
+mod tests;

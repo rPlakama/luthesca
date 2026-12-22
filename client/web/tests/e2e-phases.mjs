@@ -18,6 +18,7 @@ import {
 } from "./audit-support.mjs";
 import { checkFixtureContractAudit, checkSourceHygiene } from "./e2e-audits.mjs";
 import { checkReaderF2, checkReaderPaginated, checkReaderResume } from "./reader_novel_shell_phase.mjs";
+import { runLibraryPhase } from "./e2e-library-phase.mjs";
 
 export const DESKTOP = { width: 1440, height: 900 };
 export const MOBILE = { width: 390, height: 844 };
@@ -247,57 +248,6 @@ async function checkLoginFlow(page) {
   );
 }
 
-async function checkLibrary(page) {
-  await page.waitFor("Boolean(window.__luthesca.state.debug.library) && window.__luthesca.state.debug.library.loaded > 0", 20000, "library page loaded");
-  const grid = await page.evaluate(`(async () => {
-    const debug = window.__luthesca.state.debug.library;
-    const status = document.querySelector(".grid-status")?.textContent?.trim() ?? "";
-    return {
-      debug,
-      mounted: document.querySelectorAll(".virtual-grid__item").length,
-      cards: document.querySelectorAll(".work-card").length,
-      status,
-      total: Number(document.getElementById("view-root").querySelector(".virtual-grid")?.dataset.total ?? 0),
-      progressBars: document.querySelectorAll(".work-card [role=progressbar]").length,
-      coverImages: document.querySelectorAll(".work-card__cover img").length,
-    };
-  })()`);
-  check("library renders works from /api/v1/works", grid.cards > 0 && grid.debug.loaded > 0, `${grid.cards} cards · ${grid.debug.loaded} loaded`);
-  check("virtualized grid mounts a bounded window (≤60 nodes)", grid.mounted >= 6 && grid.mounted <= 60, `${grid.mounted} mounted / ${grid.debug.total} works`);
-  check("grid uses WASM GridCalculator when the package is served", grid.debug.source === "wasm", `${grid.debug.source} · ${grid.debug.columns} columns`);
-  check("library grid has 4–8 responsive columns on Desktop", grid.debug.columns >= 4 && grid.debug.columns <= 8, `${grid.debug.columns} columns`);
-  check("work cards expose covers + reading progress bars", grid.coverImages > 0 && grid.progressBars > 0, `${grid.coverImages} covers / ${grid.progressBars} progress bars`);
-  check("library status line reports the paginated catalog position", /Showing \d+ (of \d+ )?works/.test(grid.status), grid.status);
-  await checkOverflow(page, "/library desktop");
-  await page.screenshot("t43-desktop-library");
-
-  // Keyset pagination on near-end scroll.
-  const before = grid.debug.loaded;
-  await page.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)");
-  await sleep(500);
-  await page.waitFor(`(window.__luthesca.state.debug.library?.loaded ?? 0) > ${before}`, 15000, "next catalog page");
-  const after = await page.evaluate("window.__luthesca.state.debug.library.loaded");
-  const mountedAfter = await page.evaluate("document.querySelectorAll('.virtual-grid__item').length");
-  check("keyset cursor appends the next page on scroll", after > before, `${before} → ${after}`);
-  check("mounted node count stays bounded after paging", mountedAfter <= 60, `${mountedAfter} nodes`);
-  await page.evaluate("window.scrollTo(0, 0)");
-
-  // Media-type filter chip (T4.2 single-select group).
-  await page.click('[data-media-type="manga"]');
-  await page.waitFor("window.__luthesca.state.debug.library?.mediaType === 'manga'", 10000, "manga filter");
-  const filtered = await page.evaluate("window.__luthesca.state.debug.library");
-  check("media-type filter chip refetches filtered results", filtered.mediaType === "manga" && filtered.loaded > 0, JSON.stringify(filtered).slice(0, 200));
-  await page.click('[data-media-type=""]');
-  await sleep(400);
-
-  // Sort split button.
-  await page.click(".split-button__trigger");
-  await page.waitFor(`document.getElementById("menu-library-sort").matches(":popover-open")`, 5000, "sort menu");
-  await page.click('#menu-library-sort [data-value="title"]');
-  await page.waitFor("window.__luthesca.state.debug.library?.sort === 'title'", 10000, "title sort");
-  check("sort split button applies and reloads the grid", true);
-}
-
 async function checkSearch(page) {
   await pressSlash(page);
   await page.waitFor(`document.getElementById("search-dialog").open === true`, 5000, "search dialog opens via /");
@@ -420,7 +370,15 @@ async function checkReader(page) {
   await page.screenshot("t43-desktop-reader");
 
   const before = fixture ? fixture.state.progressPuts.length : 0;
-  await page.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)");
+  // The immersive reader owns its scroll pane (`html.novel-reader-open` locks
+  // the document), so scroll `.novel-stage` to the end to trigger the save.
+  await page.evaluate(`(() => {
+    const stage = document.querySelector(".novel-stage");
+    if (!stage) return false;
+    stage.scrollTop = stage.scrollHeight;
+    stage.dispatchEvent(new Event("scroll", { bubbles: true }));
+    return true;
+  })()`);
   await sleep(3600); // client save throttle (3 s) + debounce
   if (fixture) {
     check("reader persists continuous-scroll progress via PUT /api/v1/progress", fixture.state.progressPuts.length > before, `${fixture.state.progressPuts.length - before} updates`);
@@ -500,9 +458,17 @@ async function checkAdmin(page) {
   const accounts = await page.evaluate(`(() => ({
     rows: document.querySelectorAll("#admin-panel-accounts tbody tr").length,
     tabs: document.querySelectorAll("[data-admin-tab]").length,
+    tabIds: [...document.querySelectorAll("[data-admin-tab]")].map((tab) => tab.dataset.adminTab),
     createButton: [...document.querySelectorAll("#admin-panel-accounts button")].some((button) => button.textContent.includes("Create account")),
   }))()`);
-  check("admin accounts tab lists accounts with the accounts table", accounts.rows >= 1 && accounts.tabs === 3, JSON.stringify(accounts));
+  // Current admin console: Accounts, Libraries & Scanner, API, System & Batch
+  // Queue plus the External split-button tab (5 `[data-admin-tab]` controls).
+  check(
+    "admin accounts tab lists accounts with the accounts table",
+    accounts.rows >= 1 && accounts.tabs === 5
+      && ["accounts", "libraries", "api", "system", "external"].every((id) => accounts.tabIds.includes(id)),
+    JSON.stringify(accounts),
+  );
   check("admin account CRUD entry point present", accounts.createButton);
 
   // Create a reader account through the UI.
@@ -697,10 +663,33 @@ async function checkMobile(page) {
   await navigate(page, "/library");
   await page.waitFor("Boolean(window.__luthesca.state.debug.library)", 12000, "mobile library");
   await sleep(400);
-  const mobileGrid = await page.evaluate("window.__luthesca.state.debug.library");
-  check("mobile library grid drops to 2–3 columns", mobileGrid.columns >= 2 && mobileGrid.columns <= 3, `${mobileGrid.columns} columns`);
-  check("mobile library still mounts a bounded window (≤60 nodes)", (await page.evaluate("document.querySelectorAll('.virtual-grid__item').length")) <= 60);
-  await page.screenshot("t43-mobile-library");
+  const mobileLibrary = await page.evaluate(`(() => ({
+    debug: window.__luthesca.state.debug.library,
+    seriesCards: document.querySelectorAll(".series-card").length,
+    workCards: document.querySelectorAll(".work-card").length,
+    emptyTitle: document.querySelector(".empty-state__title")?.textContent?.trim() ?? "",
+  }))()`);
+  if (mobileLibrary.seriesCards > 0) {
+    // Fixture catalog: the default /library series browser renders a 2–3 column grid.
+    check("mobile library grid drops to 2–3 columns", mobileLibrary.debug.columns >= 2 && mobileLibrary.debug.columns <= 3, `${mobileLibrary.debug.columns} columns`);
+    check("mobile library still mounts a bounded window (≤60 nodes)", (await page.evaluate("document.querySelectorAll('.virtual-grid__item').length")) <= 60);
+    await page.screenshot("t43-mobile-library");
+  } else {
+    // Real-server seeded catalog: zero derived series → /library shows the empty
+    // series state; verify that, then exercise the mobile works grid.
+    check(
+      "mobile /library keeps the zero-series empty state (no series/work cards, no stuck skeleton)",
+      mobileLibrary.debug.viewMode === "series" && mobileLibrary.workCards === 0 && mobileLibrary.emptyTitle === "No series here yet",
+      JSON.stringify({ viewMode: mobileLibrary.debug.viewMode, cards: mobileLibrary.seriesCards, workCards: mobileLibrary.workCards, emptyTitle: mobileLibrary.emptyTitle }),
+    );
+    await navigate(page, "/library?view=works");
+    await page.waitFor("window.__luthesca.state.debug.library?.viewMode === 'works' && window.__luthesca.state.debug.library.loaded > 0 && document.querySelectorAll('.work-card').length > 0", 15000, "mobile works catalog");
+    await sleep(400);
+    const mobileWorks = await page.evaluate("window.__luthesca.state.debug.library");
+    check("mobile works catalog grid drops to 2–3 columns", mobileWorks.columns >= 2 && mobileWorks.columns <= 3, `${mobileWorks.columns} columns`);
+    check("mobile works catalog still mounts a bounded window (≤60 nodes)", (await page.evaluate("document.querySelectorAll('.virtual-grid__item').length")) <= 60);
+    await page.screenshot("t43-mobile-library");
+  }
 
   await navigate(page, "/works/w0002");
   await page.waitFor("document.querySelector('.series-layout') !== null", 10000, "mobile series");
@@ -780,7 +769,7 @@ export async function runShellPhases(context) {
   await checkSetupFlow(page);
   await checkLoginFlow(page);
   await checkBreakpointDesktop(page);
-  await checkLibrary(page);
+  await runLibraryPhase({ page, check, sleep, navigate, checkOverflow });
   await checkSearch(page);
   await checkSeries(page);
   await checkReader(page);

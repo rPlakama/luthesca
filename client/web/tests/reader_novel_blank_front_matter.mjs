@@ -28,8 +28,10 @@ function readableHtml(idx, title, paragraphs) {
 export const BLANK_WORK_ID = "novel-blank";
 const BLANK_CHAPTERS = [
   { idx: 1, title: "Chapter 1: Front matter", wordCount: 0, html: BLANK_IMAGE },
-  { idx: 2, title: "Chapter 2: Rainfall", wordCount: 418, html: readableHtml(2, "Rainfall", 12) },
-  { idx: 3, title: "Chapter 3: The Glass Orchard", wordCount: 442, html: readableHtml(3, "The Glass Orchard", 13) },
+  // Long enough to scroll at 1440x900 so the block-4 resume anchor is real
+  // (a chapter that fits the viewport always samples block 0).
+  { idx: 2, title: "Chapter 2: Rainfall", wordCount: 640, html: readableHtml(2, "Rainfall", 40) },
+  { idx: 3, title: "Chapter 3: The Glass Orchard", wordCount: 640, html: readableHtml(3, "The Glass Orchard", 40) },
   { idx: 4, title: "Chapter 4: Back matter", wordCount: 0, html: BLANK_IMAGE },
 ];
 /** Raw spine count is intentionally larger than the materialized chapter rows. */
@@ -53,17 +55,25 @@ export function blankChapterPayload(chapterIdx) {
 export async function phaseBlankFrontMatter({ page, check, fixture, stateOf, waitForNode, sleep, $text, reloadHarness }) {
   const evaluate = (expression) => page.evaluate(expression);
   const blankPuts = () => fixture.state.progressPuts.filter((entry) => entry.workId === BLANK_WORK_ID);
+  // FEAT-05 removed the static `.novel-chapter-nav` bottom bar: chapter
+  // movement now lives in the floating HUD arrows (`Previous chapter` /
+  // `Next chapter` in continuous mode), matching the stretchy edge pull.
+  const hudButtonExpression = (index) => `[...document.querySelectorAll(".novel-hud .novel-hud__button")].find((el) => ${index === 1 ? "/^next/i" : "/^previous/i"}.test(el.getAttribute("aria-label") ?? ""))`;
   const chapterButtons = () => evaluate(`(() => {
-    const buttons = document.querySelectorAll('.novel-chapter-nav .novel-nav__button');
-    return { previousDisabled: Boolean(buttons[0]?.disabled), nextDisabled: Boolean(buttons[1]?.disabled) };
+    const prev = ${hudButtonExpression(0)};
+    const next = ${hudButtonExpression(1)};
+    return {
+      previousDisabled: Boolean(prev?.disabled), nextDisabled: Boolean(next?.disabled),
+      prevLabel: prev?.getAttribute("aria-label") ?? null, nextLabel: next?.getAttribute("aria-label") ?? null,
+    };
   })()`);
   const clickChapterButton = (index) => evaluate(`(() => {
-    const buttons = document.querySelectorAll('.novel-chapter-nav .novel-nav__button');
-    buttons[${index}]?.click();
-    return true;
+    const button = ${hudButtonExpression(index)};
+    button?.click();
+    return Boolean(button);
   })()`);
   const waitChapterButtonDisabled = (index) => page.waitFor(
-    `document.querySelectorAll('.novel-chapter-nav .novel-nav__button')[${index}]?.disabled === true`, 8000, "chapter button disabled");
+    `Boolean(${hudButtonExpression(index)}?.disabled)`, 8000, "chapter button disabled");
   async function initWith(options) {
     await evaluate(`window.__novelHarness.init(${JSON.stringify(options)})`);
     await page.waitFor("Boolean(window.__novelHarness.state())", 20000, "blank-work reader state");
@@ -112,6 +122,9 @@ export async function phaseBlankFrontMatter({ page, check, fixture, stateOf, wai
   check("blank rows are announced for assistive tech (aria-label)", toc.blankLabels.length === 2 && toc.blankLabels.every((label) => /no readable text/i.test(label ?? "")), JSON.stringify(toc.blankLabels));
   check("blank rows are not navigation targets; readable rows stay buttons", toc.buttons === 2, `buttons=${toc.buttons} rows=${toc.rows}`);
   check("chapter list marks the current readable chapter", toc.current.some((entry) => entry.startsWith("2")), JSON.stringify(toc.current));
+  check("static bottom chapter nav is removed (FEAT-05)", (await evaluate("document.querySelectorAll('.novel-chapter-nav').length")) === 0);
+  const hudA11y = await chapterButtons();
+  check("floating HUD arrows label chapter navigation for assistive tech", hudA11y.prevLabel === "Previous chapter" && hudA11y.nextLabel === "Next chapter", JSON.stringify(hudA11y));
   await page.screenshot("novel-w2-blank-first-toc");
   await evaluate("document.getElementById('novel-toc').close(); true");
 
@@ -197,7 +210,7 @@ export async function phaseBlankFrontMatter({ page, check, fixture, stateOf, wai
   //    row stays readable, so a fixture/old-server work never looks all-blank.
   await initWith({ workId: "novel-2", chapterIdx: 1 });
   await page.waitFor("window.__novelHarness.state()?.chapterIdx === 1", 15000, "legacy chapter metadata open");
-  await page.waitFor("document.querySelectorAll('.novel-chapter-nav .novel-nav__button')[1]?.disabled === false", 8000, "legacy next enabled");
+  await page.waitFor(`Boolean(${hudButtonExpression(1)}?.disabled === false)`, 8000, "legacy next enabled");
   const legacy = await stateOf();
   check("chapter rows without word_count keep legacy navigation", legacy.chapterIdx === 1 && legacy.blockCount > 0 && legacy.chapterCount === 4, JSON.stringify({ chapter: legacy.chapterIdx, blocks: legacy.blockCount, chapters: legacy.chapterCount }));
   check("legacy chapter rows are not flagged as blank", await evaluate("document.querySelectorAll('.novel-toc__entry--blank').length") === 0);

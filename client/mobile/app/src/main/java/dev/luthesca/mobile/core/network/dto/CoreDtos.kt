@@ -213,6 +213,10 @@ data class WorkSummaryDto(
     val isTranslatable: Boolean
         get() = !isFixedPage || format.equals("pdf", ignoreCase = true)
 
+    /** PDF works can be read as fixed page images or as reflowed text (see [PdfViewSupport]). */
+    val isPdf: Boolean
+        get() = format.equals("pdf", ignoreCase = true)
+
     fun resolveCoverUrl(baseUrl: String, full: Boolean = false): String {
         val size = if (full) "full" else "thumb"
         return resolveAbsoluteCoverUrl(
@@ -224,13 +228,6 @@ data class WorkSummaryDto(
 
     fun seedColor(): Color? = parseSeedColor(coverSeed) ?: parseSeedColor(palette?.seed)
 }
-
-@Serializable
-data class WorkDetailResponse(
-    val work: WorkSummaryDto? = null,
-    // Some endpoints return WorkSummaryDto directly at root; support both via custom helper if needed
-)
-
 @Serializable
 data class SeriesSummaryDto(
     val id: String,
@@ -293,12 +290,7 @@ data class SearchHitDto(
     val rating: String? = null,
     @SerialName("word_count") val wordCount: Int? = null,
     val score: Int = 0,
-) {
-    fun resolveCoverUrl(baseUrl: String): String? {
-        val raw = coverUrl?.takeIf { it.isNotBlank() } ?: return null
-        return if (raw.startsWith("http")) raw else "${baseUrl.trimEnd('/')}$raw"
-    }
-}
+)
 
 @Serializable
 data class SearchResponse(
@@ -423,201 +415,6 @@ data class ChapterResponseDto(
     val translation: ChapterTranslationDto? = null,
 )
 
-// ── AO3 DTOs ──────────────────────────────────────────────────────────────────
-
-@Serializable
-data class Ao3WorkSummaryDto(
-    @SerialName("work_id") val workId: String = "",
-    @SerialName("ao3_id") val ao3Id: String = "",
-    val title: String = "Untitled",
-    val authors: List<String> = emptyList(),
-    val summary: String? = null,
-    val fandoms: List<String> = emptyList(),
-    val relationships: List<String> = emptyList(),
-    val characters: List<String> = emptyList(),
-    @SerialName("additional_tags") val additionalTags: List<String> = emptyList(),
-    val rating: String? = null,
-    val language: String? = null,
-    @SerialName("published_at") val publishedAt: String? = null,
-    val complete: Boolean? = null,
-    @SerialName("word_count") val wordCount: Int? = null,
-    @SerialName("chapter_count") val chapterCount: Int = 1,
-    val kudos: Int? = null,
-    val hits: Int? = null,
-    val bookmarks: Int? = null,
-    val restricted: Boolean = false,
-) {
-    val effectiveId: String get() = workId.ifBlank { ao3Id }
-    val authorLabel: String get() = authors.joinToString(", ").ifBlank { "Anonymous" }
-}
-
-@Serializable
-data class Ao3CachedWorksResponse(
-    val works: List<Ao3WorkSummaryDto> = emptyList(),
-    val total: Int = 0,
-    val page: Int = 1,
-    @SerialName("has_next") val hasNext: Boolean = false,
-)
-
-@Serializable
-data class Ao3SearchResponse(
-    @SerialName("canonical_tag") val canonicalTag: String? = null,
-    val summary: String = "",
-    val total: Int = 0,
-    val works: List<Ao3WorkSummaryDto> = emptyList(),
-    val page: Int = 1,
-    @SerialName("has_next") val hasNext: Boolean = false,
-)
-
-@Serializable
-data class Ao3AutocompleteHitDto(
-    val id: String = "",
-    val name: String = "",
-)
-
-@Serializable
-data class Ao3AutocompleteResponse(
-    val items: List<Ao3AutocompleteHitDto> = emptyList(),
-)
-
-data class Ao3SearchFilters(
-    val tag: String? = null,
-    val sort: String = "best_match", // best_match, revised_at, kudos, hits, bookmarks, comments, words
-    val direction: String = "desc",
-    val rating: String? = null, // 9, 10, 11, 12, 13
-    val category: String? = null, // 21, 22, 23, 116, 2246, 24
-    val complete: String? = null, // "T" (complete), "F" (in progress), null (any)
-    val crossover: String? = null, // "F" (exclude), "T" (only), null (any)
-    val singleChapter: Boolean = false,
-    val fandom: String = "",
-    val characters: String = "",
-    val relationships: String = "",
-    val includeTags: List<String> = emptyList(),
-    val excludeTags: List<String> = emptyList(),
-    val wordsFrom: String = "",
-    val wordsTo: String = "",
-    val language: String = "",
-) {
-    val activeCount: Int
-        get() {
-            var count = 0
-            if (!tag.isNullOrBlank()) count++
-            if (sort != "best_match") count++
-            if (!rating.isNullOrBlank()) count++
-            if (!category.isNullOrBlank()) count++
-            if (!complete.isNullOrBlank()) count++
-            if (!crossover.isNullOrBlank()) count++
-            if (singleChapter) count++
-            if (fandom.isNotBlank()) count++
-            if (characters.isNotBlank()) count++
-            if (relationships.isNotBlank()) count++
-            count += includeTags.size + excludeTags.size
-            if (wordsFrom.isNotBlank() || wordsTo.isNotBlank()) count++
-            if (language.isNotBlank()) count++
-            return count
-        }
-}
-
-@Serializable
-data class Ao3ProgressDto(
-    @SerialName("work_id") val workId: String = "",
-    @SerialName("chapter_idx") val chapterIdx: Int = 1,
-    @SerialName("block_idx") val blockIdx: Int = 0,
-    @SerialName("char_offset") val charOffset: Int = 0,
-    val pct: Double = 0.0,
-    @SerialName("updated_at") val updatedAt: Long? = null,
-)
-
-@Serializable
-data class Ao3ProgressUpdateRequest(
-    @SerialName("chapter_idx") val chapterIdx: Int = 1,
-    @SerialName("block_idx") val blockIdx: Int = 0,
-    @SerialName("char_offset") val charOffset: Int = 0,
-    val pct: Double = 0.0,
-)
-
-@Serializable
-data class Ao3ContinueItemDto(
-    val progress: Ao3ProgressDto,
-    val title: String = "Untitled",
-    val authors: List<String> = emptyList(),
-    @SerialName("chapter_count") val chapterCount: Int = 1,
-)
-
-@Serializable
-data class Ao3ContinueResponse(
-    val items: List<Ao3ContinueItemDto> = emptyList(),
-)
-
-@Serializable
-data class Ao3ChapterSummaryDto(
-    val index: Int = 1,
-    val title: String? = null,
-    @SerialName("ao3_id") val ao3Id: String? = null,
-) {
-    val displayTitle: String get() = title?.takeIf { it.isNotBlank() } ?: "Chapter $index"
-}
-
-@Serializable
-data class Ao3WorkDetailDto(
-    @SerialName("ao3_id") val ao3Id: String = "",
-    val title: String = "Untitled",
-    val authors: List<String> = emptyList(),
-    val summary: String? = null,
-    val fandoms: List<String> = emptyList(),
-    val relationships: List<String> = emptyList(),
-    val characters: List<String> = emptyList(),
-    @SerialName("additional_tags") val additionalTags: List<String> = emptyList(),
-    val warnings: List<String> = emptyList(),
-    val categories: List<String> = emptyList(),
-    val rating: String? = null,
-    val language: String? = null,
-    @SerialName("published_at") val publishedAt: String? = null,
-    val complete: Boolean? = null,
-    @SerialName("word_count") val wordCount: Int? = null,
-    val kudos: Int? = null,
-    @SerialName("comment_count") val commentCount: Int? = null,
-    val hits: Int? = null,
-    val bookmarks: Int? = null,
-    @SerialName("chapter_count") val chapterCount: Int = 1,
-    val chapters: List<Ao3ChapterSummaryDto> = emptyList(),
-    val restricted: Boolean = false,
-) {
-    val authorLabel: String get() = authors.joinToString(", ").ifBlank { "Anonymous" }
-}
-
-@Serializable
-data class Ao3UserStateDto(
-    val kudosed: Boolean = false,
-    val subscribed: Boolean = false,
-    @SerialName("marked_for_later") val markedForLater: Boolean = false,
-)
-
-@Serializable
-data class Ao3WorkDetailResponse(
-    val work: Ao3WorkDetailDto,
-    val progress: Ao3ProgressDto? = null,
-    @SerialName("user_state") val userState: Ao3UserStateDto? = null,
-    val translation: WorkTranslationDto? = null,
-)
-
-@Serializable
-data class Ao3ChapterContentDto(
-    val index: Int = 1,
-    val title: String? = null,
-    @SerialName("ao3_id") val ao3Id: String? = null,
-    @SerialName("summary_html") val summaryHtml: String? = null,
-    @SerialName("notes_before_html") val notesBeforeHtml: String? = null,
-    @SerialName("body_html") val bodyHtml: String? = null,
-    @SerialName("notes_after_html") val notesAfterHtml: String? = null,
-)
-
-@Serializable
-data class Ao3ChapterResponseDto(
-    val chapter: Ao3ChapterContentDto,
-    val translation: ChapterTranslationDto? = null,
-)
-
 @Serializable
 data class LikeStatusDto(
     val liked: Boolean = false,
@@ -727,129 +524,6 @@ data class HistoryListResponse(
 data class ContinueReadingResponse(
     val works: List<WorkSummaryDto> = emptyList(),
 )
-
-// ── Translations ─────────────────────────────────────────────────────────────────────────────────
-
-@Serializable
-data class TranslationPrefsDto(
-    @SerialName("target_lang") val targetLang: String = "en",
-    val engine: String = "libretranslate",
-    val endpoint: String = "",
-    val model: String = "",
-    @SerialName("has_api_key") val hasApiKey: Boolean = false,
-    @SerialName("use_admin_default") val useAdminDefault: Boolean = true,
-    @SerialName("translate_notes") val translateNotes: Boolean = false,
-    @SerialName("admin_default_engine") val adminDefaultEngine: String? = null,
-)
-
-@Serializable
-data class TranslationPrefsResponse(
-    val prefs: TranslationPrefsDto = TranslationPrefsDto(),
-    @SerialName("admin_default_engine") val adminDefaultEngine: String? = null,
-)
-
-@Serializable
-data class PatchTranslationPrefsRequest(
-    @SerialName("target_lang") val targetLang: String? = null,
-    val engine: String? = null,
-    val endpoint: String? = null,
-    val model: String? = null,
-    @SerialName("api_key") val apiKey: String? = null,
-    @SerialName("clear_api_key") val clearApiKey: Boolean = false,
-    @SerialName("use_admin_default") val useAdminDefault: Boolean? = null,
-    @SerialName("translate_notes") val translateNotes: Boolean? = null,
-)
-
-@Serializable
-data class WorkTranslationDto(
-    @SerialName("target_lang") val targetLang: String = "",
-    val title: String? = null,
-    @SerialName("summary_html") val summaryHtml: String? = null,
-    @SerialName("translated_chapters") val translatedChapters: List<Int> = emptyList(),
-) {
-    val hasTranslation: Boolean
-        get() = translatedChapters.isNotEmpty() || !title.isNullOrBlank() || !summaryHtml.isNullOrBlank()
-
-    val plainSummary: String?
-        get() = summaryHtml
-            ?.replace(Regex("<[^>]+>"), " ")
-            ?.replace(Regex("\\s+"), " ")
-            ?.trim()
-            ?.takeIf { it.isNotEmpty() }
-}
-
-@Serializable
-data class TranslationActiveJobDto(
-    @SerialName("work_id") val workId: String = "",
-    @SerialName("chapter_idx") val chapterIdx: Int = 1,
-    @SerialName("target_lang") val targetLang: String = "",
-    val status: String = "",
-    val state: String = "",
-    @SerialName("completed_chunks") val completedChunks: Int = 0,
-    @SerialName("done_blocks") val doneBlocks: Int = 0,
-    @SerialName("done_chunks") val doneChunksLegacy: Int = 0,
-    @SerialName("total_chunks") val totalChunks: Int = 0,
-    @SerialName("total_blocks") val totalBlocks: Int = 0,
-    val pct: Int? = null,
-    val error: String? = null,
-) {
-    val doneChunks: Int
-        get() = maxOf(completedChunks, doneBlocks, doneChunksLegacy)
-
-    val effectiveTotalChunks: Int
-        get() = maxOf(totalChunks, totalBlocks)
-
-    val effectiveStatus: String
-        get() = status.ifBlank { state }.lowercase()
-
-    val isRunning: Boolean
-        get() = effectiveStatus == "running"
-
-    val isCompleted: Boolean
-        get() = effectiveStatus == "completed" || effectiveStatus == "done"
-
-    val isCancelled: Boolean
-        get() = effectiveStatus == "cancelled"
-
-    val isFailed: Boolean
-        get() = effectiveStatus == "failed"
-
-    val progressFraction: Float
-        get() = when {
-            effectiveTotalChunks > 0 -> (doneChunks.toFloat() / effectiveTotalChunks.toFloat()).coerceIn(0f, 1f)
-            pct != null -> (pct.toFloat() / 100f).coerceIn(0f, 1f)
-            isCompleted -> 1f
-            else -> 0f
-        }
-
-    val progressPercent: Int
-        get() = pct ?: (progressFraction * 100f).toInt().coerceIn(0, 100)
-}
-
-@Serializable
-data class TranslationAuditItemDto(
-    val id: Long = 0,
-    @SerialName("work_id") val workId: String = "",
-    @SerialName("chapter_idx") val chapterIdx: Int? = null,
-    @SerialName("target_lang") val targetLang: String = "",
-    @SerialName("engine_kind") val engineKind: String = "",
-    val status: String = "",
-    @SerialName("error_message") val errorMessage: String? = null,
-    @SerialName("created_at") val createdAt: Long = 0,
-)
-
-@Serializable
-data class TranslationJobsResponse(
-    val active: TranslationActiveJobDto? = null,
-    val audit: List<TranslationAuditItemDto> = emptyList(),
-)
-
-@Serializable
-data class TranslateWorkRequest(
-    @SerialName("chapter_idx") val chapterIdx: Int? = null,
-    val scope: String? = null,
-)
-
 /**
  * Shared cover URL resolver across Work, Series, and Search DTOs.
  */
@@ -882,4 +556,114 @@ fun parseSeedColor(element: JsonElement?): Color? {
     if (numeric == 0L) return null
     val rgb = (numeric and 0xFFFFFFL).toInt()
     return Color(0xFF000000.toInt() or rgb)
+}
+
+/**
+ * PDF fixed-page ↔ reflowable-text view support, mirroring the Web reader's PDF handling
+ * (`client/web/js/views/reader.js`: `isPdf`, pipeline pages/text, and synthetic `Pages X–Y`
+ * chapters of 15 pages when a PDF has no chapters).
+ *
+ * PDF works are persisted as a pages pipeline with `chapter_count = 0` and no `chapters` rows
+ * (`server/crates/luthesca-server/src/formats/mupdf/mod.rs`), yet the server serves reflowed text
+ * through `GET /api/v1/works/{id}/chapters/{idx}` and translation through
+ * `/works/{id}/chapters/{idx}/translate` for up to `ceil(page_count / 15)` synthetic chapters
+ * (`media.rs` `is_pdf_reflow`, `translate.rs`). Keeping that math in one pure place lets the
+ * detail screen, both readers, the TOC, progress sync and neighbor chaining agree on the same
+ * page ↔ chapter mapping.
+ */
+object PdfViewSupport {
+    /** Pages grouped into one synthetic PDF reflow chapter (matches server `PDF_PAGES_PER_CHAPTER`). */
+    const val PAGES_PER_CHAPTER: Int = 15
+
+    /** Non-zero word weight for synthetic chapters so blank-chapter skipping keeps every page group. */
+    const val SYNTHETIC_WORD_COUNT: Int = 1000
+
+    fun isPdf(work: WorkSummaryDto): Boolean = work.format.equals("pdf", ignoreCase = true)
+
+    /** `ceil(pageCount / 15)`, clamped to at least 1 (matches server `div_ceil(15)` and Web). */
+    fun syntheticChapterCount(pageCount: Int): Int {
+        val pages = pageCount.coerceAtLeast(1)
+        return (pages + PAGES_PER_CHAPTER - 1) / PAGES_PER_CHAPTER
+    }
+
+    /** Synthetic `Pages X–Y` summaries (1-based, inclusive) for a PDF without stored chapters. */
+    fun syntheticChapters(pageCount: Int): List<ChapterSummaryDto> {
+        val pages = pageCount.coerceAtLeast(1)
+        val count = syntheticChapterCount(pages)
+        return (1..count).map { idx ->
+            val start = (idx - 1) * PAGES_PER_CHAPTER + 1
+            val end = minOf(idx * PAGES_PER_CHAPTER, pages)
+            ChapterSummaryDto(
+                idx = idx,
+                title = "Pages $start–$end",
+                wordCount = SYNTHETIC_WORD_COUNT,
+            )
+        }
+    }
+
+    /** Chapters to show for a work: real chapters when present, else synthesized PDF page groups. */
+    fun chaptersFor(work: WorkSummaryDto): List<ChapterSummaryDto> = when {
+        work.chapters.isNotEmpty() -> work.chapters
+        isPdf(work) -> syntheticChapters(work.pageCount)
+        else -> emptyList()
+    }
+
+    /**
+     * Effective chapter count: synthesized page groups for a PDF without stored chapters, otherwise
+     * the existing `max(chapter_count, chapters.size, 1)` rule used by the readers.
+     */
+    fun chapterCountFor(work: WorkSummaryDto): Int =
+        if (isPdf(work) && work.chapters.isEmpty()) {
+            syntheticChapterCount(work.pageCount)
+        } else {
+            work.chapterCount.coerceAtLeast(work.chapters.size).coerceAtLeast(1)
+        }
+
+    /** 1-based text chapter containing 0-based [pageIdx]. */
+    fun chapterForPage(pageIdx: Int, pageCount: Int): Int {
+        val pages = pageCount.coerceAtLeast(1)
+        return pageIdx.coerceIn(0, pages - 1) / PAGES_PER_CHAPTER + 1
+    }
+
+    /** First 0-based page of 1-based [chapterIdx] (clamped to the last page). */
+    fun firstPageForChapter(chapterIdx: Int, pageCount: Int): Int {
+        val pages = pageCount.coerceAtLeast(1)
+        val chapter = chapterIdx.coerceAtLeast(1)
+        return ((chapter - 1) * PAGES_PER_CHAPTER).coerceAtMost(pages - 1)
+    }
+
+    /**
+     * Initial 0-based page for the fixed-page (Manga) reader.
+     *
+     * Text-view progress stores `page_idx = 0` and `chapter_idx = synthetic chapter`; page-view
+     * progress stores the real `page_idx` (with `chapter_idx = 1`), so a PDF text session resumes
+     * pages at the first page of its current `Pages X–Y` group.
+     */
+    fun initialPageFor(work: WorkSummaryDto): Int {
+        val pageCount = work.pageCount.coerceAtLeast(1)
+        val progress = work.progress ?: return 0
+        val fromText = progress.pageIdx <= 0 && progress.chapterIdx > 1
+        return if (fromText) {
+            firstPageForChapter(progress.chapterIdx, pageCount)
+        } else {
+            progress.pageIdx.coerceIn(0, pageCount - 1)
+        }
+    }
+
+    /**
+     * Initial 1-based text chapter for the reflowable (Novel) reader.
+     *
+     * Page-view progress stores `chapter_idx = 1` with a real `page_idx`, so that page is mapped to
+     * its synthetic chapter; text-view progress stores the synthetic chapter directly.
+     */
+    fun initialChapterFor(work: WorkSummaryDto): Int {
+        val total = chapterCountFor(work)
+        val progress = work.progress ?: return 1
+        val chapter = when {
+            progress.chapterIdx > 1 -> progress.chapterIdx
+            isPdf(work) && progress.pageIdx > 0 -> chapterForPage(progress.pageIdx, work.pageCount)
+            else -> progress.chapterIdx.coerceAtLeast(1)
+        }
+        return chapter.coerceIn(1, total)
+    }
 }

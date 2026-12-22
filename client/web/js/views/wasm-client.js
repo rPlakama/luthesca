@@ -19,6 +19,7 @@
  */
 
 import { deterministicSeedHex } from "./generated_cover.js";
+import { THEME_ROLE_PREFIX, declsToMap } from "./css_tokens.js";
 
 const WASM_MODULE_URL = "/wasm/luthesca_wasm.js";
 const PALETTE_MOTION_MS = 160; // §B.1.1 PaletteMotion crossfade
@@ -34,7 +35,6 @@ const PALETTE_MOTION_MS = 160; // §B.1.1 PaletteMotion crossfade
  * and repaints the derived roles of every active palette handle (U2-1).
  */
 export const THEME_MODE_EVENT = "luthesca:thememodechange";
-const THEME_ROLE_PREFIX = "--md-sys-color-";
 const OTHER_MODE = { dark: "light", light: "dark" };
 
 /**
@@ -230,6 +230,10 @@ export function loadWasm() {
     } catch (error) {
       // Graceful degradation is a feature (§A.1.7 "fallback cleanly"): the
       // shell must stay fully usable when the package is not deployed yet.
+      // Clear the cached promise on failure so a transient boot error (dev
+      // server reload mid-import, offline first paint) does not permanently
+      // disable the WASM engine for the rest of the session.
+      wasmModulePromise = null;
       console.info("[wasm] luthesca-wasm unavailable, using JS fallbacks:", error?.message ?? error);
       return null;
     }
@@ -251,20 +255,6 @@ export async function createThemeEngine(mode = "dark") {
     console.info("[wasm] theme engine unavailable:", error?.message ?? error);
     return null;
   }
-}
-
-/** Parse the `--md-sys-color-*: #hex;` declarations emitted by the engine. */
-function declsToMap(css) {
-  const map = {};
-  if (typeof css !== "string") return map;
-  for (const chunk of css.split(";")) {
-    const index = chunk.indexOf(":");
-    if (index < 0) continue;
-    const name = chunk.slice(0, index).trim();
-    const value = chunk.slice(index + 1).trim();
-    if (name.startsWith("--md-sys-color-") && value) map[name] = value;
-  }
-  return map;
 }
 
 function paintDeclarations(theme, timestamp) {
@@ -340,15 +330,20 @@ async function sampleCoverRgba(url) {
   if (!response.ok) return null;
   const blob = await response.blob();
   const bitmap = await createImageBitmap(blob);
-  const canvas = document.createElement("canvas");
-  canvas.width = 112;
-  canvas.height = 112;
-  const context = canvas.getContext("2d", { willReadFrequently: true });
-  if (!context) return null;
-  context.drawImage(bitmap, 0, 0, 112, 112);
-  if (typeof bitmap.close === "function") bitmap.close();
-  const imageData = context.getImageData(0, 0, 112, 112);
-  return new Uint8Array(imageData.data.buffer, imageData.data.byteOffset, imageData.data.byteLength);
+  try {
+    const canvas = document.createElement("canvas");
+    canvas.width = 112;
+    canvas.height = 112;
+    const context = canvas.getContext("2d", { willReadFrequently: true });
+    if (!context) return null;
+    context.drawImage(bitmap, 0, 0, 112, 112);
+    const imageData = context.getImageData(0, 0, 112, 112);
+    return new Uint8Array(imageData.data.buffer, imageData.data.byteOffset, imageData.data.byteLength);
+  } finally {
+    // Release the decoded full-resolution cover even when 2D canvas creation
+    // fails or drawImage throws — otherwise the ImageBitmap leaks until GC.
+    if (typeof bitmap.close === "function") bitmap.close();
+  }
 }
 
 /** Convert `--md-sys-color-primary: #hex;` declarations to `{ primary: "#hex" }`. */
@@ -485,7 +480,10 @@ export function hasActivePalette() {
  */
 export async function applyWorkPalette(work, options = {}) {
   if (!work) return null;
-  const mode = options.mode === "light" ? "light" : "dark";
+  // Prefer an explicit per-view mode; otherwise follow what is actually
+  // painting (the stored light/dark preference or the OS scheme under "auto")
+  // instead of assuming dark and flashing the wrong scheme on light themes.
+  const mode = options.mode === "light" || options.mode === "dark" ? options.mode : resolvedAppearanceMode();
   const module = await loadWasm();
   if (!module) return null;
   const theme = await createThemeEngine(mode);
@@ -550,8 +548,11 @@ export async function applyWorkPalette(work, options = {}) {
           } else {
             clearThemeOverrides();
           }
+          // Keep `palette-motion` while any cover palette (e.g. a stacked
+          // route or the series hero) still owns the root; only the last
+          // palette release restores the resting shell.
+          document.documentElement.classList.remove("palette-motion");
         }
-        document.documentElement.classList.remove("palette-motion");
         if (!freed) { freed = true; try { theme.free?.(); } catch { /* already freed */ } }
       },
     };

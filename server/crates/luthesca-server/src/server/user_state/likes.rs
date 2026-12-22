@@ -14,7 +14,7 @@ use sqlx::AssertSqlSafe;
 
 use crate::server::auth::Authenticated;
 use crate::server::catalog::{
-    WorkSummary, build_summaries, list_select, load_work, push_placeholders, readable_library_ids,
+    WorkSummary, build_summaries, list_select, load_work, push_library_acl, readable_library_ids,
 };
 use crate::server::services::{decode, now_ms};
 use crate::server::{ApiError, AppState};
@@ -67,10 +67,10 @@ async fn list_likes(
     let mut sql = list_select();
     sql.push_str(
         " JOIN work_likes wl ON wl.work_id = w.id AND wl.account_id = ? \
-         WHERE w.library_id IN (",
+         WHERE ",
     );
-    push_placeholders(&mut sql, allowed.len());
-    sql.push_str(") ORDER BY wl.created_at DESC, w.id DESC LIMIT ?");
+    push_library_acl(&mut sql, &allowed);
+    sql.push_str(" ORDER BY wl.created_at DESC, w.id DESC LIMIT ?");
     let mut statement = sqlx::query(AssertSqlSafe(sql))
         .bind(&session.account.id)
         .bind(&session.account.id);

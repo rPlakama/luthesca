@@ -12,11 +12,11 @@ use luthesca_theme::{
     ColorMode, ColorScheme, MAX_SOURCE_EDGE as THEME_MAX_SOURCE_EDGE, SEED_ENGINE, SeedError,
     SourceMode, Spec, ThemeOptions, VariantChoice, argb,
 };
-use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use super::claim::claim_cover;
 use super::storage::{CoverStore, StoredCover, store_cover};
+use crate::crypto::sha256_hex;
 
 /// Pre-decode pixel limit per edge (same value as the theme sampler's bound).
 pub const MAX_SOURCE_EDGE: u32 = THEME_MAX_SOURCE_EDGE;
@@ -466,19 +466,6 @@ fn extract_palette(
             light_json,
         },
     })
-}
-
-/// SHA-256 of `bytes` as lowercase hex (the `covers.hash` value).
-pub fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    let mut hex = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        use std::fmt::Write;
-        // Writing into a `String` cannot fail; the result is discarded because
-        // there is no reachable error path to surface.
-        let _ = write!(hex, "{byte:02x}");
-    }
-    hex
 }
 
 // ---------------------------------------------------------------------------

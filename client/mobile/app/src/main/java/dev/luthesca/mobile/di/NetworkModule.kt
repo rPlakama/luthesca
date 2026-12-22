@@ -17,15 +17,17 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import dev.luthesca.mobile.BuildConfig
 import dev.luthesca.mobile.core.auth.ServerCredentialsStore
+import dev.luthesca.mobile.core.network.AuthorizationOriginGuard
 import dev.luthesca.mobile.core.network.BearerAuthInterceptor
 import dev.luthesca.mobile.core.network.DynamicBaseUrlInterceptor
 import dev.luthesca.mobile.core.network.LuthescaApi
 import dev.luthesca.mobile.core.network.PLACEHOLDER_BASE_URL
-import dev.luthesca.mobile.core.network.RateLimitRetryInterceptor
+import dev.luthesca.mobile.core.network.RateLimitRetryingCallFactory
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.serialization.json.Json
+import okhttp3.Call
 import okhttp3.Cache
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -70,7 +72,9 @@ object NetworkModule {
             .writeTimeout(30, TimeUnit.SECONDS)
             .addInterceptor(DynamicBaseUrlInterceptor(credentialsStore))
             .addInterceptor(BearerAuthInterceptor(credentialsStore))
-            .addInterceptor(RateLimitRetryInterceptor())
+            // Defense in depth: strips Authorization on any cross-origin hop (including
+            // redirect follow-ups), where OkHttp re-runs network interceptors.
+            .addNetworkInterceptor(AuthorizationOriginGuard(credentialsStore))
 
         if (BuildConfig.DEBUG) {
             builder.addInterceptor(
@@ -90,7 +94,9 @@ object NetworkModule {
         json: Json,
     ): Retrofit = Retrofit.Builder()
         .baseUrl(PLACEHOLDER_BASE_URL)
-        .client(okHttpClient)
+        // Non-blocking 429 Retry-After retries (delta-seconds + HTTP-date) at the call
+        // layer; no OkHttp dispatcher thread is parked during backoff.
+        .callFactory(RateLimitRetryingCallFactory(okHttpClient))
         .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
         .build()
 
@@ -111,13 +117,20 @@ object NetworkModule {
 
     @Provides
     @Singleton
+    @Named("image-calls")
+    fun provideImageCallFactory(
+        @Named("image") imageHttpClient: OkHttpClient,
+    ): Call.Factory = RateLimitRetryingCallFactory(imageHttpClient)
+
+    @Provides
+    @Singleton
     fun provideImageLoader(
         @ApplicationContext context: Context,
-        @Named("image") imageHttpClient: OkHttpClient,
+        @Named("image-calls") imageCallFactory: Call.Factory,
     ): ImageLoader {
         return ImageLoader.Builder(context)
             .components {
-                add(OkHttpNetworkFetcherFactory(callFactory = { imageHttpClient }))
+                add(OkHttpNetworkFetcherFactory(callFactory = { imageCallFactory }))
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     add(AnimatedImageDecoder.Factory())
                 } else {

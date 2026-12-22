@@ -334,3 +334,66 @@ async fn spa_shell_fallback_and_embedded_store() {
     }
     assert!(wasm_manifest().is_none_or(|json| json.starts_with('{')));
 }
+
+#[tokio::test]
+async fn html_shell_and_spa_fallback_send_hardening_headers() {
+    let store = fixture();
+    for target in ["/", "/index.html", "/library/42", "/series/7"] {
+        let response = respond_spa(&store, &target.parse::<Uri>().unwrap(), &HeaderMap::new());
+        assert_eq!(response.status(), StatusCode::OK, "{target}");
+        assert_eq!(
+            header(&response, header::CONTENT_SECURITY_POLICY),
+            "frame-ancestors 'none'",
+            "{target}"
+        );
+        assert_eq!(
+            header(&response, header::X_FRAME_OPTIONS),
+            "DENY",
+            "{target}"
+        );
+        assert_eq!(
+            header(&response, header::REFERRER_POLICY),
+            "same-origin",
+            "{target}"
+        );
+        assert_eq!(
+            header(&response, header::X_CONTENT_TYPE_OPTIONS),
+            "nosniff",
+            "{target}"
+        );
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(&body[..], INDEX, "{target}");
+    }
+
+    // The async production path emits the same headers.
+    let async_shell = respond_spa_async(
+        &store,
+        &"/library/42".parse::<Uri>().unwrap(),
+        &HeaderMap::new(),
+    )
+    .await;
+    assert_eq!(
+        header(&async_shell, header::CONTENT_SECURITY_POLICY),
+        "frame-ancestors 'none'"
+    );
+    assert_eq!(header(&async_shell, header::X_FRAME_OPTIONS), "DENY");
+    assert_eq!(header(&async_shell, header::REFERRER_POLICY), "same-origin");
+
+    // Non-HTML assets keep nosniff but are not framed as documents.
+    let css = get(&store, "/css/tokens.css", &[]);
+    assert_eq!(header(&css, header::X_CONTENT_TYPE_OPTIONS), "nosniff");
+    assert!(css.headers().get(header::CONTENT_SECURITY_POLICY).is_none());
+    assert!(css.headers().get(header::X_FRAME_OPTIONS).is_none());
+
+    // 304 shell revalidation keeps the hardening headers too.
+    let etag = header(&get(&store, "/", &[]), header::ETAG).to_owned();
+    let response = get(&store, "/", &[("if-none-match", etag.as_str())]);
+    assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(
+        header(&response, header::CONTENT_SECURITY_POLICY),
+        "frame-ancestors 'none'"
+    );
+    assert_eq!(header(&response, header::X_FRAME_OPTIONS), "DENY");
+    assert_eq!(header(&response, header::REFERRER_POLICY), "same-origin");
+    assert_eq!(header(&response, header::X_CONTENT_TYPE_OPTIONS), "nosniff");
+}

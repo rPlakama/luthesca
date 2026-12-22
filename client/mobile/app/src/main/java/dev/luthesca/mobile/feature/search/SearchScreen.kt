@@ -1,48 +1,61 @@
 package dev.luthesca.mobile.feature.search
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.material3.FilterChip
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import dev.luthesca.mobile.core.network.dto.SearchHitDto
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dev.luthesca.mobile.core.auth.ServerCredentialsStore
 import dev.luthesca.mobile.core.network.LuthescaRepository
+import dev.luthesca.mobile.core.network.dto.SearchHitDto
 import dev.luthesca.mobile.core.network.dto.SeriesSummaryDto
 import dev.luthesca.mobile.core.network.dto.WorkSummaryDto
 import dev.luthesca.mobile.ui.components.CoverCard
 import dev.luthesca.mobile.ui.components.EmptyState
 import dev.luthesca.mobile.ui.components.ErrorRetryState
 import dev.luthesca.mobile.ui.components.ExpressiveLoadingState
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -52,6 +65,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
+@Immutable
 data class SearchUiState(
     val query: String = "",
     val includeSeries: Boolean = true,
@@ -59,9 +73,9 @@ data class SearchUiState(
     val includeAo3: Boolean = false,
     val isLoading: Boolean = false,
     val error: String? = null,
-    val works: List<WorkSummaryDto> = emptyList(),
-    val series: List<SeriesSummaryDto> = emptyList(),
-    val ao3Hits: List<SearchHitDto> = emptyList(),
+    val works: ImmutableList<WorkSummaryDto> = persistentListOf(),
+    val series: ImmutableList<SeriesSummaryDto> = persistentListOf(),
+    val ao3Hits: ImmutableList<SearchHitDto> = persistentListOf(),
     val engine: String? = null,
 ) {
     fun scopeParam(ao3Enabled: Boolean): String = buildList {
@@ -104,8 +118,7 @@ class SearchViewModel @Inject constructor(
         }
         val q = _state.value.query.trim()
         if (q.isNotEmpty()) {
-            searchJob?.cancel()
-            searchJob = viewModelScope.launch { executeSearch(q) }
+            launchSearch(q)
         }
     }
 
@@ -115,9 +128,9 @@ class SearchViewModel @Inject constructor(
         if (q.trim().isEmpty()) {
             _state.update {
                 it.copy(
-                    works = emptyList(),
-                    series = emptyList(),
-                    ao3Hits = emptyList(),
+                    works = persistentListOf(),
+                    series = persistentListOf(),
+                    ao3Hits = persistentListOf(),
                     engine = null,
                     isLoading = false,
                 )
@@ -133,28 +146,35 @@ class SearchViewModel @Inject constructor(
     fun retry() {
         val q = _state.value.query.trim()
         if (q.isNotEmpty()) {
-            viewModelScope.launch { executeSearch(q) }
+            launchSearch(q)
         }
+    }
+
+    /** Cancels any in-flight search so stale responses can never overwrite newer results. */
+    private fun launchSearch(q: String) {
+        searchJob?.cancel()
+        searchJob = viewModelScope.launch { executeSearch(q) }
     }
 
     private suspend fun executeSearch(q: String) {
         val scope = _state.value.scopeParam(ao3Enabled)
         _state.update { it.copy(isLoading = true, error = null) }
-        runCatching { repository.search(q, scope = scope) }
-            .onSuccess { res ->
-                _state.update {
-                    it.copy(
-                        isLoading = false,
-                        works = res.effectiveWorks,
-                        series = res.effectiveSeries,
-                        ao3Hits = res.effectiveAo3,
-                        engine = res.engine,
-                    )
-                }
+        try {
+            val res = repository.search(q, scope = scope)
+            _state.update {
+                it.copy(
+                    isLoading = false,
+                    works = res.effectiveWorks.toImmutableList(),
+                    series = res.effectiveSeries.toImmutableList(),
+                    ao3Hits = res.effectiveAo3.toImmutableList(),
+                    engine = res.engine,
+                )
             }
-            .onFailure { err ->
-                _state.update { it.copy(isLoading = false, error = repository.formatError(err)) }
-            }
+        } catch (c: CancellationException) {
+            throw c
+        } catch (err: Exception) {
+            _state.update { it.copy(isLoading = false, error = repository.formatError(err)) }
+        }
     }
 }
 
@@ -186,6 +206,7 @@ fun SearchScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .imePadding()
                 .padding(top = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -202,6 +223,8 @@ fun SearchScreen(
                     }
                 },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { viewModel.retry() }),
                 shape = MaterialTheme.shapes.extraLarge,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -261,12 +284,20 @@ fun SearchScreen(
 
                 else -> {
                     val totalCount = state.series.size + state.works.size + state.ao3Hits.size
-                    LazyColumn(
-                        contentPadding = PaddingValues(bottom = 24.dp),
-                        verticalArrangement = Arrangement.spacedBy(20.dp),
+                    // Keyed adaptive grid replaces the old unkeyed `chunked(2)` rows so Compose can
+                    // reuse/reorder work cards by stable id and tablets get more columns.
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(minSize = 150.dp),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier.fillMaxSize(),
                     ) {
-                        item(key = "status", contentType = "status") {
+                        item(
+                            key = "status",
+                            span = { GridItemSpan(maxLineSpan) },
+                            contentType = "status",
+                        ) {
                             Text(
                                 text = buildString {
                                     append("$totalCount result")
@@ -275,24 +306,27 @@ fun SearchScreen(
                                 },
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 16.dp),
                             )
                         }
                         if (state.ao3Hits.isNotEmpty()) {
-                            item(key = "ao3-header", contentType = "header") {
+                            item(
+                                key = "ao3-header",
+                                span = { GridItemSpan(maxLineSpan) },
+                                contentType = "header",
+                            ) {
                                 Text(
                                     text = "AO3 (${state.ao3Hits.size})",
                                     style = MaterialTheme.typography.titleMedium,
-                                    modifier = Modifier.padding(horizontal = 16.dp),
                                 )
                             }
                             items(
                                 items = state.ao3Hits,
                                 key = { "ao3-${it.ao3WorkId ?: it.workId}" },
+                                span = { GridItemSpan(maxLineSpan) },
                                 contentType = { "ao3-hit" },
                             ) { hit ->
                                 val ao3Id = hit.ao3WorkId ?: hit.workId.removePrefix("ao3:")
-                                androidx.compose.material3.ListItem(
+                                ListItem(
                                     headlineContent = { Text(hit.title) },
                                     supportingContent = {
                                         Text(
@@ -312,67 +346,68 @@ fun SearchScreen(
                                     },
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 8.dp)
-                                        .clickable { onOpenAo3Work(ao3Id) },
+                                        .clickable(role = Role.Button) { onOpenAo3Work(ao3Id) },
                                 )
                             }
                         }
                         if (state.series.isNotEmpty()) {
-                            item {
-                                Text(
-                                    text = "Series (${state.series.size})",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-                                )
-                                LazyRow(
-                                    contentPadding = PaddingValues(horizontal = 16.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                ) {
-                                    items(state.series, key = { it.id }) { s ->
-                                        CoverCard(
-                                            title = s.title,
-                                            subtitle = "${s.workCount} works",
-                                            coverUrl = s.resolveCoverUrl(viewModel.baseUrl),
-                                            badgeText = s.mediaTypes.firstOrNull(),
-                                            progressFraction = null,
-                                            onClick = { onOpenSeries(s.id) },
-                                            modifier = Modifier.width(136.dp),
-                                        )
+                            item(
+                                key = "series-section",
+                                span = { GridItemSpan(maxLineSpan) },
+                                contentType = "series-section",
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        text = "Series (${state.series.size})",
+                                        style = MaterialTheme.typography.titleMedium,
+                                    )
+                                    LazyRow(
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        items(
+                                            items = state.series,
+                                            key = { it.id },
+                                            contentType = { "series-card" },
+                                        ) { s ->
+                                            CoverCard(
+                                                title = s.title,
+                                                subtitle = "${s.workCount} works",
+                                                coverUrl = s.resolveCoverUrl(viewModel.baseUrl),
+                                                badgeText = s.mediaTypes.firstOrNull(),
+                                                progressFraction = null,
+                                                onClick = { onOpenSeries(s.id) },
+                                                modifier = Modifier.width(136.dp),
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
 
                         if (state.works.isNotEmpty()) {
-                            item {
+                            item(
+                                key = "works-header",
+                                span = { GridItemSpan(maxLineSpan) },
+                                contentType = "header",
+                            ) {
                                 Text(
                                     text = "Works (${state.works.size})",
                                     style = MaterialTheme.typography.titleMedium,
-                                    modifier = Modifier.padding(horizontal = 16.dp),
                                 )
                             }
-                            items(state.works.chunked(2)) { pair ->
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 16.dp),
-                                ) {
-                                    pair.forEach { work ->
-                                        CoverCard(
-                                            title = work.title,
-                                            subtitle = work.author ?: work.seriesTitle,
-                                            coverUrl = work.resolveCoverUrl(viewModel.baseUrl),
-                                            badgeText = work.mediaType,
-                                            progressFraction = work.progress?.displayFraction,
-                                            onClick = { onOpenWork(work.id) },
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                    }
-                                    if (pair.size == 1) {
-                                        androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
-                                    }
-                                }
+                            items(
+                                items = state.works,
+                                key = { it.effectiveId },
+                                contentType = { "work-card" },
+                            ) { work ->
+                                CoverCard(
+                                    title = work.title,
+                                    subtitle = work.author ?: work.seriesTitle,
+                                    coverUrl = work.resolveCoverUrl(viewModel.baseUrl),
+                                    badgeText = work.mediaType,
+                                    progressFraction = work.progress?.displayFraction,
+                                    onClick = { onOpenWork(work.effectiveId) },
+                                )
                             }
                         }
                     }

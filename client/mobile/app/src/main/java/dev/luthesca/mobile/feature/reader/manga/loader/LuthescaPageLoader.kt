@@ -1,5 +1,6 @@
 package dev.luthesca.mobile.feature.reader.manga.loader
 
+import android.net.Uri
 import dev.luthesca.mobile.core.auth.ServerCredentialsStore
 import dev.luthesca.mobile.feature.reader.manga.model.MangaPage
 import dev.luthesca.mobile.feature.reader.manga.model.PageLoadState
@@ -16,8 +17,8 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import okhttp3.Call
+import okhttp3.Call.Factory as CallFactory
 import okhttp3.Callback
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import java.io.File
@@ -38,7 +39,7 @@ import kotlin.coroutines.resumeWithException
 class LuthescaPageLoader(
     private val workId: String,
     private val pages: List<MangaPage>,
-    private val okHttpClient: OkHttpClient,
+    private val callFactory: CallFactory,
     private val credentialsStore: ServerCredentialsStore,
     private val cacheDir: File,
     private val maxEdgeHint: Int? = null,
@@ -46,6 +47,17 @@ class LuthescaPageLoader(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeJobs = ConcurrentHashMap<Int, Job>()
     private val prefetchSemaphore = Semaphore(3)
+
+    // W0-M3 hardening: never interpolate a raw work ID into a cache path or request URL.
+    private val encodedWorkId: String = Uri.encode(workId)
+    private val safeWorkId: String = if (workId.all { it.isLetterOrDigit() || it == '-' || it == '_' || it == '.' }) {
+        workId
+    } else {
+        workId.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80) + "_" + workId.hashCode().toUInt().toString(16)
+    }
+
+    private fun targetFileFor(page: MangaPage): File =
+        File(cacheDir, "${safeWorkId}_p${page.index}_${maxEdgeHint ?: 0}.img")
 
     @Volatile
     private var recycled = false
@@ -78,6 +90,9 @@ class LuthescaPageLoader(
     fun retryPage(page: MangaPage) {
         if (recycled) return
         activeJobs.remove(page.index)?.cancel()
+        // Evict cached bytes: a decode failure usually means the cached file is corrupt/truncated,
+        // so retry must re-download instead of returning the same bad file from cache.
+        runCatching { targetFileFor(page).delete() }
         page.state.value = PageLoadState.Queue
         launchLoad(page, highPriority = true)
     }
@@ -105,7 +120,7 @@ class LuthescaPageLoader(
             page.state.value = PageLoadState.Error("Server disconnected")
             return
         }
-        val targetFile = File(cacheDir, "${workId}_p${page.index}_${maxEdgeHint ?: 0}.img")
+        val targetFile = targetFileFor(page)
         if (targetFile.exists() && targetFile.length() > 0L) {
             targetFile.setLastModified(System.currentTimeMillis())
             page.state.value = PageLoadState.Ready(targetFile, isAnimatedMime(page.mime))
@@ -114,7 +129,7 @@ class LuthescaPageLoader(
 
         page.state.value = PageLoadState.Loading(0f)
         val url = buildString {
-            append("$baseUrl/api/v1/works/$workId/pages/${page.index}")
+            append("$baseUrl/api/v1/works/$encodedWorkId/pages/${page.index}")
             if (maxEdgeHint != null && maxEdgeHint > 0) {
                 append("?max_edge=$maxEdgeHint")
             }
@@ -122,7 +137,7 @@ class LuthescaPageLoader(
         val req = Request.Builder().url(url).get().build()
         val tmp = File(cacheDir, "${targetFile.name}.${System.nanoTime()}.tmp")
         try {
-            val call = okHttpClient.newCall(req)
+            val call = callFactory.newCall(req)
             val resp = suspendCancellableCoroutine<Response> { cont ->
                 cont.invokeOnCancellation { call.cancel() }
                 call.enqueue(object : Callback {

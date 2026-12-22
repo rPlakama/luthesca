@@ -47,7 +47,9 @@ export function installSearch(options) {
     lastTotal: 0,
     engine: null,
     ao3Enabled: initialAo3,
-    scopes: new Set(["series"]),
+    // W1-W2: default to individual works + series so a plain query finds both
+    // catalog kinds without first toggling the Series chip.
+    scopes: new Set(["works", "series"]),
   };
 
   function visibleScopes() {
@@ -96,6 +98,7 @@ export function installSearch(options) {
     state.ao3Enabled = nextAo3;
     if (!nextAo3) state.scopes.delete("ao3");
     if (activeScopes().length === 0) {
+      state.scopes.add("works");
       state.scopes.add("series");
     }
     renderScopes();
@@ -176,7 +179,8 @@ export function installSearch(options) {
         h("span", { class: "search-result__meta", text: metaText }),
       );
       option.append(thumb, text);
-      option.addEventListener("click", () => { choose(index); });
+      // Selection is delegated to `resultsList` (`onResultsClick`); adding a
+      // per-option listener too fired `choose()` twice per click (W1-W2).
       resultsList.append(option);
     });
     if (state.results.length === 0) renderEmpty();
@@ -314,6 +318,16 @@ export function installSearch(options) {
       case "ArrowUp":
         event.preventDefault();
         updateSelection(state.index - 1);
+        break;
+      case "Home":
+        if (state.results.length === 0) break;
+        event.preventDefault();
+        updateSelection(0);
+        break;
+      case "End":
+        if (state.results.length === 0) break;
+        event.preventDefault();
+        updateSelection(state.results.length - 1);
         break;
       case "Enter":
         event.preventDefault();

@@ -11,6 +11,7 @@ workspace = true
 [dependencies]
 ammonia = "4"
 anyhow = "1"
+luthesca-metadata = { path = "../luthesca-metadata" }
 parking_lot = "0.12"
 rand = "0.9"
 reqwest = { version = "0.13", default-features = false, features = ["native-tls", "json", "gzip"] }

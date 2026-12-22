@@ -310,10 +310,120 @@ fn parse_u32_header(headers: &HeaderMap, name: &str) -> Option<u32> {
 }
 
 fn parse_retry_after_secs(headers: &HeaderMap) -> Option<u64> {
-    headers
+    let raw = headers
         .get(reqwest::header::RETRY_AFTER)
         .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.trim().parse::<u64>().ok())
+        .map(str::trim)?;
+    if let Ok(secs) = raw.parse::<u64>() {
+        return Some(secs);
+    }
+    parse_http_date_secs(raw)
+}
+
+/// Converts an RFC 9110 HTTP-date `Retry-After` value into a delay in seconds.
+fn parse_http_date_secs(raw: &str) -> Option<u64> {
+    let target = parse_http_date(raw)?;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
+    Some(target.saturating_sub(now))
+}
+
+/// Parses the three RFC 9110 HTTP-date forms into Unix seconds:
+/// IMF-fixdate (`Sun, 06 Nov 1994 08:49:37 GMT`), obsolete RFC 850
+/// (`Sunday, 06-Nov-94 08:49:37 GMT`), and asctime (`Sun Nov  6 08:49:37 1994`).
+fn parse_http_date(raw: &str) -> Option<u64> {
+    let raw = raw.trim();
+    if let Some((weekday, rest)) = raw.split_once(',') {
+        if weekday.is_empty() || !weekday.chars().all(|c| c.is_ascii_alphabetic()) {
+            return None;
+        }
+        let parts: Vec<&str> = rest.split_whitespace().collect();
+        match parts.as_slice() {
+            [day, month, year, time, zone] if zone.eq_ignore_ascii_case("GMT") => {
+                return unix_from_parts(
+                    day.parse::<u32>().ok()?,
+                    month_from_abbrev(month)?,
+                    year.parse::<i32>().ok()?,
+                    time,
+                );
+            }
+            [date, time, zone] if zone.eq_ignore_ascii_case("GMT") => {
+                let mut pieces = date.split('-');
+                let day = pieces.next()?.parse::<u32>().ok()?;
+                let month = month_from_abbrev(pieces.next()?)?;
+                let short_year = pieces.next()?.parse::<u32>().ok()?;
+                if pieces.next().is_some() {
+                    return None;
+                }
+                // RFC 9110: two-digit years more than 50 years in the future
+                // are interpreted as the past century.
+                let year = if short_year >= 70 {
+                    1900 + i32::try_from(short_year).ok()?
+                } else {
+                    2000 + i32::try_from(short_year).ok()?
+                };
+                return unix_from_parts(day, month, year, time);
+            }
+            _ => return None,
+        }
+    }
+    let parts: Vec<&str> = raw.split_whitespace().collect();
+    let [weekday, month, day, time, year] = parts.as_slice() else {
+        return None;
+    };
+    if weekday.is_empty() || !weekday.chars().all(|c| c.is_ascii_alphabetic()) {
+        return None;
+    }
+    unix_from_parts(
+        day.parse::<u32>().ok()?,
+        month_from_abbrev(month)?,
+        year.parse::<i32>().ok()?,
+        time,
+    )
+}
+
+fn month_from_abbrev(raw: &str) -> Option<u32> {
+    match raw.to_ascii_lowercase().as_str() {
+        "jan" => Some(1),
+        "feb" => Some(2),
+        "mar" => Some(3),
+        "apr" => Some(4),
+        "may" => Some(5),
+        "jun" => Some(6),
+        "jul" => Some(7),
+        "aug" => Some(8),
+        "sep" => Some(9),
+        "oct" => Some(10),
+        "nov" => Some(11),
+        "dec" => Some(12),
+        _ => None,
+    }
+}
+
+fn unix_from_parts(day: u32, month: u32, year: i32, time: &str) -> Option<u64> {
+    let mut hms = time.split(':');
+    let hour = hms.next()?.parse::<u32>().ok()?;
+    let minute = hms.next()?.parse::<u32>().ok()?;
+    let second = hms.next()?.parse::<u32>().ok()?;
+    if hms.next().is_some() || !(1..=31).contains(&day) || hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+    let days = days_from_civil(i64::from(year), month, day);
+    let secs = days.checked_mul(86_400)?
+        + i64::from(hour) * 3_600
+        + i64::from(minute) * 60
+        + i64::from(second.min(59));
+    u64::try_from(secs).ok()
+}
+
+/// Days since 1970-01-01 for a proleptic Gregorian civil date.
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = (i64::from(month) + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + i64::from(day) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
 }
 
 fn parse_reset_delay_secs(headers: &HeaderMap) -> Option<u64> {
@@ -381,5 +491,114 @@ mod tests {
         headers.insert("x-ratelimit-reset", HeaderValue::from_static("12"));
         gov.observe_response(ProviderId::Anilist, 200, &headers);
         assert!(gov.is_parked(ProviderId::Anilist));
+    }
+
+    #[test]
+    fn parses_all_three_http_date_retry_after_forms() {
+        // 1994-11-06T08:49:37Z
+        let expected = 784_111_777;
+        for raw in [
+            "Sun, 06 Nov 1994 08:49:37 GMT",
+            "Sunday, 06-Nov-94 08:49:37 GMT",
+            "Sun Nov  6 08:49:37 1994",
+        ] {
+            assert_eq!(parse_http_date(raw), Some(expected), "{raw}");
+        }
+        assert_eq!(
+            parse_http_date_secs("Sun, 06 Nov 1994 08:49:37 GMT"),
+            Some(0),
+            "past deadlines clamp to zero seconds"
+        );
+        for invalid in [
+            "not a date",
+            "Sun, 99 Nov 1994 08:49:37 GMT",
+            "Sun, 06 Foo 1994 08:49:37 GMT",
+            "Sun, 06 Nov 1994 25:00:00 GMT",
+            "Sun, 06 Nov 1994 08:49:37 UTC",
+            "Sun, 06 Nov 1994",
+            "",
+        ] {
+            assert_eq!(parse_http_date(invalid), None, "{invalid}");
+        }
+        // The delay-seconds form still wins when numeric.
+        let mut headers = HeaderMap::new();
+        headers.insert(reqwest::header::RETRY_AFTER, HeaderValue::from_static("45"));
+        assert_eq!(parse_retry_after_secs(&headers), Some(45));
+    }
+
+    #[tokio::test]
+    async fn retry_after_http_date_parks_provider_until_the_deadline() {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("unix epoch")
+            .as_secs();
+        let target = now + 120;
+        let header = format_http_date(target);
+        let gov = RateGovernor::new();
+        gov.acquire(ProviderId::Anilist, false)
+            .await
+            .expect("first acquire");
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            reqwest::header::RETRY_AFTER,
+            HeaderValue::from_str(&header).expect("header value"),
+        );
+        gov.observe_response(ProviderId::Anilist, 429, &headers);
+        assert!(gov.is_parked(ProviderId::Anilist));
+        let diag = gov.diagnostics();
+        let anilist = diag
+            .iter()
+            .find(|entry| entry.provider == ProviderId::Anilist)
+            .expect("anilist diag");
+        assert!(
+            (100..=120).contains(&anilist.parked_remaining_secs),
+            "parked for {}s",
+            anilist.parked_remaining_secs
+        );
+        assert!(
+            anilist
+                .last_error
+                .as_deref()
+                .is_some_and(|message| message.contains("HTTP 429")),
+            "{:?}",
+            anilist.last_error
+        );
+    }
+
+    /// Formats a Unix timestamp as an IMF-fixdate (test helper for future dates).
+    fn format_http_date(unix: u64) -> String {
+        let days = (unix / 86_400) as i64;
+        let rem = unix % 86_400;
+        let (year, month, day) = civil_from_days(days);
+        let months = [
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        ];
+        let month_name = months
+            .get(usize::try_from(month.saturating_sub(1)).unwrap_or(0))
+            .copied()
+            .unwrap_or("Jan");
+        format!(
+            "Sun, {day:02} {month_name} {year:04} {:02}:{:02}:{:02} GMT",
+            rem / 3_600,
+            (rem % 3_600) / 60,
+            rem % 60
+        )
+    }
+
+    fn civil_from_days(days: i64) -> (i64, u32, u32) {
+        let z = days + 719_468;
+        let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+        let doe = z - era * 146_097;
+        let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+        let year = yoe + era * 400;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let day = doy - (153 * mp + 2) / 5 + 1;
+        let month = if mp < 10 { mp + 3 } else { mp - 9 };
+        (
+            if month <= 2 { year + 1 } else { year },
+            u32::try_from(month).unwrap_or(1),
+            u32::try_from(day).unwrap_or(1),
+        )
     }
 }

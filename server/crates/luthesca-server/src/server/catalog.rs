@@ -147,6 +147,49 @@ pub(crate) struct WorkAccess {
     pub series_id: Option<String>,
 }
 
+impl WorkAccess {
+    /// Highest valid 1-based chapter index for this work.
+    ///
+    /// PDFs are persisted with `chapter_count = 0` and expose synthetic reflow
+    /// chapters of 15 pages each (mirroring `media::work_chapter` and
+    /// `ao3::translate`), so their effective chapter count is
+    /// `ceil(page_count / 15)`; every other work uses `chapter_count` (at
+    /// least 1).
+    #[must_use]
+    pub(crate) fn max_chapters(&self) -> u32 {
+        if self.format == "pdf" && self.chapter_count == 0 {
+            self.page_count.max(1).div_ceil(15)
+        } else {
+            self.chapter_count.max(1)
+        }
+    }
+
+    /// Whether progress for `(chapter_idx, block_idx, char_offset)` should use
+    /// the reflowable-text model instead of fixed-page pages.
+    ///
+    /// Every PDF is scanned with `render_pipeline = pages`, including ones the
+    /// clients read as reflowable text (synthetic chapters of 15 pages). A PDF
+    /// with no persisted chapter rows is therefore treated as text once the
+    /// client anchors inside a chapter/block; plain page progress stays in
+    /// pages mode.
+    #[must_use]
+    pub(crate) fn uses_text_progress(
+        &self,
+        chapter_idx: i64,
+        block_idx: i64,
+        char_offset: i64,
+    ) -> bool {
+        match self.pipeline {
+            crate::formats::RenderPipeline::Text => true,
+            crate::formats::RenderPipeline::Pages => {
+                self.format == "pdf"
+                    && self.chapter_count == 0
+                    && (chapter_idx > 1 || block_idx > 0 || char_offset > 0)
+            }
+        }
+    }
+}
+
 /// Loads one work and enforces per-account library scoping.
 ///
 /// # Errors
@@ -252,6 +295,22 @@ pub(crate) fn push_placeholders(sql: &mut String, count: usize) {
         }
         sql.push('?');
     }
+}
+
+/// Appends the readable-library ACL predicate for the `works w` alias:
+/// `w.library_id IN (?,?,…)`, or `1 = 0` when the account can read nothing.
+///
+/// Bind `allowed` in order right after any earlier placeholders in the query.
+/// Shared by the catalog, collection, history, progress, likes and bookmark
+/// queries so revoking a grant hides works consistently everywhere.
+pub(crate) fn push_library_acl(sql: &mut String, allowed: &[String]) {
+    if allowed.is_empty() {
+        sql.push_str("1 = 0");
+        return;
+    }
+    sql.push_str("w.library_id IN (");
+    push_placeholders(sql, allowed.len());
+    sql.push(')');
 }
 
 // ---------------------------------------------------------------------------
@@ -448,9 +507,8 @@ async fn list_works(
     }
 
     let mut sql = list_select();
-    sql.push_str(" WHERE w.library_id IN (");
-    push_placeholders(&mut sql, allowed.len());
-    sql.push(')');
+    sql.push_str(" WHERE ");
+    push_library_acl(&mut sql, &allowed);
     let mut binds: Vec<Bind> = Vec::new();
     if let Some(media_type) = media_type {
         sql.push_str(" AND w.media_type = ?");
@@ -696,7 +754,7 @@ mod tests {
         assert_eq!(cover_url("w1", None), None);
         assert_eq!(
             cover_url("w1", Some("hash")),
-            Some("/api/v1/works/w1/cover?size=thumb".to_owned())
+            Some("/api/v1/works/w1/cover?size=thumb&v=hash".to_owned())
         );
     }
 

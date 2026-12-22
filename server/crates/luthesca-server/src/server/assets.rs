@@ -50,7 +50,7 @@ use bytes::Bytes;
 use include_dir::{Dir, include_dir};
 
 use super::services::if_none_match_matches;
-use crate::scanner::covers::sha256_hex;
+use crate::crypto::sha256_hex;
 
 /// Files the running client cannot work without (§A.1.7).
 pub const REQUIRED_ASSETS: [&str; 3] = [
@@ -151,15 +151,43 @@ impl Asset {
             )
     }
 
-    fn compressed(&self, encoding: Encoding) -> Option<Bytes> {
-        if !self.is_compressible() || encoding == Encoding::Identity {
+    fn compression_cache(&self, encoding: Encoding) -> Option<&OnceLock<Bytes>> {
+        match encoding {
+            Encoding::Gzip => Some(&self.gzip),
+            Encoding::Zstd => Some(&self.zstd),
+            Encoding::Identity => None,
+        }
+    }
+
+    /// Returns the compressed representation, computing it on the blocking pool
+    /// on first use so zstd/gzip of large assets never runs on a Tokio worker.
+    async fn compressed_async(&self, encoding: Encoding) -> Option<Bytes> {
+        if !self.is_compressible() {
             return None;
         }
-        let cache = match encoding {
-            Encoding::Gzip => &self.gzip,
-            Encoding::Zstd => &self.zstd,
-            Encoding::Identity => return None,
-        };
+        let cache = self.compression_cache(encoding)?;
+        if let Some(data) = cache.get() {
+            return (!data.is_empty()).then(|| data.clone());
+        }
+        let bytes = self.bytes;
+        let computed = tokio::task::spawn_blocking(move || match encoding {
+            Encoding::Gzip => gzip_bytes(bytes),
+            Encoding::Zstd => zstd_bytes(bytes),
+            Encoding::Identity => Bytes::new(),
+        })
+        .await
+        .unwrap_or_default();
+        let data = cache.get_or_init(|| computed);
+        (!data.is_empty()).then(|| data.clone())
+    }
+
+    /// Synchronous compression used only by the unit-test response helpers.
+    #[cfg(test)]
+    fn compressed(&self, encoding: Encoding) -> Option<Bytes> {
+        if !self.is_compressible() {
+            return None;
+        }
+        let cache = self.compression_cache(encoding)?;
         let data = cache.get_or_init(|| match encoding {
             Encoding::Gzip => gzip_bytes(self.bytes),
             Encoding::Zstd => zstd_bytes(self.bytes),
@@ -347,13 +375,33 @@ where
 /// Fallback handler: serves embedded files, or `index.html` for extension-less
 /// client-side routes (`/library`, `/series/42`, …).
 pub async fn serve_spa(uri: Uri, headers: HeaderMap) -> Response {
-    respond_spa(assets(), &uri, &headers)
+    respond_spa_async(assets(), &uri, &headers).await
 }
 
-fn respond_spa(store: &Assets, uri: &Uri, headers: &HeaderMap) -> Response {
+/// Resolution outcome for one request path: an embedded asset or an error.
+enum Resolved<'a> {
+    Asset(&'a Asset),
+    Response(Response),
+}
+
+fn resolve_asset<'a>(store: &'a Assets, uri: &Uri) -> Resolved<'a> {
+    let relative = if uri.path() == "/" {
+        "index.html"
+    } else if let Some(relative) = normalize_url_path(uri.path()) {
+        relative
+    } else {
+        return Resolved::Response(plain(StatusCode::BAD_REQUEST, "invalid asset path"));
+    };
+    match store.resolve(relative) {
+        Some(asset) => Resolved::Asset(asset),
+        None => Resolved::Response(plain(StatusCode::NOT_FOUND, "asset not found")),
+    }
+}
+
+fn resolve_spa<'a>(store: &'a Assets, uri: &Uri) -> Resolved<'a> {
     let path = uri.path();
     if path == "/" {
-        return respond(store, uri, headers);
+        return resolve_asset(store, uri);
     }
     let candidate = if path.ends_with('/') && !path.ends_with("//") {
         path.trim_end_matches('/')
@@ -361,69 +409,114 @@ fn respond_spa(store: &Assets, uri: &Uri, headers: &HeaderMap) -> Response {
         path
     };
     let Some(relative) = normalize_url_path(candidate) else {
-        return plain(StatusCode::BAD_REQUEST, "invalid asset path");
+        return Resolved::Response(plain(StatusCode::BAD_REQUEST, "invalid asset path"));
     };
     if !path.ends_with('/')
         && let Some(asset) = store.resolve(relative)
     {
-        return respond_asset(asset, uri, headers);
+        return Resolved::Asset(asset);
     }
     let has_extension = relative
         .rsplit('/')
         .next()
         .is_some_and(|last| last.contains('.'));
     if has_extension {
-        return plain(StatusCode::NOT_FOUND, "asset not found");
+        return Resolved::Response(plain(StatusCode::NOT_FOUND, "asset not found"));
     }
     match store.resolve("index.html") {
-        Some(index) => respond_asset(index, uri, headers),
-        None => plain(
+        Some(index) => Resolved::Asset(index),
+        None => Resolved::Response(plain(
             StatusCode::SERVICE_UNAVAILABLE,
             "web client is not embedded yet (run scripts/build-wasm.sh and build the web shell)",
-        ),
+        )),
+    }
+}
+
+async fn respond_spa_async(store: &Assets, uri: &Uri, headers: &HeaderMap) -> Response {
+    match resolve_spa(store, uri) {
+        Resolved::Asset(asset) => respond_asset_async(asset, uri, headers).await,
+        Resolved::Response(response) => response,
+    }
+}
+
+#[cfg(test)]
+fn respond_spa(store: &Assets, uri: &Uri, headers: &HeaderMap) -> Response {
+    match resolve_spa(store, uri) {
+        Resolved::Asset(asset) => respond_asset(asset, uri, headers),
+        Resolved::Response(response) => response,
     }
 }
 
 /// Serves one embedded asset by request URI (fallback-handler friendly).
 pub async fn serve_asset(uri: Uri, headers: HeaderMap) -> Response {
-    respond(assets(), &uri, &headers)
+    respond_async(assets(), &uri, &headers).await
 }
 
 async fn serve_index(headers: HeaderMap) -> Response {
-    respond(assets(), &Uri::from_static("/"), &headers)
+    respond_async(assets(), &Uri::from_static("/"), &headers).await
 }
 
+async fn respond_async(store: &Assets, uri: &Uri, headers: &HeaderMap) -> Response {
+    match resolve_asset(store, uri) {
+        Resolved::Asset(asset) => respond_asset_async(asset, uri, headers).await,
+        Resolved::Response(response) => response,
+    }
+}
+
+#[cfg(test)]
 fn respond(store: &Assets, uri: &Uri, headers: &HeaderMap) -> Response {
-    let relative = if uri.path() == "/" {
-        "index.html"
-    } else if let Some(relative) = normalize_url_path(uri.path()) {
-        relative
-    } else {
-        return plain(StatusCode::BAD_REQUEST, "invalid asset path");
-    };
-    let Some(asset) = store.resolve(relative) else {
-        return plain(StatusCode::NOT_FOUND, "asset not found");
-    };
-    respond_asset(asset, uri, headers)
+    match resolve_asset(store, uri) {
+        Resolved::Asset(asset) => respond_asset(asset, uri, headers),
+        Resolved::Response(response) => response,
+    }
 }
 
-fn respond_asset(asset: &Asset, uri: &Uri, headers: &HeaderMap) -> Response {
+/// Negotiated encoding, ETag and cache policy for one asset response.
+struct AssetPlan {
+    encoding: Encoding,
+    cache: &'static str,
+}
+
+fn plan_asset(asset: &Asset, uri: &Uri, headers: &HeaderMap) -> Result<AssetPlan, Response> {
     let accept = headers
         .get(header::ACCEPT_ENCODING)
         .and_then(|value| value.to_str().ok());
     let Ok(encoding) = negotiate(accept, asset.is_compressible()) else {
-        return plain(StatusCode::NOT_ACCEPTABLE, "no acceptable content encoding");
+        return Err(plain(
+            StatusCode::NOT_ACCEPTABLE,
+            "no acceptable content encoding",
+        ));
     };
     let etag = asset.etag_for(encoding);
     let cache = cache_control(asset, uri);
-
     if if_none_match_matches(headers, etag) {
-        return not_modified(asset.etag_header_for(encoding), cache);
+        return Err(not_modified(asset, encoding, cache));
     }
+    Ok(AssetPlan { encoding, cache })
+}
 
-    let (body, content_encoding) = match asset.compressed(encoding) {
+async fn respond_asset_async(asset: &Asset, uri: &Uri, headers: &HeaderMap) -> Response {
+    match plan_asset(asset, uri, headers) {
+        Err(response) => response,
+        Ok(plan) => {
+            let compressed = asset.compressed_async(plan.encoding).await;
+            finish_asset_response(asset, &plan, compressed)
+        }
+    }
+}
+
+#[cfg(test)]
+fn respond_asset(asset: &Asset, uri: &Uri, headers: &HeaderMap) -> Response {
+    match plan_asset(asset, uri, headers) {
+        Err(response) => response,
+        Ok(plan) => finish_asset_response(asset, &plan, asset.compressed(plan.encoding)),
+    }
+}
+
+fn finish_asset_response(asset: &Asset, plan: &AssetPlan, compressed: Option<Bytes>) -> Response {
+    let (body, content_encoding) = match compressed {
         Some(data) => {
-            let encoding_name = match encoding {
+            let encoding_name = match plan.encoding {
                 Encoding::Gzip => Some("gzip"),
                 Encoding::Zstd => Some("zstd"),
                 Encoding::Identity => None,
@@ -432,37 +525,51 @@ fn respond_asset(asset: &Asset, uri: &Uri, headers: &HeaderMap) -> Response {
         }
         None => (Body::from(Bytes::from_static(asset.bytes())), None),
     };
-
     let mut response = Response::new(body);
     *response.status_mut() = StatusCode::OK;
     let out = response.headers_mut();
     if let Some(value) = asset.mime_header.as_ref() {
         out.insert(header::CONTENT_TYPE, value.clone());
     }
-    if let Some(value) = asset.etag_header_for(encoding) {
+    if let Some(value) = asset.etag_header_for(plan.encoding) {
         out.insert(header::ETAG, value.clone());
     }
-    out.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
+    out.insert(header::CACHE_CONTROL, HeaderValue::from_static(plan.cache));
     if let Some(name) = content_encoding {
         out.insert(header::CONTENT_ENCODING, HeaderValue::from_static(name));
     }
     out.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
-    out.insert(
-        header::X_CONTENT_TYPE_OPTIONS,
-        HeaderValue::from_static("nosniff"),
-    );
+    super::reader_extra::set_header(out, header::X_CONTENT_TYPE_OPTIONS, "nosniff");
+    if asset.is_html() {
+        apply_html_security_headers(out);
+    }
     response
 }
 
-fn not_modified(etag: Option<&HeaderValue>, cache: &'static str) -> Response {
+/// Hardening headers for the HTML shell and SPA fallback responses.
+fn apply_html_security_headers(headers: &mut HeaderMap) {
+    for (name, value) in [
+        (header::CONTENT_SECURITY_POLICY, "frame-ancestors 'none'"),
+        (header::X_FRAME_OPTIONS, "DENY"),
+        (header::REFERRER_POLICY, "same-origin"),
+    ] {
+        super::reader_extra::set_header(headers, name, value);
+    }
+}
+
+fn not_modified(asset: &Asset, encoding: Encoding, cache: &'static str) -> Response {
     let mut response = Response::new(Body::empty());
     *response.status_mut() = StatusCode::NOT_MODIFIED;
     let out = response.headers_mut();
-    if let Some(value) = etag {
+    if let Some(value) = asset.etag_header_for(encoding) {
         out.insert(header::ETAG, value.clone());
     }
     out.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
     out.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+    super::reader_extra::set_header(out, header::X_CONTENT_TYPE_OPTIONS, "nosniff");
+    if asset.is_html() {
+        apply_html_security_headers(out);
+    }
     response
 }
 

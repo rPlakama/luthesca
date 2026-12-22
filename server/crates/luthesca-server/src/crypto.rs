@@ -16,6 +16,12 @@ use openssl::rand::rand_bytes;
 use openssl::symm::{Cipher, decrypt_aead, encrypt_aead};
 use tokio::sync::Semaphore;
 
+// Secret-material primitives are canonical in `luthesca-ao3` (the server already
+// depends on it): one `SecretString` wrapper, one volatile-write wipe pair and
+// one SHA-256 hex helper, re-exported here so existing `crate::crypto::*` call
+// sites keep working without a second implementation.
+pub use luthesca_ao3::crypto::{SecretString, sha256_hex, wipe_bytes, wipe_string};
+
 pub const KEY_LEN: usize = 32;
 pub const NONCE_LEN: usize = 12;
 pub const TAG_LEN: usize = 16;
@@ -222,63 +228,6 @@ impl SessionPepper {
         wipe_bytes(&mut mac);
         Ok(encoded)
     }
-}
-
-/// A string whose contents must never reach a log line, error, or JSON body:
-/// `Debug`/`Display` print `[redacted]` and the value is zeroized on drop.
-pub struct SecretString {
-    inner: String,
-}
-
-impl SecretString {
-    pub fn new(value: impl Into<String>) -> Self {
-        Self {
-            inner: value.into(),
-        }
-    }
-
-    pub fn expose(&self) -> &str {
-        &self.inner
-    }
-}
-
-impl Drop for SecretString {
-    fn drop(&mut self) {
-        wipe_string(&mut self.inner);
-    }
-}
-
-impl std::fmt::Debug for SecretString {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("[redacted]")
-    }
-}
-
-impl std::fmt::Display for SecretString {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("[redacted]")
-    }
-}
-
-/// Best-effort wipe of a heap string. NUL bytes are valid UTF-8, so the `String`
-/// invariant holds while the bytes are overwritten and the value is then dropped.
-pub(crate) fn wipe_string(text: &mut String) {
-    // SAFETY: `as_mut_vec` is the documented way to mutate a String's bytes. We
-    // only overwrite them with NUL bytes (valid UTF-8) and never read them back.
-    let bytes = unsafe { text.as_mut_vec() };
-    wipe_bytes(bytes);
-}
-
-/// Best-effort wipe of a byte buffer via volatile writes plus a compiler fence.
-fn wipe_bytes(bytes: &mut [u8]) {
-    for byte in bytes.iter_mut() {
-        // SAFETY: `byte` is a valid, aligned `&mut u8` derived from `bytes`; the
-        // volatile write cannot be elided by the optimizer like a plain store.
-        unsafe {
-            std::ptr::write_volatile(byte, 0);
-        }
-    }
-    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
 }
 
 /// OpenSSL `scrypt` hashing with at most `max_concurrent_kdf` concurrent hashes

@@ -14,6 +14,7 @@
  *   /collections         collections index
  *   /collections/:id     collection detail
  *   /history             reading history
+ *   /likes               liked works (private account state)
  *   /admin               admin console (RBAC guarded)
  *   /settings            settings (theme, reading, cache, account)
  *   /login               sign-in
@@ -84,6 +85,12 @@ export const ROUTES = [
     path: "/history",
     title: "History",
     view: lazy(() => import("../views/history.js"), "renderHistory"),
+  },
+  {
+    name: "likes",
+    path: "/likes",
+    title: "Likes",
+    view: lazy(() => import("../views/likes.js"), "renderLikes"),
   },
   {
     name: "translations",

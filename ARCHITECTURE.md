@@ -66,7 +66,7 @@ flowchart LR
 │   ├── Cargo.toml              # Workspace config & strict clippy lints
 │   ├── crates/
 │   │   ├── luthesca-server/    # Axum HTTP/SSE server, SQLx DBs, scanner, formats, search
-│   │   ├── luthesca-wasm/      # wasm-bindgen client core (canvas readers, virtual grid, theme)
+│   │   ├── luthesca-wasm/      # wasm-bindgen client core (virtual grid, theme/palette, reader geometry helpers)
 │   │   ├── luthesca-theme/     # WASM-safe Material 3 HCT palette & animation engine
 │   │   ├── luthesca-metadata/  # External metadata providers, matcher, SSRF-safe cover fetch
 │   │   └── luthesca-ao3/       # Rate-governed AO3 parser/client, encrypted sessions, NMT/LLM translate
@@ -75,9 +75,9 @@ flowchart LR
 │   └── nix/                    # NixOS systemd module, settings schema, source allowlist
 ├── client/
 │   ├── web/                    # Zero-bundler HTML/CSS/ES-module Material 3 Expressive web UI
-│   │   ├── css/                # tokens.css, components.css, shell.css, reader*.css, views*.css
-│   │   ├── js/                 # api.js, router.js, shell.js, reader_manga*.js, reader_novel*.js, worker*.js
-│   │   └── js/views/           # Screen views (home, library, series, search, reader, ao3, admin, settings)
+│   │   ├── css/                # tokens.css, components.css, shell.css, reader*.css, views*.css, ao3*.css (ao3_hub.css split)
+│   │   ├── js/                 # api.js (+ api_catalog.js, api_ao3.js, api_admin.js), router.js, shell.js, components.js (+ views/theme.js), reader_manga*.js, reader_novel*.js, worker*.js
+│   │   └── js/views/           # Screen views (home, library, series, likes, search, reader, translations, ao3, admin, settings)
 │   └── mobile/                 # Native Android Jetpack Compose / Material 3 Expressive client
 │       ├── package.nix         # Offline Nix derivation (gradle.fetchDeps / mitmCache)
 │       ├── app/src/main/java/dev/luthesca/mobile/
@@ -108,7 +108,7 @@ flowchart LR
   - Mobile uses Mihon's `SubsamplingScaleImageView`, `DirectionalViewPager`, and `WebtoonViewer` backed by `LuthescaPageLoader`.
 - **Reflowable (EPUB/FB2/MOBI/HTML/TXT/DOCX/RTF):**
   - Server serves sanitized HTML/CSS chapters from `chapter_cache.rs` + embedded resources (`epub_resources.rs`).
-  - Web paginates via `luthesca-wasm` Canvas2D (`< 1 ms` page turns) with IndexedDB offline cache (`text_cache.js`).
+  - Web paginates with native DOM **CSS Multi-Column** (`reader_novel_canvas.js` + `reader_novel_measure.js`, with `luthesca-wasm` geometry helpers) and a continuous-scroll mode; page geometry is measured once per resize/typography change and page turns translate the column track. Offline cache is IndexedDB (`text_cache.js`).
   - Mobile parses chapters (`ChapterHtmlParser`) and paginates (`NovelPaginator`) in Compose.
 - **Progress:** Content-anchored (`chapter_idx`, `block_idx`, `char_offset`, `pct`, `page_idx`) persisted to `library.db` and synced via `POST /api/v1/works/:id/progress` (with `ProgressSyncManager` on Android).
 
@@ -125,7 +125,7 @@ flowchart LR
 | :--- | :--- | :--- |
 | **Server** | Axum `AppState` (`Arc`), SQLite pools (`library.db`, `media.db`), in-memory search catalog & scan coordinator | `nix build .#server` / `cargo test --manifest-path server/Cargo.toml --workspace` |
 | **WASM** | `wasm-bindgen` stateful engines (`manga`, `novel`, `grid`, `theme`) | `bash scripts/build-wasm.sh` / `bash scripts/check-wasm-size.sh` |
-| **Web UI** | Hash/history `router.js`, module-scoped view state + disposers, IndexedDB (`text_cache.js`), `localStorage` prefs | Embedded by `luthesca-server/build.rs`; audited by `scripts/visual-audit.mjs` |
+| **Web UI** | History `router.js`, module-scoped view state + disposers, IndexedDB (`text_cache.js`), `localStorage` prefs; server version reported over SSE `hello` / diagnostics (`views/version.js`) | Embedded by `luthesca-server/build.rs`; audited by `scripts/visual-audit.mjs` |
 | **Mobile** | Hilt DI + ViewModels (`StateFlow`), DataStore Preferences, Encrypted `ServerCredentialsStore`, Paging 3, Coil 3 | `nix build .#mobile` / `cd client/mobile && gradle :app:testDebugUnitTest :app:assembleDebug` |
 
 ---

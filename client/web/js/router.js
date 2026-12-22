@@ -148,19 +148,26 @@ export class Router {
     let finalLocation = { path, search, hash: locationLike.hash ?? "" };
     let context = this.makeContext(finalLocation);
 
-    // Guard chain: each guard may return a redirect path.
+    // Guard chain: each guard may return a redirect path. A guard that throws
+    // fails CLOSED (W1-W2): its route is never mounted as if the guard had
+    // allowed it — instead the navigation is redirected to the sign-in gate.
     for (let index = 0; index < this.guards.length; index += 1) {
       let redirect = null;
       try {
         redirect = await this.guards[index](context);
       } catch (error) {
         console.error("[router] guard failed", error);
+        const next = `${context.path}${context.search ?? ""}`;
+        redirect = context.path === "/login"
+          ? "/"
+          : `/login?next=${encodeURIComponent(next)}`;
       }
       if (redirect && typeof redirect === "string") {
         redirects += 1;
         if (redirects > REDIRECT_LOOP_LIMIT) {
           console.error("[router] redirect loop detected at", redirect);
-          break;
+          // Fail closed: never fall through to the route after a loop.
+          return null;
         }
         const split = splitLocation(redirect);
         finalLocation = { path: split.path, search: split.search, hash: split.hash };

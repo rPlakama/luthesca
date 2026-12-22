@@ -20,16 +20,18 @@ import { TextCache, TextCacheOfflineError } from "./text_cache.js";
 import {
   DEFAULT_TYPOGRAPHY, NOVEL_MODES, READING_FAMILIES, READING_PRESETS,
   TEXT_CACHE_AUTO_PREFETCH, TIMINGS, TYPOGRAPHY_LIMITS, chapterCountOf, chapterMetaOf, chapterNavigation,
-  clamp, debounceFrame, nextFrame, normalizeOptions, progressAnchorOf,
+  clamp, debounceFrame, lastReadableChapter, nextFrame, normalizeOptions, progressAnchorOf,
   resolveChapterTarget, resolveOpeningChapter, typographyFromPrefs, workProgression,
 } from "./reader_novel_config.js";
 import { createSession, loadNovelEngine } from "./reader_novel_engine.js";
-import { loadReaderChapter, loadReaderWork, requestReaderJson } from "./reader_novel_source.js";
+import { detachChapterCss, loadReaderChapter, loadReaderWork, requestReaderJson } from "./reader_novel_source.js";
 import { locateAnchorPosition, sampleVisibleAnchor, waitForImages } from "./reader_novel_measure.js";
 import { measureReaderSurface } from "./reader_novel_canvas.js";
 import { attachNovelLinkHandlers } from "./reader_novel_links.js";
 import { attachNovelAnnotations } from "./reader_novel_annotations.js";
-import { attachPointerPager, setImmersiveDocument } from "./reader_novel_pager.js";
+import {
+  attachNovelEdgePull, hasAdjacentNovelTarget, setImmersiveDocument, stepAdjacentNovelTarget,
+} from "./reader_novel_pager.js";
 import {
   closeReaderSearch, clearReaderHighlights, jumpReaderMatch, openReaderSearch, runReaderSearch,
   scheduleReaderSearch,
@@ -42,7 +44,7 @@ import {
   reconcileProgress, saveReaderProgress, sendReaderBeacon, writeLocalProgress,
 } from "./reader_novel_progress.js";
 import {
-  claimReaderShortcut, clearNode, createChapterNav, createHud, createReaderHandle,
+  claimReaderShortcut, clearNode, createHud, createReaderHandle,
   createSearchBar, createSettingsDialog, createTocDialog, createTopBar, element,
   resolveReaderKey, syncHeader, syncHud,
 } from "./reader_novel_chrome.js";
@@ -60,6 +62,7 @@ class NovelReader {
     const prefs = typographyFromPrefs(this.opts.prefs);
     this.typography = this.opts.typography ? { ...prefs, ...this.opts.typography } : prefs;
     this.work = this.opts.work;
+    this.neighbors = this.opts.neighbors;
     this.backend = "js";
     this.engine = null;
     this.session = null;
@@ -103,7 +106,7 @@ class NovelReader {
     this.blockNodes = [];
     this.clip = null;
     this.lastSavedKey = "";
-    this.detachPager = null;
+    this.edgePull = null;
     this.resizeObserver = null;
     this.lastWheelAt = 0;
     this.onChapter = this.opts.onChapter; this.onProgress = this.opts.onProgress;
@@ -129,8 +132,12 @@ class NovelReader {
     try {
       await this.loadWork();
       if (this.isStaleLoad(seq)) return;
-      const openingTarget = this.resolveInitialChapter();
-      this.chapterIdx = resolveOpeningChapter(this.work, openingTarget, this.effectiveProgress);
+      if (this.opts.initialPosition === "end") {
+        this.chapterIdx = lastReadableChapter(this.work) ?? this.chapterCount();
+      } else {
+        const openingTarget = this.resolveInitialChapter();
+        this.chapterIdx = resolveOpeningChapter(this.work, openingTarget, this.effectiveProgress);
+      }
       await this.loadChapter(this.chapterIdx, { restore: true });
     } catch (error) {
       this.setStatus(this.errorText(error), { error: true });
@@ -145,6 +152,9 @@ class NovelReader {
     const deepLink = this.opts.initialAnchor;
     if (deepLink) {
       this.restoreExactAnchor(deepLink);
+    } else if (this.opts.initialPosition === "end") {
+      if (this.mode === "paginated") this.goToPage(this.pageCount - 1, { save: false, instant: true });
+      else this.scrollToBoundary("end");
     } else {
       const anchor = this.pendingRestore;
       this.pendingRestore = null;
@@ -197,8 +207,11 @@ class NovelReader {
     flushReaderPrefs(this);
     for (const timer of Object.values(this.timers)) if (timer) clearTimeout(timer);
     this.flushBeacon();
-    try { this.detachPager?.(); } catch { /* already detached */ }
-    this.detachPager = null;
+    try { this.edgePull?.destroy?.(); } catch { /* already detached */ }
+    this.edgePull = null;
+    try { this.disposeLinks?.(); } catch { /* already detached */ }
+    try { this.annotationsHandle?.dispose?.(); } catch { /* already detached */ }
+    try { detachChapterCss(this); } catch { /* already detached */ }
     try { this.resizeObserver?.disconnect(); } catch { /* already disconnected */ }
     this.resizeObserver = null;
     setImmersiveDocument(document, false);
@@ -258,23 +271,16 @@ class NovelReader {
     });
     try { this.canvasCtx = this.canvas.getContext?.("2d") ?? null; } catch { this.canvasCtx = null; }
     this.clip = element("div", { class: "novel-page-clip" }, this.canvas, this.prose);
-    this.navRefs = createChapterNav({
-      onPrevious: () => void this.setChapter(this.chapterIdx - 1),
-      onNext: () => void this.setChapter(this.chapterIdx + 1),
-    });
-    this.chromeRefs.prevChapterButton = this.navRefs.prevButton;
-    this.chromeRefs.nextChapterButton = this.navRefs.nextButton;
     this.stage = element(
       "div",
       { class: `novel-stage${this.mode === "paginated" ? " novel-stage--paged" : ""}` },
       this.clip,
-      this.navRefs.nav,
     );
     this.shell.classList.toggle("novel-reader--paged", this.mode === "paginated");
     this.hudRefs = createHud({
       onModeToggle: () => void this.setMode(this.mode === "paginated" ? "continuous" : "paginated"),
-      onPrevPage: () => this.turnPage(-1),
-      onNextPage: () => this.turnPage(1),
+      onPrevPage: () => (this.mode === "paginated" ? this.turnPage(-1) : this.stepAdjacent(-1, { landAtEndOnPrev: false })),
+      onNextPage: () => (this.mode === "paginated" ? this.turnPage(1) : this.stepAdjacent(1, { landAtEndOnPrev: false })),
       onJumpPage: (openJump) => openJump({ currentPage: this.pageIdx + 1, pageCount: this.pageCount, onJump: (p) => this.goToPage(p - 1) }),
       onSearch: () => this.openSearch(),
       onSettings: () => this.openSettings(),
@@ -311,6 +317,7 @@ class NovelReader {
   bindEvents() {
     this.onScroll = debounceFrame(() => {
       if (this.mode !== "continuous" || this.phase !== "ready" || this.disposed) return;
+      this.edgePull?.syncScrollEdge();
       if (this.pinnedAnchor && Math.abs((this.stage?.scrollTop ?? 0) - this.pinnedAnchor.scrollTop) > 2) {
         this.pinnedAnchor = null;
       }
@@ -346,12 +353,7 @@ class NovelReader {
     }, { capture: true });
     this.listen(document, "visibilitychange", () => { if (document.visibilityState === "hidden") this.flushBeacon(); });
     this.listen(window, "pagehide", () => this.flushBeacon());
-    this.detachPager = attachPointerPager({
-      surface: this.stage,
-      isActive: () => this.phase === "ready" && !this.disposed && this.mode === "paginated",
-      onTurn: (delta) => this.turnPage(delta),
-      onCenterTap: () => this.toggleFocusMode(),
-    });
+    this.edgePull = attachNovelEdgePull(this);
     if (this.opts.signal) {
       if (this.opts.signal.aborted) this.destroy();
       else this.listen(this.opts.signal, "abort", () => this.destroy(), { once: true });
@@ -368,7 +370,7 @@ class NovelReader {
     const action = resolveReaderKey(event);
     if (!action) return;
     event.preventDefault();
-    if (action.type === "chapter") void this.setChapter(this.chapterIdx + action.delta);
+    if (action.type === "chapter") this.stepAdjacent(action.delta, { landAtEndOnPrev: false });
     else if (action.type === "page") this.mode === "paginated" ? this.turnPage(action.delta) : this.scrollByViewport(action.delta);
     else if (action.type === "scroll" && this.mode === "continuous") this.stage?.scrollBy({ top: 64 * action.delta, behavior: "instant" });
     else if (action.type === "screen") this.scrollByViewport(action.delta);
@@ -381,8 +383,9 @@ class NovelReader {
     if (this.mode === "paginated") return this.turnPage(direction);
     if (!this.stage) return undefined;
     if (direction > 0 && this.stage.scrollTop + this.stage.clientHeight >= this.stage.scrollHeight - 4) {
-      const next = chapterNavigation(this.work, this.chapterIdx).next;
-      if (next !== null) { void this.setChapter(next, { position: "start" }); return undefined; }
+      if (this.stepAdjacent(1, { landAtEndOnPrev: false })) return undefined;
+    } else if (direction < 0 && this.stage.scrollTop <= 4) {
+      if (this.stepAdjacent(-1, { landAtEndOnPrev: true })) return undefined;
     }
     return this.stage.scrollBy({ top: Math.round(this.stage.clientHeight * 0.85) * direction, behavior: "instant" });
   }
@@ -463,8 +466,10 @@ class NovelReader {
   }
 
   onPageWheel(event) {
-    if (this.mode !== "paginated" || this.phase !== "ready" || this.disposed) return;
+    if (this.phase !== "ready" || this.disposed) return;
     if (this.settingsRefs?.dialog.open || this.tocRefs?.dialog.open || this.search.open) return;
+    if (this.edgePull?.handleWheel(event)) return;
+    if (this.mode !== "paginated") return;
     const delta = Math.abs(event.deltaY) >= Math.abs(event.deltaX) ? event.deltaY : event.deltaX;
     if (Math.abs(delta) < 8) return;
     event.preventDefault();
@@ -572,13 +577,14 @@ class NovelReader {
     }
   }
 
-  /** Zero-reflow HUD page-label update for instant GPU page turns. */
+  hasAdjacent(delta) { return hasAdjacentNovelTarget(this, delta); }
+  stepAdjacent(delta, opts) { return stepAdjacentNovelTarget(this, delta, opts); }
+
   syncPageHudFast() {
     if (!this.hudRefs) return;
-    const nav = chapterNavigation(this.work, this.chapterIdx);
     this.hudRefs.pageLabel.textContent = `${this.pageIdx + 1} / ${this.pageCount}`;
-    this.hudRefs.prevPageButton.disabled = this.pageIdx <= 0 && nav.previous === null;
-    this.hudRefs.nextPageButton.disabled = this.pageIdx >= this.pageCount - 1 && nav.next === null;
+    this.hudRefs.prevPageButton.disabled = this.pageIdx <= 0 && !this.hasAdjacent(-1);
+    this.hudRefs.nextPageButton.disabled = this.pageIdx >= this.pageCount - 1 && !this.hasAdjacent(1);
     this.shell.dataset.page = String(this.pageIdx + 1);
   }
 
@@ -611,14 +617,8 @@ class NovelReader {
     if (this.mode !== "paginated") return this.scrollByViewport(delta);
     const target = this.pageIdx + delta;
     if (target >= 0 && target < this.pageCount) return this.goToPage(target);
-    const nav = chapterNavigation(this.work, this.chapterIdx);
-    if (delta > 0) {
-      if (nav.next !== null) { void this.setChapter(nav.next, { position: "start" }); return this.pageIdx; }
-      this.setStatus("You have reached the end of this book.");
-      return this.pageIdx;
-    }
-    if (nav.previous !== null) { void this.setChapter(nav.previous, { position: "end" }); return this.pageIdx; }
-    this.setStatus("You are at the start of this book.");
+    if (this.stepAdjacent(delta, { landAtEndOnPrev: true })) return this.pageIdx;
+    this.setStatus(delta > 0 ? "You have reached the end of this book." : "You are at the start of this book.");
     return this.pageIdx;
   }
 
@@ -762,10 +762,9 @@ class NovelReader {
     const anchor = preSampledAnchor ?? (this.phase === "ready" ? (this.currentAnchor() ?? this.lastAnchor) : this.lastAnchor);
     const chapterPct = clamp(anchor?.pct ?? 0, 0, 1);
     const workPct = workProgression(this.work?.chapters, this.chapterIdx, chapterPct);
-    const nav = chapterNavigation(this.work, this.chapterIdx);
     syncHud(this.hudRefs, {
       mode: this.mode, pageIdx: this.pageIdx, pageCount: this.pageCount, pct: workPct,
-      hasPrevChapter: nav.previous !== null, hasNextChapter: nav.next !== null,
+      hasPrevChapter: this.hasAdjacent(-1), hasNextChapter: this.hasAdjacent(1),
     });
     this.shell.dataset.page = String(this.pageIdx + 1);
   }

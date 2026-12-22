@@ -22,10 +22,10 @@
 use super::spread::{PairingConfig, SpreadMode, spread_for};
 
 /// Pages kept behind the current page (previous-page safety buffer).
-pub const RING_BEHIND: u32 = 2;
+pub const RING_BEHIND: u32 = 1;
 
-/// Pages prefetched ahead of the current page (`p+1 ..= p+8`).
-pub const RING_AHEAD: u32 = 8;
+/// Pages prefetched ahead of the current page (`p+1 ..= p+4`).
+pub const RING_AHEAD: u32 = 4;
 
 /// Ring window + decode priority for the current page.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,7 +74,7 @@ pub fn prefetch_plan(current: u32, page_count: u32, config: PairingConfig) -> Pr
             priority.push(page);
         }
     };
-    // Prioritize next_start, next_start+1, then p-1 safety buffer, then p+3..=p+8.
+    // Prioritize next_start, next_start+1, then p-1 safety buffer, then p+3..=p+4.
     let next_start = match config.mode {
         SpreadMode::DoubleSpread => {
             let spread = spread_for(current, page_count, config, |_page| false);
@@ -100,7 +100,7 @@ pub fn prefetch_plan(current: u32, page_count: u32, config: PairingConfig) -> Pr
             push(&mut priority, candidate);
         }
     }
-    // Any window page not covered above (e.g. p-2 or the partner page of a spread).
+    // Any window page not covered above (e.g. the partner page of a spread).
     for page in &window {
         push(&mut priority, *page);
     }
@@ -135,31 +135,28 @@ mod tests {
 
     #[test]
     fn window_is_previous_to_plus_four() {
-        assert_eq!(
-            ring_window(10, 100),
-            vec![8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
-        );
+        assert_eq!(ring_window(10, 100), vec![9, 10, 11, 12, 13, 14]);
     }
 
     #[test]
     fn window_clips_at_volume_start() {
-        assert_eq!(ring_window(0, 10), vec![0, 1, 2, 3, 4, 5, 6, 7, 8]);
-        assert_eq!(ring_window(1, 10), vec![0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        assert_eq!(ring_window(0, 10), vec![0, 1, 2, 3, 4]);
+        assert_eq!(ring_window(1, 10), vec![0, 1, 2, 3, 4, 5]);
     }
 
     #[test]
     fn window_clips_at_volume_end() {
-        assert_eq!(ring_window(9, 10), vec![7, 8, 9]);
-        assert_eq!(ring_window(8, 10), vec![6, 7, 8, 9]);
-        assert_eq!(ring_window(99, 100), vec![97, 98, 99]);
-        assert_eq!(ring_window(97, 100), vec![95, 96, 97, 98, 99]);
+        assert_eq!(ring_window(9, 10), vec![8, 9]);
+        assert_eq!(ring_window(8, 10), vec![7, 8, 9]);
+        assert_eq!(ring_window(99, 100), vec![98, 99]);
+        assert_eq!(ring_window(97, 100), vec![96, 97, 98, 99]);
     }
 
     #[test]
     fn window_handles_empty_and_out_of_range_volumes() {
         assert!(ring_window(5, 0).is_empty());
         assert!(ring_window(0, 0).is_empty());
-        assert_eq!(ring_window(500, 10), vec![7, 8, 9]);
+        assert_eq!(ring_window(500, 10), vec![8, 9]);
         assert_eq!(ring_window_len(0, 1), 1);
     }
 
@@ -167,19 +164,19 @@ mod tests {
     fn window_respects_ring_constants() {
         let window = ring_window(20, 100);
         assert_eq!(window.len() as u32, RING_BEHIND + RING_AHEAD + 1);
-        assert_eq!(window.first().copied(), Some(18));
-        assert_eq!(window.last().copied(), Some(28));
+        assert_eq!(window.first().copied(), Some(19));
+        assert_eq!(window.last().copied(), Some(24));
     }
 
     #[test]
     fn single_mode_priority_matches_documented_queue() {
         let plan = prefetch_plan(10, 100, config(SpreadMode::Single, false));
         assert_eq!(plan.current, 10);
-        assert_eq!(plan.window, vec![8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]);
+        assert_eq!(plan.window, vec![9, 10, 11, 12, 13, 14]);
         assert_eq!(
             plan.priority,
-            vec![11, 12, 9, 13, 14, 15, 16, 17, 18, 8],
-            "p+1, p+2, p-1 safety buffer, then p+3..p+8, p-2"
+            vec![11, 12, 9, 13, 14],
+            "p+1, p+2, p-1 safety buffer, then p+3..p+4"
         );
     }
 

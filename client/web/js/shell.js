@@ -44,6 +44,7 @@ export const AO3_DESTINATION = { id: "ao3", path: "/ao3", label: "AO3", icon: "a
 
 /** Secondary destinations (rail/drawer footers). */
 export const SECONDARY_DESTINATIONS = [
+  { id: "likes", path: "/likes", label: "Likes", icon: "heart" },
   { id: "translations", path: "/translations", label: "Translations", icon: "translate" },
   { id: "api-docs", path: "/api", label: "API", icon: "key" },
   { id: "admin", path: "/admin", label: "Admin", icon: "admin", adminOnly: true },
@@ -251,12 +252,37 @@ export function createShell(handlers = {}) {
     return typeof value === "string" ? value.trim() : "";
   }
 
+  /** The router may expose a repeated `?view=` as an array; keep the first. */
+  function libraryQueryFlag(route, key) {
+    const raw = route?.query?.[key];
+    const value = Array.isArray(raw) ? raw[0] : raw;
+    return typeof value === "string" ? value.trim() : "";
+  }
+
+  /**
+   * URL for a drawer library row. An explicit works-catalog view
+   * (`/library?view=works`) is preserved when switching libraries — mirroring
+   * `libraryPath()` in `views/library.js` for the in-view selector chips — so
+   * the drawer and the selector agree on the current catalog mode. Plain
+   * `/library` keeps its Series-default URL.
+   */
+  function libraryDrawerHref(id) {
+    const params = new URLSearchParams();
+    if (id) params.set("library", String(id));
+    const onLibraryRoute = (state.route?.path ?? "") === "/library";
+    if (onLibraryRoute && libraryQueryFlag(state.route, "view") === "works") {
+      params.set("view", "works");
+    }
+    const search = params.toString();
+    return search ? `/library?${search}` : "/library";
+  }
+
   /** One drawer row: "All works" (`id === ""`) or a configured library. */
   function libraryDrawerItem({ id, label, mediaType, active }) {
     const link = el("a", {
       class: "nav-drawer__item nav-drawer__item--library",
       attrs: {
-        href: id ? `/library?library=${encodeURIComponent(id)}` : "/library",
+        href: libraryDrawerHref(id),
         "data-library-link": id || "all",
         "aria-current": active ? "page" : null,
         "aria-label": id ? `${label} library` : "All works across every library",
@@ -457,6 +483,9 @@ export function createShell(handlers = {}) {
       case "account:history":
         handlers.onNavigate?.("/history");
         break;
+      case "account:likes":
+        handlers.onNavigate?.("/likes");
+        break;
       case "account:translations":
         handlers.onNavigate?.("/translations");
         break;
@@ -543,6 +572,29 @@ export function createShell(handlers = {}) {
     return windowSize;
   }
 
+  /**
+   * W1-W2: resize events fire per frame while dragging; coalesce them into one
+   * breakpoint recompute per animation frame (timeout fallback for embeds
+   * without rAF) so the shell never writes layout attributes in a storm.
+   */
+  let resizeFrame = 0;
+  let resizeTimer = 0;
+  function scheduleBreakpoint() {
+    if (typeof requestAnimationFrame === "function") {
+      if (resizeFrame) return;
+      resizeFrame = requestAnimationFrame(() => {
+        resizeFrame = 0;
+        updateBreakpoint();
+      });
+      return;
+    }
+    if (resizeTimer) return;
+    resizeTimer = setTimeout(() => {
+      resizeTimer = 0;
+      updateBreakpoint();
+    }, 16);
+  }
+
   function handleGlobalKeydown(event) {
     const target = event.target;
     const typing = target instanceof Element && (
@@ -592,7 +644,7 @@ export function createShell(handlers = {}) {
     });
     doc.addEventListener("keydown", handleGlobalKeydown);
     window.addEventListener("luthesca:thememodechange", renderThemeState);
-    window.addEventListener("resize", updateBreakpoint);
+    window.addEventListener("resize", scheduleBreakpoint);
     const observer = typeof matchMedia === "function"
       ? matchMedia("(prefers-color-scheme: light)")
       : null;

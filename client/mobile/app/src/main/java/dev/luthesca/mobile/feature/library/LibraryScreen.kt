@@ -1,14 +1,21 @@
 package dev.luthesca.mobile.feature.library
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridScope
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.FilterList
@@ -16,6 +23,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
@@ -24,11 +32,15 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -55,6 +67,10 @@ import dev.luthesca.mobile.ui.components.CoverCard
 import dev.luthesca.mobile.ui.components.EmptyState
 import dev.luthesca.mobile.ui.components.ErrorRetryState
 import dev.luthesca.mobile.ui.components.ExpressiveLoadingState
+import dev.luthesca.mobile.ui.components.InlineErrorRow
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -66,6 +82,7 @@ import javax.inject.Inject
 
 enum class LibraryTab { SERIES, WORKS }
 
+@Immutable
 data class LibraryFilter(
     val tab: LibraryTab = LibraryTab.SERIES,
     val libraryId: String? = null,
@@ -76,8 +93,24 @@ data class LibraryFilter(
 
 private val MEDIA_TYPE_OPTIONS = listOf(null to "All", "manga" to "Manga", "novel" to "Novel", "book" to "Book")
 private val STATUS_OPTIONS = listOf(null to "All", "unread" to "Unread", "reading" to "Reading", "completed" to "Done")
-private val WORKS_SORT_OPTIONS = listOf("updated" to "Updated", "title" to "Title", "added" to "Added", "series" to "Series")
-private val SERIES_SORT_OPTIONS = listOf("updated" to "Updated", "title" to "Title")
+internal val WORKS_SORT_OPTIONS = listOf("updated" to "Updated", "title" to "Title", "added" to "Added", "series" to "Series")
+internal val SERIES_SORT_OPTIONS = listOf("updated" to "Updated", "title" to "Title")
+
+/**
+ * Normalizes the library filter whenever the Works/Series tab changes:
+ * - Series only supports `updated`/`title` sorts, so a Works-only sort (`added`, `series`) resets to `updated`.
+ * - The `status` filter is Works-only and is cleared when switching to Series so it can never be
+ *   silently active while hidden in the filter sheet.
+ */
+internal fun normalizeFilterForTab(filter: LibraryFilter, tab: LibraryTab): LibraryFilter {
+    val validSorts = (if (tab == LibraryTab.SERIES) SERIES_SORT_OPTIONS else WORKS_SORT_OPTIONS)
+        .mapTo(mutableSetOf()) { it.first }
+    return filter.copy(
+        tab = tab,
+        sort = filter.sort.takeIf { it in validSorts } ?: "updated",
+        status = if (tab == LibraryTab.WORKS) filter.status else null,
+    )
+}
 
 class WorksCursorPagingSource(
     private val repository: LuthescaRepository,
@@ -137,14 +170,21 @@ class LibraryViewModel @Inject constructor(
     private val _filter = MutableStateFlow(LibraryFilter())
     val filter: StateFlow<LibraryFilter> = _filter.asStateFlow()
 
-    private val _libraries = MutableStateFlow<List<LibraryDto>>(emptyList())
-    val libraries: StateFlow<List<LibraryDto>> = _libraries.asStateFlow()
+    private val _libraries = MutableStateFlow<ImmutableList<LibraryDto>>(persistentListOf())
+    val libraries: StateFlow<ImmutableList<LibraryDto>> = _libraries.asStateFlow()
 
     val baseUrl: String get() = store.cachedUrl.orEmpty()
 
     val worksPaging: Flow<PagingData<WorkSummaryDto>> = _filter
         .flatMapLatest { f ->
-            Pager(PagingConfig(pageSize = 40, initialLoadSize = 40)) {
+            Pager(
+                PagingConfig(
+                    pageSize = 40,
+                    initialLoadSize = 40,
+                    enablePlaceholders = false,
+                    prefetchDistance = 8,
+                ),
+            ) {
                 WorksCursorPagingSource(repository, f)
             }.flow
         }
@@ -152,7 +192,14 @@ class LibraryViewModel @Inject constructor(
 
     val seriesPaging: Flow<PagingData<SeriesSummaryDto>> = _filter
         .flatMapLatest { f ->
-            Pager(PagingConfig(pageSize = 40, initialLoadSize = 40)) {
+            Pager(
+                PagingConfig(
+                    pageSize = 40,
+                    initialLoadSize = 40,
+                    enablePlaceholders = false,
+                    prefetchDistance = 8,
+                ),
+            ) {
                 SeriesCursorPagingSource(repository, f)
             }.flow
         }
@@ -160,12 +207,19 @@ class LibraryViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
-            runCatching { repository.libraries() }.onSuccess { _libraries.value = it }
+            runCatching { repository.libraries() }.onSuccess { _libraries.value = it.toImmutableList() }
         }
     }
 
     fun updateFilter(transform: (LibraryFilter) -> LibraryFilter) {
-        _filter.update(transform)
+        _filter.update { current ->
+            val next = transform(current)
+            normalizeFilterForTab(next, next.tab)
+        }
+    }
+
+    fun selectTab(tab: LibraryTab) {
+        _filter.update { normalizeFilterForTab(it, tab) }
     }
 
     fun selectLibrary(libraryId: String?) {
@@ -177,19 +231,21 @@ class LibraryViewModel @Inject constructor(
 @Composable
 fun LibraryScreen(
     initialLibraryId: String? = null,
+    onConsumeInitialLibraryId: () -> Unit = {},
     onOpenWork: (String) -> Unit,
     onOpenSeries: (String) -> Unit,
     viewModel: LibraryViewModel = hiltViewModel(),
 ) {
     val filter by viewModel.filter.collectAsStateWithLifecycle()
     val libraries by viewModel.libraries.collectAsStateWithLifecycle()
-    val works = viewModel.worksPaging.collectAsLazyPagingItems()
-    val series = viewModel.seriesPaging.collectAsLazyPagingItems()
     var showFilterSheet by remember { mutableStateOf(false) }
 
-    androidx.compose.runtime.LaunchedEffect(initialLibraryId) {
+    // Apply a library chosen on Home once, then consume it so returning to the Library tab
+    // does not keep resetting the user's manual library filter.
+    LaunchedEffect(initialLibraryId) {
         if (initialLibraryId != null) {
             viewModel.selectLibrary(initialLibraryId)
+            onConsumeInitialLibraryId()
         }
     }
 
@@ -217,31 +273,38 @@ fun LibraryScreen(
             ) {
                 SegmentedButton(
                     selected = filter.tab == LibraryTab.SERIES,
-                    onClick = { viewModel.updateFilter { it.copy(tab = LibraryTab.SERIES) } },
+                    onClick = { viewModel.selectTab(LibraryTab.SERIES) },
                     shape = SegmentedButtonDefaults.itemShape(0, 2),
                 ) { Text("Series") }
                 SegmentedButton(
                     selected = filter.tab == LibraryTab.WORKS,
-                    onClick = { viewModel.updateFilter { it.copy(tab = LibraryTab.WORKS) } },
+                    onClick = { viewModel.selectTab(LibraryTab.WORKS) },
                     shape = SegmentedButtonDefaults.itemShape(1, 2),
                 ) { Text("Works") }
             }
 
             if (filter.tab == LibraryTab.WORKS) {
-                when (val refresh = works.loadState.refresh) {
-                    is LoadState.Loading -> ExpressiveLoadingState()
-                    is LoadState.Error -> ErrorRetryState(
+                // Collect only the active tab's pager so the inactive tab does not fetch pages.
+                val works = viewModel.worksPaging.collectAsLazyPagingItems()
+                val refresh = works.loadState.refresh
+                when {
+                    works.itemCount == 0 && refresh is LoadState.Loading -> ExpressiveLoadingState()
+                    works.itemCount == 0 && refresh is LoadState.Error -> ErrorRetryState(
                         message = refresh.error.localizedMessage ?: "Failed to load works",
                         onRetry = { works.retry() },
                     )
 
-                    else -> if (works.itemCount == 0) {
-                        EmptyState(
-                            icon = Icons.Rounded.AutoStories,
-                            title = "No matching works",
-                            subtitle = "Try clearing your active library or status filters.",
-                        )
-                    } else {
+                    works.itemCount == 0 -> EmptyState(
+                        icon = Icons.Rounded.AutoStories,
+                        title = "No matching works",
+                        subtitle = "Try clearing your active library or status filters.",
+                    )
+
+                    else -> PullToRefreshBox(
+                        isRefreshing = refresh is LoadState.Loading,
+                        onRefresh = { works.refresh() },
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
                         LazyVerticalGrid(
                             columns = GridCells.Adaptive(minSize = 132.dp),
                             contentPadding = PaddingValues(16.dp),
@@ -249,9 +312,21 @@ fun LibraryScreen(
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                             modifier = Modifier.fillMaxSize(),
                         ) {
+                            if (refresh is LoadState.Error) {
+                                item(
+                                    key = "works-refresh-error",
+                                    span = { GridItemSpan(maxLineSpan) },
+                                    contentType = "refresh-error",
+                                ) {
+                                    InlineErrorRow(
+                                        message = refresh.error.localizedMessage ?: "Failed to refresh works",
+                                        onRetry = { works.retry() },
+                                    )
+                                }
+                            }
                             items(
                                 count = works.itemCount,
-                                key = works.itemKey { it.id },
+                                key = works.itemKey { it.effectiveId },
                                 contentType = works.itemContentType { "work" },
                             ) { idx ->
                                 val item = works[idx] ?: return@items
@@ -261,27 +336,37 @@ fun LibraryScreen(
                                     coverUrl = item.resolveCoverUrl(viewModel.baseUrl),
                                     badgeText = item.mediaType,
                                     progressFraction = item.progress?.displayFraction,
-                                    onClick = { onOpenWork(item.id) },
+                                    onClick = { onOpenWork(item.effectiveId) },
                                 )
                             }
+                            pagingAppendFooter(
+                                loadState = works.loadState.append,
+                                onRetry = { works.retry() },
+                            )
                         }
                     }
                 }
             } else {
-                when (val refresh = series.loadState.refresh) {
-                    is LoadState.Loading -> ExpressiveLoadingState()
-                    is LoadState.Error -> ErrorRetryState(
+                val series = viewModel.seriesPaging.collectAsLazyPagingItems()
+                val refresh = series.loadState.refresh
+                when {
+                    series.itemCount == 0 && refresh is LoadState.Loading -> ExpressiveLoadingState()
+                    series.itemCount == 0 && refresh is LoadState.Error -> ErrorRetryState(
                         message = refresh.error.localizedMessage ?: "Failed to load series",
                         onRetry = { series.retry() },
                     )
 
-                    else -> if (series.itemCount == 0) {
-                        EmptyState(
-                            icon = Icons.Rounded.AutoStories,
-                            title = "No series yet",
-                            subtitle = "Grouped series appear here automatically after scanning.",
-                        )
-                    } else {
+                    series.itemCount == 0 -> EmptyState(
+                        icon = Icons.Rounded.AutoStories,
+                        title = "No series yet",
+                        subtitle = "Grouped series appear here automatically after scanning.",
+                    )
+
+                    else -> PullToRefreshBox(
+                        isRefreshing = refresh is LoadState.Loading,
+                        onRefresh = { series.refresh() },
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
                         LazyVerticalGrid(
                             columns = GridCells.Adaptive(minSize = 132.dp),
                             contentPadding = PaddingValues(16.dp),
@@ -289,6 +374,18 @@ fun LibraryScreen(
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                             modifier = Modifier.fillMaxSize(),
                         ) {
+                            if (refresh is LoadState.Error) {
+                                item(
+                                    key = "series-refresh-error",
+                                    span = { GridItemSpan(maxLineSpan) },
+                                    contentType = "refresh-error",
+                                ) {
+                                    InlineErrorRow(
+                                        message = refresh.error.localizedMessage ?: "Failed to refresh series",
+                                        onRetry = { series.retry() },
+                                    )
+                                }
+                            }
                             items(
                                 count = series.itemCount,
                                 key = series.itemKey { it.id },
@@ -304,6 +401,10 @@ fun LibraryScreen(
                                     onClick = { onOpenSeries(item.id) },
                                 )
                             }
+                            pagingAppendFooter(
+                                loadState = series.loadState.append,
+                                onRetry = { series.retry() },
+                            )
                         }
                     }
                 }
@@ -316,6 +417,8 @@ fun LibraryScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
@@ -380,7 +483,7 @@ fun LibraryScreen(
                 ) {
                     sortOptions.forEach { (value, label) ->
                         FilterChip(
-                            selected = filter.sort == value || (filter.tab == LibraryTab.SERIES && value == "updated" && filter.sort != "title"),
+                            selected = filter.sort == value,
                             onClick = { viewModel.updateFilter { it.copy(sort = value) } },
                             label = { Text(label) },
                         )
@@ -388,5 +491,45 @@ fun LibraryScreen(
                 }
             }
         }
+    }
+}
+
+/**
+ * Full-span Paging 3 append footer: shows an expressive loading indicator while the next page is
+ * fetched and an inline retry row when appending fails, so the already-loaded grid stays visible.
+ */
+private fun LazyGridScope.pagingAppendFooter(
+    loadState: LoadState,
+    onRetry: () -> Unit,
+) {
+    when (loadState) {
+        is LoadState.Loading -> item(
+            key = "paging-append-loading",
+            span = { GridItemSpan(maxLineSpan) },
+            contentType = "append-loading",
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 16.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                LoadingIndicator(modifier = Modifier.size(32.dp))
+            }
+        }
+
+        is LoadState.Error -> item(
+            key = "paging-append-error",
+            span = { GridItemSpan(maxLineSpan) },
+            contentType = "append-error",
+        ) {
+            InlineErrorRow(
+                message = loadState.error.localizedMessage ?: "Failed to load more",
+                onRetry = onRetry,
+                modifier = Modifier.padding(vertical = 8.dp),
+            )
+        }
+
+        is LoadState.NotLoading -> Unit
     }
 }

@@ -12,6 +12,7 @@ use sqlx::sqlite::SqliteRow;
 use super::runtime::{ApiPolicy, load_policy};
 use super::scopes::{self, ScopeDef};
 use crate::crypto;
+use crate::db::is_unique_violation;
 use crate::server::auth::{self, Authenticated};
 use crate::server::services::{decode, decode_opt, now_ms};
 use crate::server::{ApiError, AppState};
@@ -108,12 +109,6 @@ fn resolve_expiry(
     }
 }
 
-fn is_unique_violation(error: &sqlx::Error) -> bool {
-    error
-        .as_database_error()
-        .is_some_and(|database| database.message().contains("UNIQUE constraint failed"))
-}
-
 #[derive(Debug, Serialize)]
 struct ApiKeysResponse {
     keys: Vec<UserKeyView>,
@@ -174,22 +169,31 @@ async fn create_key(
     let name = validate_key_name(&request.name)?;
     let scopes = scopes::validate_scopes(&request.scopes, session.account.role.is_admin())?;
     let now = now_ms();
+    let expires_at = resolve_expiry(&policy, request.expires_in_days, now)?;
+    let scopes_json = serde_json::to_string(&scopes)
+        .map_err(|_| ApiError::BadRequest("scopes must be serializable"))?;
+    let id = uuid::Uuid::now_v7().to_string();
+
+    // Count + insert share one write transaction so concurrent creates cannot
+    // both pass the per-account cap.
+    let mut transaction = state
+        .databases
+        .library_write
+        .begin()
+        .await
+        .map_err(|error| ApiError::database("begin api key creation", error))?;
     let active_count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM api_keys WHERE account_id = ?1 AND revoked_at IS NULL \
          AND (expires_at IS NULL OR expires_at > ?2)",
     )
     .bind(&session.account.id)
     .bind(now)
-    .fetch_one(&state.databases.library_read)
+    .fetch_one(&mut *transaction)
     .await
     .map_err(|error| ApiError::database("count active api keys", error))?;
     if active_count >= policy.max_keys_per_account {
         return Err(ApiError::Conflict);
     }
-    let expires_at = resolve_expiry(&policy, request.expires_in_days, now)?;
-    let scopes_json = serde_json::to_string(&scopes)
-        .map_err(|_| ApiError::BadRequest("scopes must be serializable"))?;
-    let id = uuid::Uuid::now_v7().to_string();
 
     let generated = loop {
         let generated = crypto::generate_api_key()
@@ -211,7 +215,7 @@ async fn create_key(
         .bind(&scopes_json)
         .bind(now)
         .bind(expires_at)
-        .execute(&state.databases.library_write)
+        .execute(&mut *transaction)
         .await;
         match result {
             Ok(_) => break generated,
@@ -219,6 +223,10 @@ async fn create_key(
             Err(error) => return Err(ApiError::database("create api key", error)),
         }
     };
+    transaction
+        .commit()
+        .await
+        .map_err(|error| ApiError::database("commit api key creation", error))?;
     state.databases.bump_write_epoch();
 
     let view = UserKeyView {

@@ -18,25 +18,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::AssertSqlSafe;
 
+use crate::db::is_unique_violation;
 use crate::server::auth::Authenticated;
-use crate::server::catalog::{ensure_works_readable, push_placeholders, readable_library_ids};
+use crate::server::catalog::{
+    ensure_works_readable, push_library_acl, push_placeholders, readable_library_ids,
+};
 use crate::server::services::{Services, decode, decode_opt, now_ms};
 use crate::server::{ApiError, AppState};
-
-/// Appends the readable-library ACL predicate for the `works w` alias.
-///
-/// Administrators resolve to every enabled library, users to their
-/// `account_library_access can_read = 1` grants (review B2b: revoking a grant
-/// must hide titles/formats from collections, not just from the catalog).
-fn push_library_acl(sql: &mut String, allowed: &[String]) {
-    if allowed.is_empty() {
-        sql.push_str("1 = 0");
-        return;
-    }
-    sql.push_str("w.library_id IN (");
-    push_placeholders(sql, allowed.len());
-    sql.push(')');
-}
 
 /// Longest collection name/description.
 const MAX_COLLECTION_NAME_CHARS: usize = 100;
@@ -402,6 +390,33 @@ async fn update_collection(
     };
     let now = now_ms();
 
+    // Validate the ordered item list — including catalog ACL readability — before
+    // the single write transaction starts, so a rejected request never holds
+    // the writer lock and FK/ACL races cannot interleave with the delete+insert.
+    let mut replace_items = false;
+    let mut local_items: Vec<(i64, String)> = Vec::new();
+    let mut ao3_items: Vec<(i64, String)> = Vec::new();
+    if let Some(items) = request.items {
+        replace_items = true;
+        let ordered = dedupe_work_ids(items);
+        for (position, raw) in ordered.into_iter().enumerate() {
+            let position = i64::try_from(position).unwrap_or(i64::MAX);
+            if let Some(ao3_id) = raw.strip_prefix("ao3:") {
+                let ao3_id = ao3_id.trim();
+                if ao3_id.is_empty() || !ao3_id.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(ApiError::BadRequest("invalid AO3 work id in collection"));
+                }
+                ao3_items.push((position, ao3_id.to_owned()));
+            } else {
+                local_items.push((position, raw));
+            }
+        }
+        let local_only: Vec<String> = local_items.iter().map(|(_, id)| id.clone()).collect();
+        if !local_only.is_empty() {
+            ensure_works_readable(&state, &session.account, &local_only).await?;
+        }
+    }
+
     let mut transaction = state
         .databases
         .library_write
@@ -425,26 +440,7 @@ async fn update_collection(
         }
         return Err(ApiError::database("update collection", error));
     }
-    if let Some(items) = request.items {
-        let ordered = dedupe_work_ids(items);
-        let mut local_ids: Vec<(i64, String)> = Vec::new();
-        let mut ao3_ids: Vec<(i64, String)> = Vec::new();
-        for (pos, raw) in ordered.into_iter().enumerate() {
-            let pos = i64::try_from(pos).unwrap_or(i64::MAX);
-            if let Some(ao3_id) = raw.strip_prefix("ao3:") {
-                let ao3_id = ao3_id.trim();
-                if ao3_id.is_empty() || !ao3_id.bytes().all(|b| b.is_ascii_digit()) {
-                    return Err(ApiError::BadRequest("invalid AO3 work id in collection"));
-                }
-                ao3_ids.push((pos, ao3_id.to_owned()));
-            } else {
-                local_ids.push((pos, raw));
-            }
-        }
-        let local_only: Vec<String> = local_ids.iter().map(|(_, id)| id.clone()).collect();
-        if !local_only.is_empty() {
-            ensure_works_readable(&state, &session.account, &local_only).await?;
-        }
+    if replace_items {
         sqlx::query("DELETE FROM collection_items WHERE collection_id = ?1")
             .bind(&id)
             .execute(&mut *transaction)
@@ -455,31 +451,40 @@ async fn update_collection(
             .execute(&mut *transaction)
             .await
             .map_err(|error| ApiError::database("clear collection ao3 items", error))?;
-        for (position, work_id) in local_ids {
-            sqlx::query(
-                "INSERT INTO collection_items (collection_id, work_id, position, added_at) \
-                 VALUES (?1, ?2, ?3, ?4)",
-            )
-            .bind(&id)
-            .bind(&work_id)
-            .bind(position)
-            .bind(now)
-            .execute(&mut *transaction)
-            .await
-            .map_err(|error| ApiError::database("insert collection item", error))?;
+        for chunk in local_items.chunks(crate::db::INSERT_BATCH) {
+            let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+                "INSERT INTO collection_items (collection_id, work_id, position, added_at) ",
+            );
+            query.push_values(chunk, |mut values, item| {
+                values
+                    .push_bind(&id)
+                    .push_bind(item.1.as_str())
+                    .push_bind(item.0)
+                    .push_bind(now);
+            });
+            query
+                .build()
+                .execute(&mut *transaction)
+                .await
+                .map_err(|error| ApiError::database("insert collection item", error))?;
         }
-        for (position, ao3_work_id) in ao3_ids {
-            sqlx::query(
-                "INSERT INTO collection_ao3_items (collection_id, ao3_work_id, position, added_at) \
-                 VALUES (?1, ?2, ?3, ?4)",
-            )
-            .bind(&id)
-            .bind(&ao3_work_id)
-            .bind(position)
-            .bind(now)
-            .execute(&mut *transaction)
-            .await
-            .map_err(|error| ApiError::database("insert collection ao3 item", error))?;
+        for chunk in ao3_items.chunks(crate::db::INSERT_BATCH) {
+            let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+                "INSERT INTO collection_ao3_items \
+                 (collection_id, ao3_work_id, position, added_at) ",
+            );
+            query.push_values(chunk, |mut values, item| {
+                values
+                    .push_bind(&id)
+                    .push_bind(item.1.as_str())
+                    .push_bind(item.0)
+                    .push_bind(now);
+            });
+            query
+                .build()
+                .execute(&mut *transaction)
+                .await
+                .map_err(|error| ApiError::database("insert collection ao3 item", error))?;
         }
     }
     transaction
@@ -522,13 +527,6 @@ async fn delete_collection(
     }
     state.databases.bump_write_epoch();
     Ok(Json(serde_json::json!({ "ok": true })))
-}
-
-/// SQLite reports UNIQUE violations with this message; map to `409 conflict`.
-fn is_unique_violation(error: &sqlx::Error) -> bool {
-    error
-        .as_database_error()
-        .is_some_and(|database| database.message().contains("UNIQUE constraint failed"))
 }
 
 #[cfg(test)]

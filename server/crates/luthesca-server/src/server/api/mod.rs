@@ -3,8 +3,14 @@
 mod admin;
 pub mod docs;
 mod keys;
+#[cfg(test)]
+#[path = "progress_pdf_tests.rs"]
+mod progress_pdf_tests;
 pub mod runtime;
 pub mod scopes;
+#[cfg(test)]
+#[path = "security_tests.rs"]
+mod security_tests;
 
 use axum::Router;
 
