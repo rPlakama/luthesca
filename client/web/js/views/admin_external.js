@@ -77,6 +77,7 @@ function normalizeDiagnostics(raw) {
     spacingMs: Number(gov.min_spacing_ms ?? diag.min_spacing_ms ?? raw?.config?.min_spacing_ms ?? raw?.min_spacing_ms ?? 2000) || 2000,
     cachedWorks: Number(diag.cached_works ?? diag.cachedWorks ?? 0) || 0,
     cachedImages: Number(diag.cached_images ?? diag.cachedImages ?? 0) || 0,
+    knownTags: Number(diag.known_tags ?? diag.knownTags ?? 0) || 0,
     errorCount: Number(diag.recent_error_count ?? diag.recentErrorCount ?? recentErrors.length) || 0,
     recentErrors,
     auditEntries: Number(diag.audit_entries ?? diag.auditEntries ?? diag.audit_count ?? 0) || 0,
@@ -482,15 +483,59 @@ export async function renderAdminExternal({ panel, section = "translations", ctx
     icon: "refresh",
     onClick: () => refreshDiagnostics(),
   });
+  const exportKnownTagsLink = h("a", {
+    class: "button button--outlined",
+    attrs: {
+      href: admin.external.ao3.knownTagsExportUrl(),
+      download: "ao3_known_tags.db",
+    },
+    text: "Export ao3_known_tags.db",
+  });
+  const importFileInput = h("input", {
+    type: "file",
+    hidden: true,
+    attrs: { accept: ".db,.sqlite,.sqlite3,application/vnd.sqlite3", "aria-label": "Import ao3_known_tags.db" },
+  });
+  const importKnownTagsBtn = button("Import tags .db", {
+    variant: "tonal",
+    onClick: () => {
+      importFileInput.value = "";
+      importFileInput.click();
+    },
+  });
+  importFileInput.addEventListener("change", async () => {
+    const file = importFileInput.files?.[0];
+    if (!file) return;
+    importKnownTagsBtn.disabled = true;
+    importKnownTagsBtn.textContent = "Importing…";
+    try {
+      const res = await admin.external.ao3.importKnownTags(file, { signal: ctx.signal });
+      const imported = Number(res?.imported ?? 0);
+      const total = Number(res?.total ?? 0);
+      ctx.shell?.notify(`Merged ${formatCount(imported)} known tags (${formatCount(total)} total).`);
+      await refreshDiagnostics();
+    } catch (error) {
+      if (error?.name !== "AbortError") ctx.shell?.reportError(error, "Could not import ao3_known_tags.db");
+    } finally {
+      importKnownTagsBtn.disabled = false;
+      importKnownTagsBtn.textContent = "Import tags .db";
+    }
+  });
+  const knownTagsActions = h("div", { class: "ao3-actions-row", hidden: !cfg.enabled },
+    exportKnownTagsLink,
+    importKnownTagsBtn,
+    importFileInput,
+  );
   diagCard.append(
     h("div", { class: "section__header" },
       h("div", {},
         h("h2", { class: "settings-card__title", text: "AO3 diagnostics" }),
-        h("p", { class: "settings-card__subtitle", text: "Governor spacing, local cache counts, recent upstream HTTP errors, and audit activity." }),
+        h("p", { class: "settings-card__subtitle", text: "Governor spacing, local cache counts, shareable Known Tags database, recent HTTP errors, and audit activity." }),
       ),
       refreshButton,
     ),
     diagGrid,
+    knownTagsActions,
     errorsHost,
   );
 
@@ -516,6 +561,7 @@ export async function renderAdminExternal({ panel, section = "translations", ctx
       ["FlareSolverr", formatSolverSummary(diag.solver)],
       ["Cached works", formatCount(diag.cachedWorks)],
       ["Cached images", formatCount(diag.cachedImages)],
+      ["Known tags", formatCount(diag.knownTags)],
       ["Recent HTTP errors", formatCount(diag.errorCount)],
       ["Audit log entries", formatCount(diag.auditEntries)],
     ];
@@ -625,6 +671,7 @@ export async function renderAdminExternal({ panel, section = "translations", ctx
         ao3TranslationEnabled: cfg.translationEnabled,
       });
       renderDiagnostics();
+      knownTagsActions.hidden = !cfg.enabled;
       ctx.shell?.notify("Settings Saved");
       await refreshDiagnostics();
     } catch (error) {

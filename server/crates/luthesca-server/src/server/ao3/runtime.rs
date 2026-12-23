@@ -12,7 +12,8 @@ use std::sync::Arc;
 use dashmap::DashMap;
 use luthesca_ao3::{
     AdminTranslationDefault, Ao3Config, Ao3Error, Ao3Service, CheckpointMode, SecretCipher,
-    SolverMode, TranslationJobState, TranslationProgress, validate_solver_url,
+    SolverMode, TranslationJobState, TranslationProgress, default_known_tags_db_path,
+    validate_solver_url,
 };
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -178,6 +179,7 @@ impl Default for PersistedAo3Config {
 /// Lazy runtime manager for `Ao3Service` held inside `Services`.
 pub struct Ao3Runtime {
     db_path: PathBuf,
+    known_tags_db_path: PathBuf,
     databases: Databases,
     key: Arc<SecretKey>,
     events: EventBus,
@@ -197,12 +199,14 @@ impl Ao3Runtime {
             .parent()
             .unwrap_or_else(|| Path::new("."))
             .join("ao3.db");
+        let known_tags_db_path = default_known_tags_db_path(&db_path);
         let default_cfg = Ao3Config {
             enabled: false,
             ..Ao3Config::default()
         };
         Self {
             db_path,
+            known_tags_db_path,
             databases,
             key,
             events,
@@ -217,6 +221,12 @@ impl Ao3Runtime {
     #[must_use]
     pub fn db_path(&self) -> &Path {
         &self.db_path
+    }
+
+    /// Path where the shareable `ao3_known_tags.db` is created once AO3 is enabled.
+    #[must_use]
+    pub fn known_tags_db_path(&self) -> &Path {
+        &self.known_tags_db_path
     }
 
     /// Deterministic positive `i64` account key for `luthesca-ao3`, recording
@@ -363,12 +373,17 @@ impl Ao3Runtime {
         }
 
         let cipher: Arc<dyn SecretCipher> = Arc::clone(&self.key) as Arc<dyn SecretCipher>;
-        let svc = Ao3Service::open(&self.db_path, cfg, cipher)
-            .await
-            .map_err(|err| {
-                tracing::error!(error = %err, "failed to open ao3.db");
-                ApiError::Internal
-            })?;
+        let svc = Ao3Service::open_with_known_tags_db(
+            &self.db_path,
+            &self.known_tags_db_path,
+            cfg,
+            cipher,
+        )
+        .await
+        .map_err(|err| {
+            tracing::error!(error = %err, "failed to open ao3.db / ao3_known_tags.db");
+            ApiError::Internal
+        })?;
         let arc = Arc::new(svc);
         spawn_translation_forwarder(
             Arc::clone(&arc),
@@ -586,6 +601,18 @@ impl Ao3Runtime {
             Ok(tuple) => Some(tuple),
             Err(err) => {
                 tracing::warn!(error = %err, "ao3.db WAL checkpoint failed");
+                None
+            }
+        }
+    }
+
+    /// Checkpoints `ao3_known_tags.db` if AO3 is currently open (no-op when disabled).
+    pub async fn checkpoint_known_tags(&self, mode: CheckpointMode) -> Option<(i64, i64, i64)> {
+        let svc = self.service_if_open().await?;
+        match svc.checkpoint_known_tags(mode).await {
+            Ok(tuple) => Some(tuple),
+            Err(err) => {
+                tracing::warn!(error = %err, "ao3_known_tags.db WAL checkpoint failed");
                 None
             }
         }

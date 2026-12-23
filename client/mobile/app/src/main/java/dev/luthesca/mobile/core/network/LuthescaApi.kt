@@ -11,6 +11,7 @@ import dev.luthesca.mobile.core.network.dto.Ao3CommentUpdateRequest
 import dev.luthesca.mobile.core.network.dto.Ao3CommentsResponse
 import dev.luthesca.mobile.core.network.dto.Ao3ContinueResponse
 import dev.luthesca.mobile.core.network.dto.Ao3CookieImportRequest
+import dev.luthesca.mobile.core.network.dto.Ao3KnownTagsResponse
 import dev.luthesca.mobile.core.network.dto.Ao3LoginRequest
 import dev.luthesca.mobile.core.network.dto.Ao3ProgressUpdateRequest
 import dev.luthesca.mobile.core.network.dto.Ao3SearchResponse
@@ -254,7 +255,16 @@ interface LuthescaApi {
     suspend fun ao3Autocomplete(
         @Query("kind") kind: String = "tag",
         @Query("term") term: String,
+        @Query("live") live: Int? = null,
     ): Ao3AutocompleteResponse
+
+    @GET("api/v1/ao3/known-tags")
+    suspend fun ao3KnownTags(
+        @Query("q") query: String? = null,
+        @Query("kind") kind: String? = null,
+        @Query("limit") limit: Int = 40,
+        @Query("offset") offset: Int = 0,
+    ): Ao3KnownTagsResponse
 
     @GET("api/v1/ao3/works/{id}")
     suspend fun ao3WorkDetail(

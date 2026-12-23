@@ -23,8 +23,15 @@ export const ao3 = {
   search: (query = {}, opts = {}) => requestData("/ao3/search", { ...opts, query }),
   tagWorks: (tag, query = {}, opts = {}) => requestData(`/ao3/tags/${enc(tag)}/works`, { ...opts, query }),
   tags: (query = {}, opts = {}) => requestData("/ao3/tags", { ...opts, query }),
+  knownTags: (query = {}, opts = {}) => requestData("/ao3/known-tags", { ...opts, query }),
   fandoms: (medium, opts = {}) => requestData("/ao3/fandoms", { ...opts, query: typeof medium === "string" ? { medium } : medium }),
-  autocomplete: (kind, term, opts = {}) => requestData("/ao3/autocomplete", { ...opts, query: { kind, term } }),
+  autocomplete: (kind, term, opts = {}) => {
+    const { live, ...rest } = opts;
+    return requestData("/ao3/autocomplete", {
+      ...rest,
+      query: live ? { kind, term, live: 1 } : { kind, term },
+    });
+  },
   list: (kind, query = {}, opts = {}) => requestData(`/ao3/lists/${enc(kind)}`, { ...opts, query }),
   work: (workId, opts = {}) => requestData(`/ao3/works/${enc(workId)}`, opts),
   chapter: (workId, idx, opts = {}) => requestData(`/ao3/works/${enc(workId)}/chapters/${enc(idx)}`, opts),

@@ -8,7 +8,7 @@ use axum::extract::{Extension, Json, Path, Query, RawQuery};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
-use luthesca_ao3::{LiveListKind, LiveListPayload, SecretString};
+use luthesca_ao3::{KnownTagsQuery, LiveListKind, LiveListPayload, SecretString};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -37,6 +37,7 @@ pub(super) fn router() -> Router<AppState> {
         .route("/api/v1/ao3/search", get(live_search))
         .route("/api/v1/ao3/tags/{tag}/works", get(tag_works))
         .route("/api/v1/ao3/tags", get(search_tags))
+        .route("/api/v1/ao3/known-tags", get(list_known_tags))
         .route("/api/v1/ao3/fandoms", get(list_fandoms))
         .route("/api/v1/ao3/autocomplete", get(autocomplete))
         .route("/api/v1/ao3/lists/{kind}", get(live_list))
@@ -322,6 +323,8 @@ struct TagSearchParams {
     #[serde(rename = "type")]
     tag_type: Option<String>,
     page: Option<i64>,
+    refresh: Option<String>,
+    live: Option<String>,
 }
 
 async fn search_tags(
@@ -332,26 +335,62 @@ async fn search_tags(
     let svc = services.ao3.service().await?;
     let aid = services.ao3.ao3_account_id(&session.account.id);
     let term = params.q.or(params.name).unwrap_or_default();
-    let res = svc
-        .tag_search(
+    let force_refresh = is_refresh(params.refresh.as_deref()) || is_refresh(params.live.as_deref());
+    let outcome = svc
+        .tag_search_with_options(
             Some(aid),
             &term,
             params.tag_type.as_deref(),
             params.page.unwrap_or(1).max(1),
+            force_refresh,
         )
         .await
         .map_err(|e| map_ao3_error("ao3 tag search", e))?;
     Ok(Json(json!({
-        "total": res.total,
-        "total_pages": res.total_pages,
-        "tags": res.hits,
-        "hits": res.hits,
+        "total": outcome.results.total,
+        "total_pages": outcome.results.total_pages,
+        "tags": outcome.results.hits,
+        "hits": outcome.results.hits,
+        "source": outcome.source,
+    })))
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct KnownTagsParams {
+    q: Option<String>,
+    kind: Option<String>,
+    canonical: Option<String>,
+    limit: Option<i64>,
+    offset: Option<i64>,
+}
+
+async fn list_known_tags(
+    Extension(services): Extension<Arc<Services>>,
+    Authenticated(_session): Authenticated,
+    Query(params): Query<KnownTagsParams>,
+) -> Result<Json<Value>, ApiError> {
+    let svc = services.ao3.service().await?;
+    let page = svc
+        .list_known_tags(&KnownTagsQuery {
+            q: params.q,
+            kind: params.kind,
+            canonical_only: is_refresh(params.canonical.as_deref()),
+            limit: params.limit.unwrap_or(60),
+            offset: params.offset.unwrap_or(0),
+        })
+        .await
+        .map_err(|e| map_ao3_error("ao3 known tags", e))?;
+    Ok(Json(json!({
+        "tags": page.tags,
+        "total": page.total,
+        "counts": page.counts,
     })))
 }
 
 #[derive(Debug, Default, Deserialize)]
 struct FandomsParams {
     medium: Option<String>,
+    refresh: Option<String>,
 }
 
 async fn list_fandoms(
@@ -361,6 +400,7 @@ async fn list_fandoms(
 ) -> Result<Json<Value>, ApiError> {
     let svc = services.ao3.service().await?;
     let aid = services.ao3.ao3_account_id(&session.account.id);
+    let force_refresh = is_refresh(params.refresh.as_deref());
     if let Some(medium) = params
         .medium
         .as_deref()
@@ -368,7 +408,7 @@ async fn list_fandoms(
         .filter(|s| !s.is_empty())
     {
         let res = svc
-            .medium_fandoms(Some(aid), medium)
+            .medium_fandoms_with_refresh(Some(aid), medium, force_refresh)
             .await
             .map_err(|e| map_ao3_error("ao3 medium fandoms", e))?;
         let flat: Vec<_> = res
@@ -383,7 +423,7 @@ async fn list_fandoms(
         })))
     } else {
         let media = svc
-            .media_index(Some(aid))
+            .media_index_with_refresh(Some(aid), force_refresh)
             .await
             .map_err(|e| map_ao3_error("ao3 media index", e))?;
         Ok(Json(json!({ "media": media })))
@@ -396,6 +436,10 @@ struct AutocompleteParams {
     kind: String,
     #[serde(default)]
     term: String,
+    #[serde(default)]
+    live: Option<String>,
+    #[serde(default)]
+    refresh: Option<String>,
 }
 
 fn default_ac_kind() -> String {
@@ -409,11 +453,15 @@ async fn autocomplete(
 ) -> Result<Json<Value>, ApiError> {
     let svc = services.ao3.service().await?;
     let aid = services.ao3.ao3_account_id(&session.account.id);
-    let items = svc
-        .autocomplete(Some(aid), &params.kind, &params.term)
+    let force_live = is_refresh(params.live.as_deref()) || is_refresh(params.refresh.as_deref());
+    let res = svc
+        .autocomplete_with_options(Some(aid), &params.kind, &params.term, force_live)
         .await
         .map_err(|e| map_ao3_error("ao3 autocomplete", e))?;
-    Ok(Json(json!({ "items": items })))
+    Ok(Json(json!({
+        "items": res.items,
+        "source": res.source,
+    })))
 }
 
 #[derive(Debug, Default, Deserialize)]

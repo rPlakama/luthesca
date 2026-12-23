@@ -4,14 +4,19 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use axum::Router;
-use axum::extract::{Extension, Json};
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, Extension, Json};
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use luthesca_ao3::{
     MirrorHealthStatus, Solver, SolverDiagnostics, SolverMode, TranslationProbe,
     probe_translation_engine,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
+use super::map_ao3_error;
 use super::runtime::{Ao3ConfigPatch, Ao3ConfigView, normalize_engine_kind};
 use crate::server::auth::Admin;
 use crate::server::services::Services;
@@ -31,6 +36,16 @@ pub(super) fn router() -> Router<AppState> {
             "/api/v1/admin/external/ao3/translation/ping",
             post(ping_translation),
         )
+        .route(
+            "/api/v1/admin/external/ao3/known-tags/export",
+            get(export_known_tags_db),
+        )
+        .route(
+            "/api/v1/admin/external/ao3/known-tags/import",
+            post(import_known_tags_db).layer(DefaultBodyLimit::max(
+                luthesca_ao3::consts::KNOWN_TAGS_IMPORT_MAX_BYTES,
+            )),
+        )
 }
 
 #[derive(Debug, Serialize)]
@@ -44,6 +59,7 @@ struct AdminAo3Diagnostics {
     governor: GovernorDiag,
     cached_works: i64,
     cached_images: i64,
+    known_tags: i64,
     recent_error_count: usize,
     recent_errors: Vec<luthesca_ao3::HttpErrorEvent>,
     audit_entries: i64,
@@ -197,6 +213,54 @@ async fn ping_translation(
     Ok(Json(probe))
 }
 
+/// `GET /api/v1/admin/external/ao3/known-tags/export`: download a compacted,
+/// shareable `ao3_known_tags.db` SQLite file (contains only public valid tags).
+async fn export_known_tags_db(
+    Extension(services): Extension<Arc<Services>>,
+    Admin(_admin): Admin,
+) -> Result<Response, ApiError> {
+    let svc = services.ao3.service().await?;
+    let bytes = svc
+        .export_known_tags_db()
+        .await
+        .map_err(|e| map_ao3_error("ao3 known tags export", e))?;
+    let mut resp = (StatusCode::OK, bytes).into_response();
+    resp.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/vnd.sqlite3"),
+    );
+    resp.headers_mut().insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::from_static("attachment; filename=\"ao3_known_tags.db\""),
+    );
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp.headers_mut().insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    Ok(resp)
+}
+
+/// `POST /api/v1/admin/external/ao3/known-tags/import`: validate and merge an
+/// uploaded `ao3_known_tags.db` SQLite file into this server's Known Tags DB.
+async fn import_known_tags_db(
+    Extension(services): Extension<Arc<Services>>,
+    Admin(_admin): Admin,
+    body: Bytes,
+) -> Result<Json<Value>, ApiError> {
+    let svc = services.ao3.service().await?;
+    let report = svc
+        .import_known_tags_db(&body)
+        .await
+        .map_err(|e| map_ao3_error("ao3 known tags import", e))?;
+    Ok(Json(json!({
+        "ok": true,
+        "imported": report.imported,
+        "total": report.total,
+    })))
+}
+
 async fn collect_diagnostics(services: &Services, config: &Ao3ConfigView) -> AdminAo3Diagnostics {
     let Some(svc) = services.ao3.service_if_open().await else {
         let cfg = services.ao3.config_snapshot().await;
@@ -233,6 +297,7 @@ async fn collect_diagnostics(services: &Services, config: &Ao3ConfigView) -> Adm
             },
             cached_works: 0,
             cached_images: 0,
+            known_tags: 0,
             recent_error_count: 0,
             recent_errors: Vec::new(),
             audit_entries: 0,
@@ -260,6 +325,10 @@ async fn collect_diagnostics(services: &Services, config: &Ao3ConfigView) -> Adm
         .fetch_one(pool)
         .await
         .unwrap_or(0);
+    let known_tags: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ao3_known_tags")
+        .fetch_one(svc.known_tags_db().pool())
+        .await
+        .unwrap_or(0);
     let audit_entries: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ao3_audit_log")
         .fetch_one(pool)
         .await
@@ -276,6 +345,7 @@ async fn collect_diagnostics(services: &Services, config: &Ao3ConfigView) -> Adm
         },
         cached_works,
         cached_images,
+        known_tags,
         recent_error_count: recent_errors.len(),
         recent_errors,
         audit_entries,

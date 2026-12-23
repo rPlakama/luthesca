@@ -283,6 +283,7 @@ impl Ao3Service {
                 &work.additional_tags.join(" "),
             )
             .await?;
+        self.harvest_work_page_tags(work).await;
         Ok(())
     }
 
@@ -551,7 +552,9 @@ mod tests {
 
     async fn test_service() -> Ao3Service {
         let db = Ao3Db::open_in_memory().await.unwrap();
-        Ao3Service::from_db(db, Ao3Config::default(), Arc::new(NoopCipher)).unwrap()
+        Ao3Service::from_db(db, Ao3Config::default(), Arc::new(NoopCipher))
+            .await
+            .unwrap()
     }
 
     #[allow(clippy::too_many_arguments, reason = "test work fixture builder")]

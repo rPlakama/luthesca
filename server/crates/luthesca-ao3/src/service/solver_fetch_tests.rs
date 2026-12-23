@@ -55,7 +55,9 @@ async fn expired_cookie_auto_refreshes_token_and_retries_request() {
         min_spacing_ms: 0,
         ..Ao3Config::default()
     };
-    let svc = Ao3Service::from_db(db, cfg, Arc::new(PlaintextTestCipher)).unwrap();
+    let svc = Ao3Service::from_db(db, cfg, Arc::new(PlaintextTestCipher))
+        .await
+        .unwrap();
 
     let status = svc
         .login_password(7, "alice", SecretString::new("pw123"))
@@ -127,7 +129,9 @@ async fn solver_gate_throttles_burst_solves_and_falls_back_to_direct_clearance()
         flaresolverr_url: solver_url,
         ..Ao3Config::default()
     };
-    let svc = Ao3Service::from_db(db, cfg, Arc::new(PlaintextTestCipher)).unwrap();
+    let svc = Ao3Service::from_db(db, cfg, Arc::new(PlaintextTestCipher))
+        .await
+        .unwrap();
 
     let solved = svc.fetch_get(None, "/works/1").await.unwrap();
     assert_eq!(solved.status, 200);
@@ -279,7 +283,9 @@ async fn login_via_solver_reuses_one_browser_session_for_get_and_post() {
         flaresolverr_url: solver_url,
         ..Ao3Config::default()
     };
-    let svc = Ao3Service::from_db(db, cfg, Arc::new(PlaintextTestCipher)).unwrap();
+    let svc = Ao3Service::from_db(db, cfg, Arc::new(PlaintextTestCipher))
+        .await
+        .unwrap();
 
     let status = svc
         .login_password(1, "alice", SecretString::new("pw123"))
@@ -374,7 +380,9 @@ async fn solver_clears_stale_clearance_when_no_domain_matched_cf_cookies_return(
         flaresolverr_url: solver_url,
         ..Ao3Config::default()
     };
-    let svc = Ao3Service::from_db(db, cfg.clone(), Arc::new(PlaintextTestCipher)).unwrap();
+    let svc = Ao3Service::from_db(db, cfg.clone(), Arc::new(PlaintextTestCipher))
+        .await
+        .unwrap();
 
     let first = svc.try_solve_get(None, "/works/1", &cfg).await.unwrap();
     assert_eq!(first.status, 200);
@@ -445,7 +453,9 @@ async fn login_via_solver_retries_csrf_expiry_then_falls_back_to_direct() {
         flaresolverr_url: solver_url,
         ..Ao3Config::default()
     };
-    let svc = Ao3Service::from_db(db, cfg, Arc::new(PlaintextTestCipher)).unwrap();
+    let svc = Ao3Service::from_db(db, cfg, Arc::new(PlaintextTestCipher))
+        .await
+        .unwrap();
 
     let status = svc
         .login_password(1, "alice", SecretString::new("pw123"))

@@ -19,9 +19,14 @@ async fn ao3_disabled_by_default_and_lazy_open_on_enable() {
     let user = fixture_user(&app, "reader", "correct horse battery staple", &[]).await;
 
     let ao3_db = app.services.ao3.db_path().to_path_buf();
+    let known_tags_db = app.services.ao3.known_tags_db_path().to_path_buf();
     assert!(
         !ao3_db.exists(),
         "ao3.db must not exist on disk while AO3 is disabled"
+    );
+    assert!(
+        !known_tags_db.exists(),
+        "ao3_known_tags.db must not exist on disk while AO3 is disabled"
     );
 
     // /api/v1/auth/me advertises ao3_enabled == false
@@ -74,6 +79,10 @@ async fn ao3_disabled_by_default_and_lazy_open_on_enable() {
         ao3_db.exists(),
         "ao3.db should be created once AO3 is enabled"
     );
+    assert!(
+        known_tags_db.exists(),
+        "ao3_known_tags.db should be created alongside ao3.db once AO3 is enabled"
+    );
 
     // /api/v1/auth/me now advertises ao3_enabled == true, ao3_writes_enabled == false
     let me2 = call(&app, get("/api/v1/auth/me", Some(&admin.cookie))).await;
@@ -107,6 +116,10 @@ async fn ao3_disabled_by_default_and_lazy_open_on_enable() {
         .filter_map(|c| c["database"].as_str())
         .collect();
     assert!(dbs.contains(&"ao3.db"), "flush should checkpoint ao3.db");
+    assert!(
+        dbs.contains(&"ao3_known_tags.db"),
+        "flush should checkpoint ao3_known_tags.db"
+    );
 }
 
 #[tokio::test]

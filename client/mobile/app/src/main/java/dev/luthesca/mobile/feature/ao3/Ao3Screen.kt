@@ -54,6 +54,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dev.luthesca.mobile.core.network.LuthescaRepository
 import dev.luthesca.mobile.core.network.dto.Ao3AutocompleteHitDto
 import dev.luthesca.mobile.core.network.dto.Ao3ContinueItemDto
+import dev.luthesca.mobile.core.network.dto.Ao3KnownTagDto
 import dev.luthesca.mobile.core.network.dto.Ao3SearchFilters
 import dev.luthesca.mobile.core.network.dto.Ao3WorkSummaryDto
 import dev.luthesca.mobile.ui.components.EmptyState
@@ -87,6 +88,9 @@ data class Ao3UiState(
     val filters: Ao3SearchFilters = Ao3SearchFilters(),
     val filtersExpanded: Boolean = false,
     val tagSuggestions: ImmutableList<Ao3AutocompleteHitDto> = persistentListOf(),
+    val tagSuggestionsSource: String? = null,
+    val isLoadingTagSuggestions: Boolean = false,
+    val knownTags: ImmutableList<Ao3KnownTagDto> = persistentListOf(),
     val continueItems: ImmutableList<Ao3ContinueItemDto> = persistentListOf(),
     val cachedWorks: ImmutableList<Ao3WorkSummaryDto> = persistentListOf(),
     val searchWorks: ImmutableList<Ao3WorkSummaryDto> = persistentListOf(),
@@ -104,6 +108,7 @@ class Ao3ViewModel @Inject constructor(
     private var cachedJob: Job? = null
     private var searchJob: Job? = null
     private var autocompleteJob: Job? = null
+    private var knownTagsJob: Job? = null
 
     init {
         loadCached(initial = true)
@@ -119,7 +124,25 @@ class Ao3ViewModel @Inject constructor(
     }
 
     fun toggleFiltersExpanded() {
-        _state.update { it.copy(filtersExpanded = !it.filtersExpanded) }
+        val nextExpanded = !_state.value.filtersExpanded
+        _state.update { it.copy(filtersExpanded = nextExpanded) }
+        if (nextExpanded && _state.value.knownTags.isEmpty()) {
+            refreshKnownTags()
+        }
+    }
+
+    fun refreshKnownTags() {
+        knownTagsJob?.cancel()
+        knownTagsJob = viewModelScope.launch {
+            try {
+                val resp = repository.ao3KnownTags(limit = 40)
+                _state.update { it.copy(knownTags = resp.tags.toImmutableList()) }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Exception) {
+                // Known tags are best-effort local suggestions.
+            }
+        }
     }
 
     fun updateFilters(transform: (Ao3SearchFilters) -> Ao3SearchFilters) {
@@ -128,24 +151,53 @@ class Ao3ViewModel @Inject constructor(
 
     fun resetFilters() {
         autocompleteJob?.cancel()
-        _state.update { it.copy(filters = Ao3SearchFilters(), tagSuggestions = persistentListOf()) }
+        _state.update {
+            it.copy(
+                filters = Ao3SearchFilters(),
+                tagSuggestions = persistentListOf(),
+                tagSuggestionsSource = null,
+                isLoadingTagSuggestions = false,
+            )
+        }
     }
 
-    fun requestTagAutocomplete(term: String) {
+    fun requestTagAutocomplete(term: String, live: Boolean = false) {
         autocompleteJob?.cancel()
         if (term.trim().length < 2) {
-            _state.update { it.copy(tagSuggestions = persistentListOf()) }
+            _state.update {
+                it.copy(
+                    tagSuggestions = persistentListOf(),
+                    tagSuggestionsSource = null,
+                    isLoadingTagSuggestions = false,
+                )
+            }
             return
         }
         autocompleteJob = viewModelScope.launch {
+            _state.update { it.copy(isLoadingTagSuggestions = true) }
             try {
-                val hits = repository.ao3Autocomplete(kind = "tag", term = term)
-                _state.update { it.copy(tagSuggestions = hits.toImmutableList()) }
+                val resp = repository.ao3Autocomplete(kind = "tag", term = term, live = live)
+                _state.update {
+                    it.copy(
+                        tagSuggestions = resp.items.toImmutableList(),
+                        tagSuggestionsSource = resp.source,
+                        isLoadingTagSuggestions = false,
+                    )
+                }
+                if (live && resp.items.isNotEmpty()) {
+                    refreshKnownTags()
+                }
             } catch (c: CancellationException) {
                 throw c
             } catch (_: Exception) {
                 // Autocomplete is best-effort; keep the field usable and clear stale suggestions.
-                _state.update { it.copy(tagSuggestions = persistentListOf()) }
+                _state.update {
+                    it.copy(
+                        tagSuggestions = persistentListOf(),
+                        tagSuggestionsSource = null,
+                        isLoadingTagSuggestions = false,
+                    )
+                }
             }
         }
     }
@@ -230,6 +282,9 @@ class Ao3ViewModel @Inject constructor(
                         searchSummary = resp.summary,
                     )
                 }
+                if (resp.works.isNotEmpty()) {
+                    refreshKnownTags()
+                }
             } catch (c: CancellationException) {
                 throw c
             } catch (err: Exception) {
@@ -312,6 +367,9 @@ fun Ao3Screen(
                     filters = state.filters,
                     expanded = state.filtersExpanded,
                     tagSuggestions = state.tagSuggestions,
+                    tagSuggestionsSource = state.tagSuggestionsSource,
+                    isLoadingTagSuggestions = state.isLoadingTagSuggestions,
+                    knownTags = state.knownTags,
                     onToggleExpanded = viewModel::toggleFiltersExpanded,
                     onUpdateFilters = viewModel::updateFilters,
                     onResetFilters = viewModel::resetFilters,

@@ -537,8 +537,15 @@ mutating methods.
 - `GET|DELETE /ao3/session`, `POST /ao3/session/{cookies,login,logout,ping,token}`,
   `POST /ao3/session/handoff`
 - `GET /ao3/cached`, `/ao3/continue`, `/ao3/search`, `/ao3/tags`,
-  `/ao3/tags/{tag}/works`, `/ao3/fandoms`, `/ao3/autocomplete`,
-  `/ao3/lists/{kind}`, `/ao3/audit`
+  `/ao3/known-tags`, `/ao3/tags/{tag}/works`, `/ao3/fandoms`,
+  `/ao3/autocomplete`, `/ao3/lists/{kind}`, `/ao3/audit`
+  - `/ao3/known-tags` queries locally persisted valid AO3 tags from the
+    standalone, shareable `ao3_known_tags.db` (`q`, `kind`, `canonical`,
+    `limit`, `offset`) with zero upstream AO3 fetches and returns
+    `{ tags, total, counts }`.
+  - `/ao3/autocomplete` and `/ao3/tags` serve locally stored Known Tags first
+    (`source: "known"`) and only fetch from AO3 when no known tags match or
+    when `live=1` / `refresh=1` is passed (`source: "ao3"`).
 - `GET /ao3/works/{id}`, `/ao3/works/{id}/chapters/{idx}`,
   `/ao3/works/{id}/comments`, `/ao3/images/{hash}`
 - `PUT|POST /ao3/works/{id}/progress` (`ao3:write`)
@@ -658,6 +665,8 @@ tokens or token hashes.
 **AO3 configuration:**
 
 - `GET|PATCH /admin/external/ao3`
+- `GET /admin/external/ao3/known-tags/export` (download shareable `ao3_known_tags.db` SQLite snapshot)
+- `POST /admin/external/ao3/known-tags/import` (merge an uploaded `ao3_known_tags.db` into the server)
 - `POST /admin/external/ao3/flaresolverr/ping`
 - `POST /admin/external/ao3/translation/ping`
 

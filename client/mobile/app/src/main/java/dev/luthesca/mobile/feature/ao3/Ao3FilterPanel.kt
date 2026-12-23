@@ -32,6 +32,7 @@ import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -43,6 +44,7 @@ import androidx.compose.material3.InputChipDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -60,7 +62,10 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.luthesca.mobile.core.network.dto.Ao3AutocompleteHitDto
+import dev.luthesca.mobile.core.network.dto.Ao3KnownTagDto
 import dev.luthesca.mobile.core.network.dto.Ao3SearchFilters
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.delay
 
 private val AO3_SORT_OPTIONS = listOf(
@@ -109,10 +114,13 @@ fun Ao3RetractableFilterMenu(
     filters: Ao3SearchFilters,
     expanded: Boolean,
     tagSuggestions: List<Ao3AutocompleteHitDto>,
+    tagSuggestionsSource: String? = null,
+    isLoadingTagSuggestions: Boolean = false,
+    knownTags: ImmutableList<Ao3KnownTagDto> = persistentListOf(),
     onToggleExpanded: () -> Unit,
     onUpdateFilters: ((Ao3SearchFilters) -> Ao3SearchFilters) -> Unit,
     onResetFilters: () -> Unit,
-    onRequestTagAutocomplete: (String) -> Unit,
+    onRequestTagAutocomplete: (String, Boolean) -> Unit,
     onApplyAndSearch: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -238,11 +246,14 @@ fun Ao3RetractableFilterMenu(
                         .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    // Include / Exclude Tag Builder with live AO3 autocomplete
+                    // Include / Exclude Tag Builder with known-tag-first autocomplete
                     TagFilterInputSection(
                         includeTags = filters.includeTags,
                         excludeTags = filters.excludeTags,
                         suggestions = tagSuggestions,
+                        suggestionsSource = tagSuggestionsSource,
+                        isLoadingSuggestions = isLoadingTagSuggestions,
+                        knownTags = knownTags,
                         onRequestAutocomplete = onRequestTagAutocomplete,
                         onAddInclude = { tag ->
                             val clean = tag.trim()
@@ -429,7 +440,10 @@ private fun TagFilterInputSection(
     includeTags: List<String>,
     excludeTags: List<String>,
     suggestions: List<Ao3AutocompleteHitDto>,
-    onRequestAutocomplete: (String) -> Unit,
+    suggestionsSource: String?,
+    isLoadingSuggestions: Boolean,
+    knownTags: ImmutableList<Ao3KnownTagDto>,
+    onRequestAutocomplete: (String, Boolean) -> Unit,
     onAddInclude: (String) -> Unit,
     onRemoveInclude: (String) -> Unit,
     onAddExclude: (String) -> Unit,
@@ -441,9 +455,9 @@ private fun TagFilterInputSection(
     LaunchedEffect(tagInput) {
         if (tagInput.trim().length >= 2) {
             delay(250)
-            onRequestAutocomplete(tagInput.trim())
+            onRequestAutocomplete(tagInput.trim(), false)
         } else {
-            onRequestAutocomplete("")
+            onRequestAutocomplete("", false)
         }
     }
 
@@ -452,6 +466,12 @@ private fun TagFilterInputSection(
         if (clean.isEmpty()) return
         if (excludeMode) onAddExclude(clean) else onAddInclude(clean)
         tagInput = ""
+    }
+
+    val trimmedInput = tagInput.trim()
+    val availableKnownTags = remember(knownTags, includeTags, excludeTags) {
+        val selected = (includeTags + excludeTags).map { it.lowercase() }.toSet()
+        knownTags.filter { it.name.isNotBlank() && it.name.lowercase() !in selected }.take(16)
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -500,7 +520,7 @@ private fun TagFilterInputSection(
             modifier = Modifier.fillMaxWidth(),
         )
 
-        if (suggestions.isNotEmpty() && tagInput.trim().length >= 2) {
+        if (trimmedInput.length >= 2 && (suggestions.isNotEmpty() || suggestionsSource == "known")) {
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 shape = RoundedCornerShape(10.dp),
@@ -531,6 +551,76 @@ private fun TagFilterInputSection(
                             )
                         }
                     }
+                    if (suggestionsSource == "known") {
+                        HorizontalDivider()
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clickable(enabled = !isLoadingSuggestions, role = Role.Button) {
+                                    onRequestAutocomplete(trimmedInput, true)
+                                }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Search,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = if (isLoadingSuggestions) {
+                                        "Searching AO3…"
+                                    } else {
+                                        "Search AO3 for “$trimmedInput”"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Text(
+                                text = "Known tags",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+        } else if (trimmedInput.isEmpty() && availableKnownTags.isNotEmpty()) {
+            Text(
+                text = "Known tags",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                items(
+                    items = availableKnownTags,
+                    key = { "known_${it.kind}_${it.name}" },
+                    contentType = { "known-tag-chip" },
+                ) { known ->
+                    SuggestionChip(
+                        onClick = { commitTag(known.name) },
+                        label = {
+                            Text(
+                                text = known.name,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                    )
                 }
             }
         }

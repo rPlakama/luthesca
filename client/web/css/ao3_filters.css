@@ -370,6 +370,43 @@
   font: var(--md-sys-typescale-body-small);
 }
 
+.ao3-ac__action {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-block-start: 4px;
+  padding: 7px 10px;
+  border-block-start: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--md-sys-shape-xs);
+  color: var(--md-sys-color-primary);
+  font: var(--md-sys-typescale-label-medium);
+  cursor: pointer;
+}
+
+.ao3-ac__action:hover {
+  background: var(--md-sys-color-surface-container-highest);
+}
+
+.ao3-ac__action-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ao3-ac__source {
+  flex: none;
+  color: var(--md-sys-color-on-surface-variant);
+  font: var(--md-sys-typescale-label-small);
+}
+
+.ao3-tag-card__meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
 /* --------------------------------------------------------------------------
    Clickable tag flow, color-coded chips, author links & "+N more" button
    -------------------------------------------------------------------------- */

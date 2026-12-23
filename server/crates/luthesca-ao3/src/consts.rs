@@ -89,6 +89,12 @@ pub const TAG_MAX_CHARS: usize = 100;
 
 /// Freshness window for cached search / list pages (30 minutes).
 pub const PAGE_CACHE_TTL_SECS: i64 = 30 * 60;
+/// Freshness window for cached AO3 media/fandom directory pages (24 hours).
+pub const DIRECTORY_CACHE_TTL_SECS: i64 = 24 * 60 * 60;
+/// Maximum upload size accepted when importing a shared `ao3_known_tags.db` (64 MiB).
+pub const KNOWN_TAGS_IMPORT_MAX_BYTES: usize = 64 * 1024 * 1024;
+/// Default standalone filename for the shareable AO3 Known Tags database.
+pub const KNOWN_TAGS_DB_FILENAME: &str = "ao3_known_tags.db";
 
 /// Default FlareSolverr loopback origin.
 pub const FLARESOLVERR_DEFAULT_URL: &str = "http://127.0.0.1:8191";

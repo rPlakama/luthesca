@@ -58,6 +58,26 @@ data class Ao3AutocompleteHitDto(
 @Serializable
 data class Ao3AutocompleteResponse(
     val items: List<Ao3AutocompleteHitDto> = emptyList(),
+    val source: String? = null,
+)
+
+@Serializable
+data class Ao3KnownTagDto(
+    val kind: String = "tag",
+    val name: String = "",
+    val canonical: Boolean = false,
+    @SerialName("canonical_name") val canonicalName: String? = null,
+    @SerialName("work_count") val workCount: Long? = null,
+    @SerialName("use_count") val useCount: Long = 1,
+    val source: String = "",
+    @SerialName("last_seen_at") val lastSeenAt: Long = 0,
+)
+
+@Serializable
+data class Ao3KnownTagsResponse(
+    val tags: List<Ao3KnownTagDto> = emptyList(),
+    val total: Int = 0,
+    val counts: Map<String, Int> = emptyMap(),
 )
 
 data class Ao3SearchFilters(

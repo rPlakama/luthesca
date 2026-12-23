@@ -331,4 +331,129 @@ async fn ao3_autocomplete_falls_back_to_local_cache_when_upstream_unreachable() 
     let items = ac.json()["items"].as_array().expect("items").clone();
     assert_eq!(items.len(), 1);
     assert_eq!(items[0]["name"], json!("Clockwork Chronicles"));
+    assert_eq!(ac.json()["source"], json!("known"));
+}
+
+#[tokio::test]
+async fn ao3_known_tags_route_serves_stored_tags_and_avoids_upstream_fetches() {
+    let app = TestApp::new().await;
+    let admin = bootstrap_admin(&app).await;
+
+    let enable = call(
+        &app,
+        authed_json(
+            Method::PATCH,
+            "/api/v1/admin/external/ao3",
+            &admin.cookie,
+            &admin.csrf,
+            &json!({ "enabled": true, "base_url": "http://127.0.0.1:1" }),
+        ),
+    )
+    .await;
+    assert_eq!(enable.status, StatusCode::OK);
+
+    let svc = app.services.ao3.service().await.expect("ao3 service");
+    // Seed a public work and a restricted work before known-tags backfill runs.
+    sqlx::query(
+        "INSERT INTO ao3_works \
+         (work_id, title, authors_json, fandoms_json, additional_tags_json, rating, language, \
+          word_count, chapter_count, restricted, fetched_at) \
+         VALUES \
+         ('92001', 'Skyline Express', '[\"AuthorP\"]', '[\"Arcane Punk\"]', '[\"Slow Burn\",\"Found Family\"]', \
+          'General Audiences', 'English', 3200, 1, 0, 1700000600), \
+         ('92002', 'Locked Vault', '[\"AuthorS\"]', '[\"Secret Fandom\"]', '[\"Secret Tag\"]', \
+          'Mature', 'English', 4000, 1, 1, 1700000601)",
+    )
+    .execute(svc.db().pool())
+    .await
+    .expect("seed works");
+
+    // GET /api/v1/ao3/known-tags returns backfilled public tags and excludes restricted tags.
+    let known = call(
+        &app,
+        get("/api/v1/ao3/known-tags?q=Slow", Some(&admin.cookie)),
+    )
+    .await;
+    assert_eq!(known.status, StatusCode::OK);
+    let kjson = known.json();
+    assert_eq!(kjson["total"], json!(1));
+    assert_eq!(kjson["tags"][0]["name"], json!("Slow Burn"));
+    assert_eq!(kjson["tags"][0]["kind"], json!("freeform"));
+    assert_eq!(kjson["counts"]["fandom"], json!(1));
+    assert_eq!(kjson["counts"]["freeform"], json!(2));
+
+    let secret = call(
+        &app,
+        get("/api/v1/ao3/known-tags?q=Secret", Some(&admin.cookie)),
+    )
+    .await;
+    assert_eq!(secret.status, StatusCode::OK);
+    assert_eq!(secret.json()["total"], json!(0));
+
+    // GET /api/v1/ao3/tags serves matching known tags locally even though base_url is unreachable.
+    let tag_search = call(&app, get("/api/v1/ao3/tags?q=Found", Some(&admin.cookie))).await;
+    assert_eq!(tag_search.status, StatusCode::OK);
+    let ts_json = tag_search.json();
+    assert_eq!(ts_json["source"], json!("known"));
+    assert_eq!(ts_json["tags"][0]["name"], json!("Found Family"));
+
+    // Admin can export the standalone shareable `ao3_known_tags.db` snapshot and
+    // another Luthesca instance can import & merge it cleanly.
+    let user = fixture_user(&app, "nonadmin_tags", "correct horse battery staple", &[]).await;
+    let denied = call(
+        &app,
+        get(
+            "/api/v1/admin/external/ao3/known-tags/export",
+            Some(&user.cookie),
+        ),
+    )
+    .await;
+    assert_eq!(denied.status, StatusCode::FORBIDDEN);
+
+    let exported = call(
+        &app,
+        get(
+            "/api/v1/admin/external/ao3/known-tags/export",
+            Some(&admin.cookie),
+        ),
+    )
+    .await;
+    assert_eq!(exported.status, StatusCode::OK);
+    assert!(exported.body.starts_with(b"SQLite format 3\0"));
+
+    // Import into a fresh second server instance.
+    let app2 = TestApp::new().await;
+    let admin2 = bootstrap_admin(&app2).await;
+    let enable2 = call(
+        &app2,
+        authed_json(
+            Method::PATCH,
+            "/api/v1/admin/external/ao3",
+            &admin2.cookie,
+            &admin2.csrf,
+            &json!({ "enabled": true, "base_url": "http://127.0.0.1:1" }),
+        ),
+    )
+    .await;
+    assert_eq!(enable2.status, StatusCode::OK);
+
+    let import_req = axum::http::Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/admin/external/ao3/known-tags/import")
+        .header(axum::http::header::COOKIE, &admin2.cookie)
+        .header("x-luthesca-csrf", &admin2.csrf)
+        .header(axum::http::header::CONTENT_TYPE, "application/vnd.sqlite3")
+        .body(axum::body::Body::from(exported.body))
+        .expect("import req");
+    let imported = call(&app2, import_req).await;
+    assert_eq!(imported.status, StatusCode::OK);
+    assert!(imported.json()["imported"].as_u64().unwrap_or(0) >= 3);
+
+    let known2 = call(
+        &app2,
+        get("/api/v1/ao3/known-tags?q=Arcane", Some(&admin2.cookie)),
+    )
+    .await;
+    assert_eq!(known2.status, StatusCode::OK);
+    assert_eq!(known2.json()["tags"][0]["name"], json!("Arcane Punk"));
 }

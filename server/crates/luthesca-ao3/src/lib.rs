@@ -28,7 +28,7 @@ pub use config::{
     normalize_optional_mirror_url,
 };
 pub use crypto::{SecretCipher, SecretString, wipe_string};
-pub use db::{Ao3Db, CheckpointMode};
+pub use db::{Ao3Db, CheckpointMode, KnownTagsDb, default_known_tags_db_path};
 pub use diag::{Ao3Diagnostics, HttpDirection, HttpErrorEvent};
 pub use error::{Ao3Error, Result};
 pub use governor::WriteAction;
@@ -53,9 +53,11 @@ pub use parser::search::{
 pub use parser::skins::LiveSkin;
 pub use parser::work::{Chapter, WorkPage};
 pub use service::{
-    Ao3Service, AutocompleteHit, BookmarkCreateRequest, CachedFacets, CachedWorkSummary,
-    CachedWorksFilter, CommentEditGuard, ContinueReadingItem, LiveListKind, LiveListPayload,
-    MirrorHealthStatus, ReadingProgress, RequestLane, TagWorksResult, unescape_ao3_tag_param,
+    Ao3Service, AutocompleteHit, AutocompleteResult, BookmarkCreateRequest, CachedFacets,
+    CachedWorkSummary, CachedWorksFilter, CommentEditGuard, ContinueReadingItem, KnownTag,
+    KnownTagsImportReport, KnownTagsPage, KnownTagsQuery, LiveListKind, LiveListPayload,
+    MirrorHealthStatus, ReadingProgress, RequestLane, TagLookupSource, TagSearchOutcome,
+    TagWorksResult, unescape_ao3_tag_param,
 };
 pub use session::{SessionPingResult, SessionState, SessionStatus, SessionTokenRefreshResult};
 pub use session_store::{SessionCookie, SessionStore, StoredSession};

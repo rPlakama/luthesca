@@ -172,6 +172,8 @@ export function createTagAutocompleteInput({
   let tags = uniqStrings(initialTags);
   let suggestions = [];
   let activeIndex = -1;
+  let lastSource = null;
+  let lastTerm = "";
   let timer = 0;
   let reqSeq = 0;
 
@@ -231,15 +233,36 @@ export function createTagAutocompleteInput({
   function closeMenu() {
     suggestions = [];
     activeIndex = -1;
+    lastSource = null;
     clear(menu);
     menu.hidden = true;
     input.setAttribute("aria-expanded", "false");
+  }
+
+  function appendLiveFetchAction(term) {
+    const action = h("li", {
+      class: "ao3-ac__action",
+      attrs: { role: "option", "aria-selected": "false" },
+      on: {
+        mousedown: (event) => {
+          event.preventDefault();
+          void fetchSuggestions(term, { live: true });
+        },
+      },
+    },
+    h("span", { class: "ao3-ac__action-label", text: `Search AO3 for “${term}”…` }),
+    h("span", { class: "ao3-ac__source", text: "Known tags" }),
+    );
+    menu.append(action);
   }
 
   function renderMenu(statusText = null) {
     clear(menu);
     if (statusText) {
       menu.append(h("li", { class: "ao3-ac__status", text: statusText }));
+      if (lastSource === "known" && lastTerm.length >= 2) {
+        appendLiveFetchAction(lastTerm);
+      }
       menu.hidden = false;
       input.setAttribute("aria-expanded", "true");
       return;
@@ -265,6 +288,9 @@ export function createTagAutocompleteInput({
       });
       menu.append(opt);
     });
+    if (lastSource === "known" && lastTerm.length >= 2) {
+      appendLiveFetchAction(lastTerm);
+    }
     menu.hidden = false;
     input.setAttribute("aria-expanded", "true");
   }
@@ -286,12 +312,15 @@ export function createTagAutocompleteInput({
     onChange?.(tags.slice());
   }
 
-  async function fetchSuggestions(term) {
+  async function fetchSuggestions(term, { live = false } = {}) {
     const seq = ++reqSeq;
-    renderMenu("Searching tags…");
+    lastTerm = term;
+    if (live) lastSource = null;
+    renderMenu(live ? "Fetching tags from AO3…" : "Searching tags…");
     try {
-      const raw = await api.ao3.autocomplete(kind, term, { signal });
+      const raw = await api.ao3.autocomplete(kind, term, { signal, live });
       if (seq !== reqSeq) return;
+      lastSource = raw?.source ?? (live ? "ao3" : null);
       const list = Array.isArray(raw) ? raw : (raw?.items ?? raw?.results ?? raw?.suggestions ?? raw?.tags ?? []);
       const existing = new Set(tags.map((t) => t.toLowerCase()));
       suggestions = list

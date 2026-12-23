@@ -15,7 +15,8 @@ import { api } from "../api.js";
 import { badge, button, clear, emptyState, errorState, formatCount, formatTime, h, svg } from "./ui.js";
 import { ao3ErrorText, normalizeAo3Work, normalizeSession, renderSessionBanner, runAo3Ping } from "./ao3_session.js";
 import { openTranslateSettingsDialog } from "./ao3_translate.js";
-import { renderAo3WorkCard, tagHref } from "./ao3_cards.js";
+import { renderAo3WorkCard } from "./ao3_cards.js";
+import { renderFandomsTab } from "./ao3_known_tags.js";
 import {
   AO3_LANGUAGES,
   CATEGORY_OPTIONS,
@@ -29,15 +30,9 @@ import {
 const TABS = [
   { id: "cached", label: "Cached Library", icon: "library" },
   { id: "search", label: "Search & Browse", icon: "search" },
-  { id: "fandoms", label: "Fandoms & Tags", icon: "filter" },
+  { id: "fandoms", label: "Known Tags & Fandoms", icon: "filter" },
   { id: "lists", label: "My Lists", icon: "bookmark" },
   { id: "audit", label: "Audit Log", icon: "history" },
-];
-
-const MEDIA_OPTIONS = [
-  "Anime & Manga", "Books & Literature", "Cartoons & Comics & Graphic Novels",
-  "Celebrities & Real People", "Movies", "Music & Bands", "Other Media",
-  "Theater", "TV Shows", "Video Games", "Uncategorized Fandoms",
 ];
 
 const LIST_KINDS = [
@@ -250,7 +245,7 @@ export async function renderAo3(ctx) {
     clear(panel);
     if (activeTab === "cached") return renderCachedTab();
     if (activeTab === "search") return renderSearchTab();
-    if (activeTab === "fandoms") return renderFandomsTab();
+    if (activeTab === "fandoms") return renderFandomsTab(panel, ctx);
     if (activeTab === "lists") return renderListsTab();
     if (activeTab === "audit") return renderAuditTab();
   }
@@ -582,91 +577,6 @@ export async function renderAo3(ctx) {
         icon: "search",
       }));
     }
-  }
-
-  /* ---- 3. Fandoms & Tags (links directly to /ao3/tags/:tag) ---- */
-  async function renderFandomsTab() {
-    const mediumSelect = h("select", { class: "select-field", attrs: { "aria-label": "Medium" } });
-    for (const medium of MEDIA_OPTIONS) mediumSelect.append(h("option", { value: medium, text: medium }));
-
-    const tagSearchInput = h("input", {
-      class: "text-field",
-      type: "search",
-      attrs: { placeholder: "Search tags by name…" },
-    });
-    const tagSearchForm = h("form", { class: "ao3-toolbar" },
-      tagSearchInput,
-      button("Search tags", { variant: "tonal", icon: "search", type: "submit" }),
-    );
-    const outWrap = h("div", { class: "ao3-tag-grid" });
-
-    panel.append(
-      h("div", { class: "settings-card stack" },
-        h("div", { class: "ao3-form-grid" },
-          makeField("Browse fandoms by medium", mediumSelect),
-          makeField("Or search tags", tagSearchForm),
-        ),
-      ),
-      outWrap,
-    );
-
-    async function loadFandoms() {
-      clear(outWrap);
-      outWrap.append(h("p", { class: "muted", text: `Loading ${mediumSelect.value} fandoms…` }));
-      try {
-        const raw = await api.ao3.fandoms(mediumSelect.value, { signal: ctx.signal });
-        renderTagEntries(extractList(raw, ["fandoms", "tags", "items"]), "No fandoms returned for this category.");
-      } catch (error) {
-        if (error?.name === "AbortError") return;
-        clear(outWrap);
-        outWrap.append(errorState({ title: "Could not load fandoms", text: ao3ErrorText(error), onRetry: () => loadFandoms() }));
-      }
-    }
-
-    async function loadTags(term) {
-      clear(outWrap);
-      outWrap.append(h("p", { class: "muted", text: "Searching AO3 tags…" }));
-      try {
-        const raw = await api.ao3.tags({ q: term }, { signal: ctx.signal });
-        renderTagEntries(extractList(raw, ["tags", "items", "results"]), "No matching AO3 tags found.");
-      } catch (error) {
-        if (error?.name === "AbortError") return;
-        clear(outWrap);
-        outWrap.append(errorState({ title: "Could not search tags", text: ao3ErrorText(error), onRetry: () => loadTags(term) }));
-      }
-    }
-
-    function renderTagEntries(items, emptyMsg) {
-      clear(outWrap);
-      if (items.length === 0) {
-        outWrap.append(emptyState({ title: emptyMsg, icon: "filter" }));
-        return;
-      }
-      for (const entry of items) {
-        const name = typeof entry === "string" ? entry : String(entry?.name ?? entry?.tag ?? "");
-        if (!name) continue;
-        const count = typeof entry === "object" ? (entry?.count ?? entry?.work_count ?? null) : null;
-        outWrap.append(
-          h("a", {
-            class: "ao3-tag-card",
-            attrs: { href: tagHref(name), "data-nav-link": "" },
-          },
-          h("span", { class: "ao3-tag-card__name", text: name }),
-          count !== null ? h("span", { class: "muted", text: `${formatCount(count)} works` }) : null,
-          ),
-        );
-      }
-    }
-
-    mediumSelect.addEventListener("change", () => void loadFandoms());
-    tagSearchForm.addEventListener("submit", (event) => {
-      event.preventDefault();
-      const term = tagSearchInput.value.trim();
-      if (term) void loadTags(term);
-      else void loadFandoms();
-    });
-
-    await loadFandoms();
   }
 
   /* ---- 4. My Lists ---- */

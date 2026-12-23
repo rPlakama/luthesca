@@ -3,6 +3,9 @@
 mod author_api;
 mod browse;
 mod handoff;
+mod known_tags;
+mod known_tags_harvest;
+mod lists_api;
 mod mirrors;
 mod progress_api;
 mod session_api;
@@ -18,12 +21,12 @@ use std::sync::Arc;
 
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{Mutex as AsyncMutex, OnceCell};
 
 use crate::client::{Ao3Client, ErrorSink, Response};
 use crate::config::Ao3Config;
 use crate::crypto::SecretCipher;
-use crate::db::{Ao3Db, CheckpointMode};
+use crate::db::{Ao3Db, CheckpointMode, KnownTagsDb, default_known_tags_db_path};
 use crate::diag::{Ao3Diagnostics, HttpErrorEvent, list_http_errors, record_http_error};
 use crate::error::{Ao3Error, Result};
 use crate::governor::WriteGovernor;
@@ -32,9 +35,12 @@ use crate::solver::{SolverDiagnostics, SolverGate, SolverMode, SolverStatus};
 use crate::time::now_secs;
 use crate::translate::jobs::TranslationRunner;
 
-pub use browse::{
-    AutocompleteHit, LiveListKind, LiveListPayload, TagWorksResult, unescape_ao3_tag_param,
+pub use browse::{AutocompleteHit, TagSearchOutcome, TagWorksResult, unescape_ao3_tag_param};
+pub use known_tags::{
+    AutocompleteResult, KnownTag, KnownTagsImportReport, KnownTagsPage, KnownTagsQuery,
+    TagLookupSource,
 };
+pub use lists_api::{LiveListKind, LiveListPayload};
 pub use mirrors::{MirrorHealthStatus, RequestLane};
 pub use works_db::{CachedFacets, CachedWorksFilter};
 pub use writes_api::{BookmarkCreateRequest, CommentEditGuard};
@@ -89,6 +95,7 @@ pub struct CachedWorkSummary {
 /// governor, image cache, and translation jobs.
 pub struct Ao3Service {
     db: Ao3Db,
+    known_tags_db: KnownTagsDb,
     cipher: Arc<dyn SecretCipher>,
     config: RwLock<Ao3Config>,
     governor: WriteGovernor,
@@ -101,21 +108,46 @@ pub struct Ao3Service {
     solver_cache: parking_lot::Mutex<Option<solver_fetch::CachedSolver>>,
     translation: TranslationRunner,
     error_sink: ErrorSink,
+    known_tags_backfilled: OnceCell<()>,
 }
 
 impl Ao3Service {
-    /// Opens `ao3.db` and initializes `Ao3Service`.
+    /// Opens `ao3.db` and its sibling shareable `ao3_known_tags.db` and
+    /// initializes `Ao3Service`.
     pub async fn open(
         db_path: &Path,
         config: Ao3Config,
         cipher: Arc<dyn SecretCipher>,
     ) -> Result<Self> {
-        let db = Ao3Db::open(db_path).await?;
-        Self::from_db(db, config, cipher)
+        let known_tags_path = default_known_tags_db_path(db_path);
+        Self::open_with_known_tags_db(db_path, &known_tags_path, config, cipher).await
     }
 
-    pub(crate) fn from_db(
+    /// Opens `ao3.db` alongside an explicit `ao3_known_tags.db` path.
+    pub async fn open_with_known_tags_db(
+        db_path: &Path,
+        known_tags_db_path: &Path,
+        config: Ao3Config,
+        cipher: Arc<dyn SecretCipher>,
+    ) -> Result<Self> {
+        let db = Ao3Db::open(db_path).await?;
+        let known_tags_db = KnownTagsDb::open(known_tags_db_path).await?;
+        Self::from_dbs(db, known_tags_db, config, cipher)
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn from_db(
         db: Ao3Db,
+        config: Ao3Config,
+        cipher: Arc<dyn SecretCipher>,
+    ) -> Result<Self> {
+        let known_tags_db = KnownTagsDb::open_in_memory().await?;
+        Self::from_dbs(db, known_tags_db, config, cipher)
+    }
+
+    pub(crate) fn from_dbs(
+        db: Ao3Db,
+        known_tags_db: KnownTagsDb,
         config: Ao3Config,
         cipher: Arc<dyn SecretCipher>,
     ) -> Result<Self> {
@@ -137,6 +169,7 @@ impl Ao3Service {
         let governor = WriteGovernor::new(config.min_spacing());
         Ok(Self {
             db,
+            known_tags_db,
             cipher,
             config: RwLock::new(config),
             governor,
@@ -149,11 +182,16 @@ impl Ao3Service {
             solver_cache: parking_lot::Mutex::new(None),
             translation: TranslationRunner::new(),
             error_sink,
+            known_tags_backfilled: OnceCell::new(),
         })
     }
 
     pub fn db(&self) -> &Ao3Db {
         &self.db
+    }
+
+    pub fn known_tags_db(&self) -> &KnownTagsDb {
+        &self.known_tags_db
     }
 
     /// Returns a persistent store for WebView-handoff AO3 session state.
@@ -166,6 +204,16 @@ impl Ao3Service {
 
     pub async fn checkpoint(&self, mode: CheckpointMode) -> Result<(i64, i64, i64)> {
         self.db.checkpoint(mode).await
+    }
+
+    pub async fn checkpoint_known_tags(&self, mode: CheckpointMode) -> Result<(i64, i64, i64)> {
+        self.known_tags_db.checkpoint(mode).await
+    }
+
+    /// Exports a compacted, self-contained `ao3_known_tags.db` SQLite snapshot.
+    pub async fn export_known_tags_db(&self) -> Result<Vec<u8>> {
+        self.ensure_known_tags_backfilled().await;
+        self.known_tags_db.export_snapshot_bytes().await
     }
 
     pub fn config(&self) -> Ao3Config {

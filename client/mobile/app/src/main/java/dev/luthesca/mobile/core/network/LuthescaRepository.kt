@@ -2,7 +2,7 @@ package dev.luthesca.mobile.core.network
 
 import dev.luthesca.mobile.core.download.WorkDownloadStore
 import dev.luthesca.mobile.core.network.dto.Ao3ActionResponse
-import dev.luthesca.mobile.core.network.dto.Ao3AutocompleteHitDto
+import dev.luthesca.mobile.core.network.dto.Ao3AutocompleteResponse
 import dev.luthesca.mobile.core.network.dto.Ao3BookmarkMutationResponse
 import dev.luthesca.mobile.core.network.dto.Ao3BookmarkRequest
 import dev.luthesca.mobile.core.network.dto.Ao3CachedWorksResponse
@@ -12,6 +12,7 @@ import dev.luthesca.mobile.core.network.dto.Ao3CommentsResponse
 import dev.luthesca.mobile.core.network.dto.Ao3ContinueItemDto
 import dev.luthesca.mobile.core.network.dto.Ao3ContinueResponse
 import dev.luthesca.mobile.core.network.dto.Ao3CookieImportRequest
+import dev.luthesca.mobile.core.network.dto.Ao3KnownTagsResponse
 import dev.luthesca.mobile.core.network.dto.Ao3LoginRequest
 import dev.luthesca.mobile.core.network.dto.Ao3ProgressUpdateRequest
 import dev.luthesca.mobile.core.network.dto.Ao3SearchFilters
@@ -521,11 +522,29 @@ class LuthescaRepository @Inject constructor(
         page = page,
     )
 
-    suspend fun ao3Autocomplete(kind: String = "tag", term: String): List<Ao3AutocompleteHitDto> {
+    suspend fun ao3Autocomplete(
+        kind: String = "tag",
+        term: String,
+        live: Boolean = false,
+    ): Ao3AutocompleteResponse {
         val trimmed = term.trim()
-        if (trimmed.length < 2) return emptyList()
-        return runCatching { api.ao3Autocomplete(kind = kind, term = trimmed).items }.getOrDefault(emptyList())
+        if (trimmed.length < 2) return Ao3AutocompleteResponse()
+        return runCatching {
+            api.ao3Autocomplete(kind = kind, term = trimmed, live = if (live) 1 else null)
+        }.getOrDefault(Ao3AutocompleteResponse())
     }
+
+    suspend fun ao3KnownTags(
+        query: String? = null,
+        kind: String? = null,
+        limit: Int = 40,
+    ): Ao3KnownTagsResponse = runCatching {
+        api.ao3KnownTags(
+            query = query?.trim()?.takeIf { it.isNotEmpty() },
+            kind = kind?.trim()?.takeIf { it.isNotEmpty() },
+            limit = limit,
+        )
+    }.getOrDefault(Ao3KnownTagsResponse())
 
     suspend fun ao3WorkDetail(workId: String, forceRefresh: Boolean = false): Ao3WorkDetailResponse =
         rustBackend.cachedJson(

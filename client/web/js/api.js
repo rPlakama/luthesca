@@ -177,9 +177,18 @@ export async function request(path, options = {}) {
   let body;
   if (options.body !== undefined && options.body !== null) {
     if (
-      typeof FormData !== "undefined" && options.body instanceof FormData
+      (typeof FormData !== "undefined" && options.body instanceof FormData) ||
+      (typeof Blob !== "undefined" && options.body instanceof Blob) ||
+      options.body instanceof ArrayBuffer ||
+      ArrayBuffer.isView(options.body)
     ) {
       body = options.body;
+      if (
+        !(typeof FormData !== "undefined" && options.body instanceof FormData) &&
+        !headers["Content-Type"]
+      ) {
+        headers["Content-Type"] = "application/octet-stream";
+      }
     } else if (typeof options.body === "string") {
       body = options.body;
       if (!headers["Content-Type"]) headers["Content-Type"] = "text/plain; charset=utf-8";
@@ -293,6 +302,13 @@ export const admin = {
         ...options,
         method: "POST",
         body: payload,
+      }),
+      knownTagsExportUrl: () => apiUrl("/admin/external/ao3/known-tags/export").toString(),
+      importKnownTags: (file, options = {}) => requestData("/admin/external/ao3/known-tags/import", {
+        ...options,
+        method: "POST",
+        body: file,
+        headers: { "Content-Type": "application/vnd.sqlite3" },
       }),
     },
   },
