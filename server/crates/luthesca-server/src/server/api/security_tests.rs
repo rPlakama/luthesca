@@ -152,22 +152,22 @@ pub(super) async fn insert_library_and_work(state: &AppState) {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn request_scheme_prefers_trusted_forwarded_proto() {
+fn trusted_forwarded_proto_requires_trust_proxy() {
     use axum::http::{HeaderMap, HeaderValue};
     let mut headers = HeaderMap::new();
     headers.insert("x-forwarded-proto", HeaderValue::from_static("https, http"));
     assert_eq!(
-        middleware::request_scheme(&headers, "http://127.0.0.1:8099", true),
-        "https"
+        middleware::trusted_forwarded_proto(&headers, true),
+        Some("https")
     );
     assert_eq!(
-        middleware::request_scheme(&headers, "http://127.0.0.1:8099", false),
-        "http",
+        middleware::trusted_forwarded_proto(&headers, false),
+        None,
         "untrusted X-Forwarded-Proto is ignored"
     );
     assert_eq!(
-        middleware::request_scheme(&HeaderMap::new(), "https://luthesca.example.test", true),
-        "https"
+        middleware::trusted_forwarded_proto(&HeaderMap::new(), true),
+        None
     );
 }
 

@@ -1,6 +1,9 @@
 //! API-key authentication, scopes, policy and management endpoints.
 
 mod admin;
+#[cfg(test)]
+#[path = "auth_flow_tests.rs"]
+mod auth_flow_tests;
 pub mod docs;
 mod keys;
 #[cfg(test)]

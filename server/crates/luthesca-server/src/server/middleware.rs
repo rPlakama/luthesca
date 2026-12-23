@@ -17,6 +17,10 @@
 //!     query fallback is accepted exclusively on the progress endpoints
 //!     (`/api/v1/progress/{work_id}` and `/api/v1/ao3/works/{id}/progress`), so
 //!     no other mutation can carry its CSRF token in a URL.
+//!   - `POST /api/v1/auth/login` is exempt from the cookie-bearing CSRF check
+//!     (it still passes the Origin / `Sec-Fetch-Site` guard): a browser may
+//!     legitimately sign in while holding a still-valid session cookie from an
+//!     older tab or another account, and that tab has no CSRF token for it.
 //!
 //!   Requests without browser fetch metadata are non-browser clients (the
 //!   reference allows them) but still cannot mutate another account's session:
@@ -140,19 +144,22 @@ pub async fn guard_mutations(
         let token = token.to_owned();
         match auth::load_session(&state, &token).await {
             Ok(Some(session)) => {
-                match session.csrf_secret(&state.key) {
-                    Ok(expected) => {
-                        let provided = csrf_token_from_request(
-                            request.headers(),
-                            request.uri().query(),
-                            request.uri().path(),
-                        );
-                        if !constant_time_eq(provided.as_bytes(), expected.expose().as_bytes()) {
-                            trace_rejection("csrf", "mismatch");
-                            return ApiError::CsrfRejected.into_response();
+                if !path_skips_session_csrf(request.uri().path()) {
+                    match session.csrf_secret(&state.key) {
+                        Ok(expected) => {
+                            let provided = csrf_token_from_request(
+                                request.headers(),
+                                request.uri().query(),
+                                request.uri().path(),
+                            );
+                            if !constant_time_eq(provided.as_bytes(), expected.expose().as_bytes())
+                            {
+                                trace_rejection("csrf", "mismatch");
+                                return ApiError::CsrfRejected.into_response();
+                            }
                         }
+                        Err(error) => return error.into_response(),
                     }
-                    Err(error) => return error.into_response(),
                 }
                 request.extensions_mut().insert(session);
             }
@@ -195,17 +202,18 @@ fn request_origin_allowed(headers: &HeaderMap, base_url: &str, trust_proxy: bool
         origin.trim(),
         host,
         base_url,
-        request_scheme(headers, base_url, trust_proxy),
+        trusted_forwarded_proto(headers, trust_proxy),
     )
 }
 
-/// The scheme the browser used to reach this deployment: the trusted reverse
-/// proxy's `X-Forwarded-Proto` when enabled, else the configured base URL.
-pub(crate) fn request_scheme(
+/// The browser-facing scheme reported by a trusted reverse proxy, if any.
+///
+/// `X-Forwarded-Proto` is ignored unless `server.trust_proxy` is enabled; a
+/// direct client could otherwise spoof it.
+pub(crate) fn trusted_forwarded_proto(
     headers: &HeaderMap,
-    base_url: &str,
     trust_proxy: bool,
-) -> &'static str {
+) -> Option<&'static str> {
     if trust_proxy
         && let Some(proto) = headers
             .get("x-forwarded-proto")
@@ -213,35 +221,60 @@ pub(crate) fn request_scheme(
     {
         let proto = proto.split(',').next().unwrap_or("").trim();
         if proto.eq_ignore_ascii_case("https") {
-            return "https";
+            return Some("https");
         }
         if proto.eq_ignore_ascii_case("http") {
-            return "http";
+            return Some("http");
         }
     }
-    split_origin(base_url).map_or("http", |(scheme, _)| scheme)
+    None
 }
 
 /// Compares one `Origin` against the configured public origin and `Host`.
 ///
-/// The `Host` fallback is scheme-strict: the origin scheme must equal
-/// `request_scheme`, so a plain-`http` page can never satisfy the guard for an
-/// `https` deployment (or vice versa) merely by matching the authority.
-fn origin_allowed(origin: &str, host: Option<&str>, base_url: &str, request_scheme: &str) -> bool {
+/// Scheme handling:
+/// * when a trusted proxy reports `X-Forwarded-Proto`, the origin scheme must
+///   match it;
+/// * when the origin authority matches `server.base_url`, the origin scheme
+///   must match the configured base-URL scheme (an `http` page can never
+///   satisfy an `https` deployment for the same public authority, or vice
+///   versa);
+/// * when only the request `Host` matches (LAN IP or reverse-proxy hostname
+///   while `base_url` names another authority, e.g. the loopback default), the
+///   same-authority match is accepted so valid self-hosted deployments are not
+///   locked out by a scheme the operator never configured for that host.
+fn origin_allowed(
+    origin: &str,
+    host: Option<&str>,
+    base_url: &str,
+    forwarded_proto: Option<&str>,
+) -> bool {
     if origin.is_empty() || origin.eq_ignore_ascii_case("null") {
         return false;
     }
     let Some((scheme, authority)) = split_origin(origin) else {
         return false;
     };
-    if let Some((base_scheme, base_authority)) = split_origin(base_url)
-        && scheme.eq_ignore_ascii_case(base_scheme)
-        && authority_matches_authority(authority, base_authority)
-    {
-        return true;
+    let base = split_origin(base_url);
+    let base_match = base
+        .is_some_and(|(_, base_authority)| authority_matches_authority(authority, base_authority));
+    let host_match = host.is_some_and(|host| authority_matches_host(authority, host));
+    if !base_match && !host_match {
+        return false;
     }
-    scheme.eq_ignore_ascii_case(request_scheme)
-        && host.is_some_and(|host| authority_matches_host(authority, host))
+    if let Some(proto) = forwarded_proto {
+        return scheme.eq_ignore_ascii_case(proto);
+    }
+    if base_match {
+        return base.is_none_or(|(base_scheme, _)| scheme.eq_ignore_ascii_case(base_scheme));
+    }
+    true
+}
+
+/// Whether a mutating path skips the cookie-bearing per-session CSRF check
+/// while still passing the Origin / `Sec-Fetch-Site` guard.
+fn path_skips_session_csrf(path: &str) -> bool {
+    path == "/api/v1/auth/login"
 }
 
 /// Splits an absolute `http(s)://authority[/path]` value.
@@ -540,57 +573,81 @@ mod tests {
             "http://127.0.0.1:8099",
             host,
             "http://127.0.0.1:8099",
-            "http"
+            None
         ));
         assert!(origin_allowed(
             "https://ao3.example.test",
             Some("ao3.example.test"),
             "https://ao3.example.test",
-            "https"
+            None
         ));
         assert!(origin_allowed(
             "https://ao3.example.test:443",
             Some("ao3.example.test"),
             "https://ao3.example.test",
-            "https"
+            None
         ));
+        // Host-only matches (base_url names another authority, e.g. loopback
+        // default or public HTTPS origin while reached over LAN HTTP) stay
+        // valid without a trusted proxy scheme hint. This is the common
+        // self-hosted deployment that must never be locked out.
         assert!(origin_allowed(
             "http://192.0.2.10:8088",
             Some("192.0.2.10:8088"),
             "https://luthesca.example.test",
-            "http"
+            None
+        ));
+        assert!(origin_allowed(
+            "https://luthesca.example.test",
+            Some("luthesca.example.test"),
+            "http://127.0.0.1:8088",
+            None
         ));
         assert!(!origin_allowed(
             "https://evil.example",
             host,
             "http://127.0.0.1:8099",
-            "http"
+            None
         ));
-        assert!(!origin_allowed(
-            "null",
-            host,
-            "http://127.0.0.1:8099",
-            "http"
-        ));
-        assert!(!origin_allowed("", host, "http://127.0.0.1:8099", "http"));
+        assert!(!origin_allowed("null", host, "http://127.0.0.1:8099", None));
+        assert!(!origin_allowed("", host, "http://127.0.0.1:8099", None));
         assert!(!origin_allowed(
             "http://127.0.0.1:8099",
             None,
             "https://luthesca.example.test",
-            "https"
+            None
         ));
-        // Scheme mismatches are rejected even when the authority matches Host.
+        // Configured base_url authority keeps scheme strict.
         assert!(!origin_allowed(
             "http://192.0.2.10:8088",
             Some("192.0.2.10:8088"),
-            "https://luthesca.example.test",
-            "https"
+            "https://192.0.2.10:8088",
+            None
         ));
         assert!(!origin_allowed(
             "https://192.0.2.10:8088",
             Some("192.0.2.10:8088"),
             "http://192.0.2.10:8088",
-            "http"
+            None
+        ));
+        // A trusted reverse proxy's reported scheme is authoritative.
+        assert!(origin_allowed(
+            "https://192.0.2.10:8088",
+            Some("192.0.2.10:8088"),
+            "http://127.0.0.1:8088",
+            Some("https")
+        ));
+        assert!(!origin_allowed(
+            "http://192.0.2.10:8088",
+            Some("192.0.2.10:8088"),
+            "http://127.0.0.1:8088",
+            Some("https")
+        ));
+        assert!(!origin_allowed(
+            "https://192.0.2.10:8088",
+            Some("192.0.2.10:8088"),
+            "https://192.0.2.10:8088",
+            Some("http")
         ));
     }
 
@@ -601,6 +658,20 @@ mod tests {
         assert!(!is_session_token(&valid[..63]));
         assert!(!is_session_token(&format!("{}g", "a".repeat(63))));
         assert!(!is_session_token(""));
+    }
+
+    #[test]
+    fn only_login_skips_the_cookie_csrf_check() {
+        assert!(path_skips_session_csrf("/api/v1/auth/login"));
+        for path in [
+            "/api/v1/auth/logout",
+            "/api/v1/auth/register",
+            "/api/v1/setup",
+            "/api/v1/prefs",
+            "/api/v1/auth/login/extra",
+        ] {
+            assert!(!path_skips_session_csrf(path), "{path}");
+        }
     }
 
     #[test]

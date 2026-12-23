@@ -207,6 +207,29 @@ There is **no password recovery flow** by design: the server never stores a
 password it could hand back. An administrator resets a forgotten password
 from the admin console.
 
+### Recovering a locked-out administrator
+
+`POST /api/v1/auth/login` deliberately returns the same `401 unauthorized`
+for a disabled account as for a wrong password, so a disabled account cannot
+be probed from the sign-in form (the web page says *Invalid username or
+password*; a disabled state is never exposed as `403`). The admin API also
+refuses to disable or demote the last active administrator.
+
+If the only administrator was disabled, demoted or restored from a bad
+backup outside the API, recover from the host:
+
+```sh
+luthesca-server --config /etc/luthesca/env.yaml --recover-admin rPlakama
+```
+
+The command re-enables and re-promotes the named account (case-insensitive),
+revokes its sessions, checkpoints `library.db` and exits without serving
+HTTP. It does **not** reset the password; sign in with the existing
+credentials. It is safe to run while the server is running (the recovered
+account works on the next sign-in) or while it is stopped; with the NixOS
+module, invoke the built binary as the service user (or stop the unit first
+if your storage backend requires exclusive access).
+
 ## Self-service registration
 
 Registration is **off by default**. Opt in explicitly:
@@ -790,7 +813,9 @@ like `SIGTERM` (graceful shutdown), not as a rescan trigger.
   usernames still run a dummy verify to avoid user-enumeration timing.
 - **Sessions:** `HttpOnly; SameSite=Lax; Secure` cookies, a CSRF token
   (`X-Luthesca-CSRF`), `Origin`/`Sec-Fetch-Site` checks on state-changing
-  requests, and a per-IP/username login rate limit.
+  requests, and a per-IP/username login rate limit. `POST /auth/login` skips
+  only the cookie-bound CSRF check so a stale tab can sign in/switch accounts;
+  it still passes the full `Origin`/`Sec-Fetch-Site` guard.
 - **Self-service registration:** **off by default** (`security.allow_registration`).
   When enabled, sign-ups are same-origin only, per-IP rate limited, and every
   new account is role `user` with no library access until an administrator
@@ -840,6 +865,8 @@ like `SIGTERM` (graceful shutdown), not as a rescan trigger.
 | `/setup` returns 404/410 | first admin already exists | expected; sign in at `/login`, use Admin → Accounts |
 | login rate limited | too many attempts in the sliding window | wait out `login_rate_limit_per_min`; check for a brute-force source |
 | session cookie missing / login loop behind a proxy | `trust_proxy`/`cookie_secure`/`base_url` misconfigured | set the public `base_url`, `trust_proxy: true` only behind your proxy, ideally TLS |
+| sign-in fails with "This account is disabled" on an admin account (old web build) or "The server rejected this page's origin" | the login `POST` was rejected with `403 cross_origin_blocked` or `csrf_rejected`; that message was a mis-mapped 403, **not** a disabled account. Genuinely disabled accounts return `401` ("Invalid username or password") | update the server/web build; align `server.base_url` with the URL opened in the browser, set `trust_proxy: true` only behind a reverse proxy that forwards `X-Forwarded-Proto`/`Host`, and reload to refresh the CSRF token |
+| only administrator disabled / demoted (locked out) | account state changed outside the admin API (direct SQLite edit, restored backup, old binary) | `luthesca-server --config <env.yaml> --recover-admin <username>` (see "Recovering a locked-out administrator") |
 | port already in use | another service or a second instance | change `server.port`; never run two instances against one data dir |
 | UI shows stale assets after upgrade | content-hashed immutable assets plus cached old shell | hard refresh once; assets are hash-addressed and safe to cache |
 | `systemctl stop` takes long | draining 15 s and checkpointing a large WAL | wait; `TimeoutStopSec=30`; an external poweroff still recovers consistently |

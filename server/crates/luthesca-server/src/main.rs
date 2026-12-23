@@ -59,7 +59,7 @@ use std::future::IntoFuture;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use axum::Router;
 use luthesca_server::config::Config;
 use luthesca_server::crypto::SecretKey;
@@ -96,6 +96,9 @@ async fn main() -> std::process::ExitCode {
 /// Full startup, HTTP serving and signal lifecycle.
 async fn run() -> Result<()> {
     let config = Arc::new(Config::load().context("failed to load env.yaml")?);
+    if let Some(username) = recover_admin_arg() {
+        return recover_admin(&config, &username).await;
+    }
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
         rev = env!("LUTHESCA_GIT_REV"),
@@ -501,7 +504,10 @@ fn meta_arguments() -> Option<std::process::ExitCode> {
                     "luthesca-server {}\n\nUSAGE:\n    luthesca-server [--config <env.yaml>]\n\n\
                      OPTIONS:\n    -h, --help       Print this help\n    \
                      -V, --version    Print the version\n    \
-                     --config <path>  Load the typed env.yaml configuration",
+                     --config <path>  Load the typed env.yaml configuration\n    \
+                     --recover-admin <username>\n                     \
+                     Re-enable and re-promote an administrator account, revoke its\n                     \
+                     sessions, then exit (lockout recovery; uses --config/env discovery)",
                     env!("CARGO_PKG_VERSION")
                 );
                 return Some(std::process::ExitCode::SUCCESS);
@@ -514,6 +520,52 @@ fn meta_arguments() -> Option<std::process::ExitCode> {
         }
     }
     None
+}
+
+/// Extracts `--recover-admin <username>` / `--recover-admin=<username>`.
+fn recover_admin_arg() -> Option<String> {
+    let mut arguments = std::env::args().skip(1);
+    while let Some(argument) = arguments.next() {
+        if argument == "--recover-admin" {
+            return Some(arguments.next().unwrap_or_default());
+        }
+        if let Some(username) = argument.strip_prefix("--recover-admin=") {
+            return Some(username.to_owned());
+        }
+    }
+    None
+}
+
+/// Re-enables an administrator account and exits without serving HTTP.
+///
+/// This is the escape hatch for the only-admin lockout case: the normal admin
+/// API refuses to demote or deactivate the last active administrator, so a
+/// locked database (direct edit, restored backup, old binary) needs an offline
+/// recovery path. It does not reset the password; the recovered operator signs
+/// in with the existing credentials after their sessions are revoked.
+async fn recover_admin(config: &Arc<Config>, username: &str) -> Result<()> {
+    let username = username.trim();
+    if username.is_empty() {
+        bail!("--recover-admin requires an account username");
+    }
+    prepare_directories(config)?;
+    let databases = Databases::open_with_durability(db_paths(config), durability(config))
+        .await
+        .context("failed to open the SQLite databases")?;
+    let recovered = luthesca_server::server::admin::recover_admin_account(&databases, username)
+        .await
+        .context("failed to recover the administrator account")?;
+    if !recovered {
+        bail!("no account named `{username}` exists in the library database");
+    }
+    sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+        .execute(&databases.library_write)
+        .await
+        .context("failed to checkpoint library.db after recovery")?;
+    println!(
+        "Recovered administrator account `{username}`: role=admin, active=1, sessions revoked."
+    );
+    Ok(())
 }
 
 /// Hidden integration-test hooks; compiled into debug builds only.

@@ -39,9 +39,11 @@ use axum::routing::{get, post};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::db::Databases;
+
 use super::auth::Admin;
 use super::events::CheckpointNotice;
-use super::services::Services;
+use super::services::{Services, now_ms};
 use super::{ApiError, AppState};
 use scan::ScanAccepted;
 
@@ -315,6 +317,44 @@ async fn diagnostics(
 /// File size in bytes (`0` when the path does not exist).
 fn file_size(path: &std::path::Path) -> u64 {
     std::fs::metadata(path).map_or(0, |metadata| metadata.len())
+}
+
+/// Offline lockout recovery used by `luthesca-server --recover-admin <name>`.
+///
+/// The admin API refuses to demote or deactivate the last active administrator,
+/// so this path only matters when the database was edited directly or restored
+/// in a locked state. It re-enables and re-promotes the named account
+/// (case-insensitively) and revokes its sessions so a fresh sign-in is
+/// required. Returns `Ok(false)` when no account has that username.
+pub async fn recover_admin_account(
+    databases: &Databases,
+    username: &str,
+) -> Result<bool, sqlx::Error> {
+    let username = username.trim();
+    if username.is_empty() {
+        return Ok(false);
+    }
+    let mut transaction = databases.library_write.begin().await?;
+    let account_id: Option<String> =
+        sqlx::query_scalar("SELECT id FROM accounts WHERE username = ?1 COLLATE NOCASE")
+            .bind(username)
+            .fetch_optional(&mut *transaction)
+            .await?;
+    let Some(account_id) = account_id else {
+        return Ok(false);
+    };
+    sqlx::query("UPDATE accounts SET role = 'admin', is_active = 1, updated_at = ?1 WHERE id = ?2")
+        .bind(now_ms())
+        .bind(&account_id)
+        .execute(&mut *transaction)
+        .await?;
+    sqlx::query("DELETE FROM sessions WHERE account_id = ?1")
+        .bind(&account_id)
+        .execute(&mut *transaction)
+        .await?;
+    transaction.commit().await?;
+    databases.bump_write_epoch();
+    Ok(true)
 }
 
 #[cfg(test)]

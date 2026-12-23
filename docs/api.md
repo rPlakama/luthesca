@@ -91,7 +91,10 @@ A Bearer key is accepted only when all of the following hold:
   cookie is rejected with `400 invalid_request` (even if the cookie is stale).
   Do not send browser cookies alongside a Bearer token.
 - Browser session requests keep the existing cookie + `X-Luthesca-CSRF` +
-  same-origin protections unchanged.
+  same-origin protections unchanged. `POST /api/v1/auth/login` is the one
+  cookie-bearing mutation that does not require the per-session CSRF token
+  (it still passes the `Origin`/`Sec-Fetch-Site` guard), so a tab holding a
+  stale or other-account session cookie can sign in or switch accounts.
 - Some endpoints are browser-session-only. Bearer requests to `/api/v1/auth/*`,
   `/api/v1/setup`, `/api/v1/auth/register`, and `/api/v1/api-keys*` are
   rejected with `403 forbidden`. Use a browser session to log in or manage
@@ -273,6 +276,15 @@ Setup, registration, account, and admin library routes use additional
 `username_taken`, `invalid_library`, `invalid_library_path`,
 `library_exists`, `configured_library`). Browser-session setup/auth routes are
 not reachable with an API key.
+
+`cross_origin_blocked` means the browser boundary rejected a mutating
+request: a present `Sec-Fetch-Site` must be `same-origin`/`none`, and a
+present `Origin` must match `server.base_url` (scheme + authority) or the
+request `Host` authority. A `Host`-only match is accepted for self-hosted LAN
+or reverse-proxy access when `base_url` names another host; with
+`trust_proxy: true`, a present `X-Forwarded-Proto` must agree with the origin
+scheme. Inactive accounts still answer `401 unauthorized` on login (never
+`403`), so a disabled account cannot be told apart from a wrong password.
 
 IDs are opaque strings. Timestamps are Unix milliseconds. Identifiers and
 field values returned by the server should be passed back unchanged.

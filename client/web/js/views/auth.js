@@ -490,10 +490,25 @@ function safeNext(value) {
   return raw;
 }
 
-function errorMessage(error) {
+export function errorMessage(error) {
   if (!error) return "Sign-in failed.";
-  if (error.status === 401) return "Invalid username or password.";
-  if (error.status === 403) return "This account is disabled. Ask an administrator to re-enable it.";
+  const code = String(error.code ?? "").toLowerCase();
+  if (error.status === 401) {
+    return (
+      "Invalid username or password. If your password is correct, the account may be disabled — " +
+      "ask an administrator to re-enable it."
+    );
+  }
+  if (error.status === 403) {
+    // 403 is a policy rejection (Origin/CSRF/role), never proof that the
+    // account itself is disabled: disabled accounts answer 401 on login.
+    if (code === "account_disabled") {
+      return "This account is disabled. Ask an administrator to re-enable it.";
+    }
+    const boundary = browserBoundaryMessage(code);
+    if (boundary) return boundary;
+    return error.message || "The server refused this sign-in (403).";
+  }
   if (error.status === 429) {
     const seconds = error.retryAfterMs ? Math.ceil(error.retryAfterMs / 1000) : null;
     return seconds ? `Too many attempts — retry in ${seconds}s.` : "Too many attempts — please wait a moment.";
@@ -504,6 +519,20 @@ function errorMessage(error) {
   if (error.status === 0) return "Cannot reach the Luthesca server.";
   if (error.status >= 500) return "The server reported an internal error.";
   return error.message || "Sign-in failed.";
+}
+
+/** Shared explanation for the two browser-boundary 403 codes. */
+function browserBoundaryMessage(code) {
+  if (code === "cross_origin_blocked") {
+    return (
+      "The server rejected this page's origin (403). Open the app at the address in server.base_url, " +
+      "or set server.base_url (and trust_proxy behind a reverse proxy) to match the URL in your browser."
+    );
+  }
+  if (code === "csrf_rejected") {
+    return "Your session token was out of date (403). Reload the page and try again.";
+  }
+  return null;
 }
 
 /** Mirror the server's `validate_username` rules for the client pre-check. */
@@ -527,11 +556,16 @@ function registerInvalidTarget(error) {
 }
 
 /** Inline messages for POST /auth/register failures (frozen API contract). */
-function registerErrorMessage(error) {
+export function registerErrorMessage(error) {
   if (!error) return "Account creation failed.";
   const code = String(error.code ?? "").toLowerCase();
   if (error.status === 403) {
-    return "Self-service registration is currently disabled. Ask an administrator to create your account.";
+    if (code === "registration_disabled") {
+      return "Self-service registration is currently disabled. Ask an administrator to create your account.";
+    }
+    const boundary = browserBoundaryMessage(code);
+    if (boundary) return boundary;
+    return error.message || "The server refused this registration (403).";
   }
   if (error.status === 409) {
     if (code.includes("setup")) return "Setup is not complete on this server yet.";
